@@ -30,34 +30,94 @@ import { getBusinessShift } from "./businessShifts.js";
 import { log } from "../util/logger.js";
 
 /**
- * Cash/bank the shop recorded that came FROM THE RIDER (cash handover or rider
- * settlement), as opposed to money the customer paid at the counter.
+ * Rider custody cleared for one order.
+ * - grossHanded: customer cash via the rider (invoice allocation; may include commission offset)
+ * - shopCash: physical cash/bank the shop actually received from the rider
+ * - commissionOffset: commission already deducted/paid in that settlement (grossHanded - shopCash)
  */
-function riderHandedCents(shopId, orderId) {
+function riderHandedBreakdown(shopId, orderId) {
+  const empty = { grossHanded: 0, shopCash: 0, commissionOffset: 0 };
   try {
-    const row = getDb()
+    const db = getDb();
+    let grossHanded = 0;
+    let shopCash = 0;
+    let commissionOffset = 0;
+
+    // Net settlements: invoice lines are GROSS; physical shop cash is settlement shop_cash_minor.
+    const netRows = db
+      .prepare(
+        `SELECT l.gross_minor AS line_gross,
+                s.gross_minor AS settlement_gross,
+                s.shop_cash_minor AS settlement_shop_cash
+         FROM delivery_rider_net_settlement_orders l
+         JOIN delivery_rider_net_settlements s ON s.settlement_id = l.settlement_id
+         WHERE l.shop_id = ? AND l.order_id = ?`
+      )
+      .all(shopId, orderId);
+    for (const row of netRows) {
+      const lineGross = Math.max(0, Number(row.line_gross) || 0);
+      const settlementGross = Math.max(0, Number(row.settlement_gross) || 0);
+      const settlementShopCash = Math.max(0, Number(row.settlement_shop_cash) || 0);
+      if (!lineGross) continue;
+      grossHanded += lineGross;
+      const lineShopCash =
+        settlementGross > 0
+          ? Math.min(
+              lineGross,
+              Math.round((lineGross * settlementShopCash) / settlementGross)
+            )
+          : lineGross;
+      shopCash += lineShopCash;
+      commissionOffset += lineGross - lineShopCash;
+    }
+
+    // Plain cash handovers post full amount as shop cash (no commission deduct).
+    const handover = db
       .prepare(
         `SELECT COALESCE(SUM(a.cash_cents + a.bank_cents), 0) AS cents
          FROM order_payment_allocations a
          WHERE a.shop_id = ? AND a.order_id = ?
-           AND (a.allocation_id IN (SELECT allocation_id FROM delivery_cash_handovers
-                                     WHERE shop_id = ? AND order_id = ?)
-             OR a.allocation_id IN (SELECT allocation_id FROM delivery_rider_net_settlement_orders
-                                     WHERE shop_id = ? AND order_id = ?))`
+           AND a.allocation_id IN (
+             SELECT allocation_id FROM delivery_cash_handovers
+             WHERE shop_id = ? AND order_id = ?)`
       )
-      .get(shopId, orderId, shopId, orderId, shopId, orderId);
-    return Number(row?.cents || 0);
+      .get(shopId, orderId, shopId, orderId);
+    const handoverCents = Math.max(0, Number(handover?.cents) || 0);
+    grossHanded += handoverCents;
+    shopCash += handoverCents;
+
+    return { grossHanded, shopCash, commissionOffset };
   } catch {
-    return 0;
+    return empty;
   }
+}
+
+function riderHandedCents(shopId, orderId) {
+  return riderHandedBreakdown(shopId, orderId).grossHanded;
 }
 
 /** Same payment truth Monitor uses (allocations + balances + credit). */
 export function readShopPaymentSnapshot(shopId, orderId) {
   const withSource = (snap) => {
-    // riderCashCents: recorded cash that the rider handed in; counterCents: paid at the counter.
-    const handed = Math.min(riderHandedCents(shopId, orderId), snap.cashCents + snap.bankCents);
-    return { ...snap, riderCashCents: handed, counterCents: snap.cashCents + snap.bankCents - handed };
+    // riderCashCents: GROSS customer cash cleared via the rider (invoice truth).
+    // riderShopCashCents: physical cash/bank the shop received (net of commission deduct).
+    // riderCommissionOffsetCents: commission already paid/deducted in that settlement.
+    const breakdown = riderHandedBreakdown(shopId, orderId);
+    const recorded = Math.max(0, Number(snap.cashCents || 0) + Number(snap.bankCents || 0));
+    const handed = Math.min(breakdown.grossHanded, recorded);
+    const scale = breakdown.grossHanded > 0 ? handed / breakdown.grossHanded : 0;
+    const shopCash = Math.min(
+      handed,
+      Math.round(breakdown.shopCash * scale)
+    );
+    const commissionOffset = Math.max(0, handed - shopCash);
+    return {
+      ...snap,
+      riderCashCents: handed,
+      riderShopCashCents: shopCash,
+      riderCommissionOffsetCents: commissionOffset,
+      counterCents: recorded - handed,
+    };
   };
   try {
     const payment = getOrderPayment(orderId, shopId);
@@ -93,6 +153,8 @@ export function readShopPaymentSnapshot(shopId, orderId) {
       bankCents: 0,
       creditCents: 0,
       riderCashCents: 0,
+      riderShopCashCents: 0,
+      riderCommissionOffsetCents: 0,
       counterCents: 0,
       verified: false,
     };
@@ -492,6 +554,9 @@ function publishPayloadFingerprint(payload) {
       shopPayment: payload.shopPayment || null,
       paymentStatus: payload.paymentStatus || "",
       splitReview: payload.splitReview || null,
+      // Claim state must affect the fingerprint so a released order is
+      // republished to the pool even when payment fields are unchanged.
+      claimedBy: payload.claimedBy || "",
       claimRevision: payload.claimRevision || "",
       prepRevision: payload.prepRevision || "",
       lines: payload.lines || [],
@@ -534,6 +599,7 @@ function buildPublishPayload(shopId, order) {
     deliveryChargeCents: Number(bill?.deliveryChargeCents || 0),
     taxCents: Number(bill?.taxCents || 0),
     taxName: bill?.taxName || "",
+    claimedBy: String(order.claimedBy || ""),
     shopPayment,
     paymentStatus: shopPayment.status,
     // Rider multiple payment: the shop's review of each part (shown on the rider's phone).
@@ -951,7 +1017,8 @@ function listPublishableDeliveryOrders(shopId) {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT o.*, c.order_id AS claimed_order_id FROM orders o
+      `SELECT o.*, c.order_id AS claimed_order_id, c.driver_user_id AS claimed_by
+       FROM orders o
        LEFT JOIN order_delivery_claims c
          ON c.shop_id = o.tenant_id AND c.order_id = o.order_id
        WHERE o.tenant_id = ? AND o.is_test = 1 AND o.status = 'OPEN'
@@ -985,6 +1052,7 @@ function listPublishableDeliveryOrders(shopId) {
       totalCents: Number(o.total_cents || 0),
       createdAt: o.created_at,
       updatedAt: o.updated_at,
+      claimedBy: claimed ? String(o.claimed_by || "claimed") : "",
       expectedRevision: state.dispatch.revision || "",
     });
     if (out.length >= 150) break;

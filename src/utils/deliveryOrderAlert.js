@@ -1,6 +1,7 @@
 /** Shared new-order alert for Delivery Entry (must unlock during a user tap). */
 
 const SOUND_PREF_KEY = "gtct.delivery.orderAlertSound";
+const SOUND_UNLOCKED_KEY = "gtct.delivery.orderAlertUnlocked";
 
 let sharedCtx = null;
 let unlocked = false;
@@ -18,10 +19,26 @@ function readSoundPref() {
   return true; // default on
 }
 
+function readUnlockedPref() {
+  try {
+    return localStorage.getItem(SOUND_UNLOCKED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 let soundEnabled = typeof window !== "undefined" ? readSoundPref() : true;
+if (typeof window !== "undefined" && readUnlockedPref()) {
+  unlocked = true;
+}
 
 export function isDeliveryAlertSoundEnabled() {
   return soundEnabled;
+}
+
+/** True once the rider has unlocked audio (survives refresh). */
+export function wasDeliveryAlertUnlocked() {
+  return unlocked || readUnlockedPref();
 }
 
 export function setDeliveryAlertSoundEnabled(enabled) {
@@ -148,9 +165,14 @@ function getHtmlAudio() {
   return htmlAudio;
 }
 
-/** Call during login / first tap so browsers allow playback. */
+/** Call during login / first tap so browsers allow playback. Silent — no chime. */
 export function unlockDeliveryAlertAudio() {
   unlocked = true;
+  try {
+    localStorage.setItem(SOUND_UNLOCKED_KEY, "1");
+  } catch {
+    // ignore
+  }
   try {
     const ctx = getAudioContext();
     if (ctx && ctx.state === "suspended") {

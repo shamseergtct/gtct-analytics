@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>GTCT Customers</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/date-picker.css?v=ok-date-1" />
+  </head>
+  <body class="customers-page">
+    <div id="app">
+      <section id="login-view" class="view login-view" hidden>
+        <div class="login-card">
+          <p class="brand">GTCT Restaurant</p>
+          <h1>Customers</h1>
+          <p class="banner">TEST MODE — CUSTOMER DIRECTORY</p>
+          <p class="hint">Sign in with permission to manage customers.</p>
+          <div class="login-form">
+            <div class="field">
+              <label for="login-username">Username</label>
+              <input id="login-username" name="username" type="text" autocomplete="username" spellcheck="false" autocapitalize="off" />
+            </div>
+            <div class="field">
+              <label for="login-password">Password</label>
+              <div class="password-row">
+                <input id="login-password" name="password" type="password" autocomplete="current-password" />
+                <button type="button" id="toggle-password-btn" class="btn ghost password-toggle" aria-controls="login-password">Show</button>
+              </div>
+            </div>
+            <button type="button" id="login-btn" class="btn primary">Sign in</button>
+            <p id="login-error" class="error" hidden></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="main-view" class="view main-view" hidden>
+        <header class="topbar">
+          <div class="topbar-brand">
+            <p class="brand-inline">GTCT</p>
+            <h1>Customers</h1>
+          </div>
+          <div class="topbar-actions">
+            <span class="banner compact test-badge">TEST</span>
+            <nav id="app-nav" class="app-nav" aria-label="Main">
+              <div class="nav-primary" role="group" aria-label="Floor">
+                <a class="nav-link" href="/">Sales</a>
+                <a class="nav-link" href="/orders.html">Orders</a>
+              </div>
+              <details id="settings-menu" class="nav-pop">
+                <summary class="nav-menu-label-btn" aria-label="Menu" title="Menu">
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path fill="currentColor" d="M4 7h16v2H4V7zm0 4h16v2H4v-2zm0 4h16v2H4v-2z"/>
+                  </svg>
+                  <span>Menu</span>
+                </summary>
+                <div class="nav-dropdown" role="menu">
+                  <p class="nav-dropdown-heading">Setup</p>
+                  <a id="menu-setup-link" class="nav-dropdown-link" href="/menu.html" hidden>Menu Setup</a>
+                  <a id="shop-settings-link" class="nav-dropdown-link" href="/shop-settings.html" hidden>Shop Settings</a>
+                  <a id="settings-link" class="nav-dropdown-link" href="/settings.html" hidden>Printer Settings</a>
+                  <a class="nav-dropdown-link" href="/reports.html">Reports</a>
+                  <a class="nav-dropdown-link" href="/customers.html" aria-current="page">Customers</a>
+                  <a id="users-link" class="nav-dropdown-link" href="/users.html" hidden>User Management</a>
+                  <a id="terminals-link" class="nav-dropdown-link" href="/terminals.html" hidden>Terminals</a>
+                </div>
+              </details>
+              <details id="account-menu" class="nav-pop">
+                <summary class="nav-account-btn" aria-label="Account">
+                  <span id="session-role" class="nav-account-name"></span>
+                </summary>
+                <div class="nav-dropdown nav-dropdown-account" role="menu">
+                  <button type="button" id="logout-btn" class="nav-dropdown-link nav-logout">Sign Out</button>
+                </div>
+              </details>
+            </nav>
+          </div>
+        </header>
+
+        <div id="denied-block" class="settings-banner" hidden>
+          You do not have permission to manage customers.
+          <a href="/">Back to Sales</a>
+        </div>
+
+        <div id="customers-shell" class="users-shell" hidden>
+          <div class="users-toolbar customers-toolbar">
+            <input id="customer-search" type="search" placeholder="Search name or phone" autocomplete="off" />
+            <button type="button" id="customer-refresh" class="btn ghost">Refresh</button>
+            <button type="button" id="customer-export" class="btn ghost">Export CSV</button>
+            <button type="button" id="customer-import-open" class="btn ghost">Import CSV</button>
+            <button type="button" id="customer-add" class="btn primary">Add customer</button>
+          </div>
+          <p id="customer-status" class="status-line" hidden></p>
+          <div class="user-table-wrap">
+            <table class="user-table customers-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Phone</th>
+                  <th>Default address</th>
+                  <th>Addresses</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="customer-rows"></tbody>
+            </table>
+          </div>
+          <div class="customers-pager">
+            <button type="button" id="customer-prev" class="btn ghost small">Previous</button>
+            <span id="customer-page-label" class="muted"></span>
+            <button type="button" id="customer-next" class="btn ghost small">Next</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <dialog id="customer-edit-dialog" class="customer-dialog">
+      <form method="dialog" id="customer-edit-form" class="hold-form">
+        <h3 id="customer-edit-title">Add customer</h3>
+        <p class="muted hold-hint">Contact number is unique in this shop.</p>
+        <label class="field">
+          <span>Customer name</span>
+          <input id="ce-name" type="text" maxlength="80" required autocomplete="name" />
+        </label>
+        <label class="field">
+          <span>Main contact number</span>
+          <input id="ce-phone" type="tel" inputmode="tel" maxlength="30" required autocomplete="tel" />
+        </label>
+        <div id="ce-address-fields">
+          <p id="ce-address-heading" class="muted hold-hint" hidden>Add a new address (optional). Leave blank to only update name and number.</p>
+          <label class="field">
+            <span>Address label</span>
+            <input id="ce-label" type="text" maxlength="40" placeholder="Home" />
+          </label>
+          <div class="fee-row">
+            <label class="field">
+              <span>Building</span>
+              <input id="ce-building" type="text" maxlength="20" />
+            </label>
+            <label class="field">
+              <span>Flat number</span>
+              <input id="ce-flat" type="text" maxlength="20" />
+            </label>
+            <label class="field">
+              <span>Road</span>
+              <input id="ce-road" type="text" maxlength="20" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Block number</span>
+            <input id="ce-block" type="text" maxlength="20" />
+          </label>
+          <label class="field">
+            <span>Address / landmark</span>
+            <input id="ce-note" type="text" maxlength="120" />
+          </label>
+          <label class="field">
+            <span>Address contact number</span>
+            <input id="ce-address-phone" type="tel" inputmode="tel" maxlength="30" placeholder="Optional" />
+          </label>
+        </div>
+        <p id="ce-error" class="error" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" id="ce-cancel" class="btn ghost">Cancel</button>
+          <button type="submit" id="ce-save" class="btn primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="customer-import-dialog" class="customer-dialog">
+      <div class="hold-form">
+        <h3>Import customers</h3>
+        <p class="muted hold-hint">
+          CSV columns: name, phone, label, buildingNumber, flatNumber, roadNumber, blockNumber, addressNote, addressPhone, isDefault.
+          Existing phones update the name and can add another address.
+        </p>
+        <label class="field">
+          <span>CSV file</span>
+          <input id="import-file" type="file" accept=".csv,text/csv,text/plain" />
+        </label>
+        <label class="field">
+          <span>Or paste CSV</span>
+          <textarea id="import-text" rows="8" spellcheck="false" placeholder="name,phone,label,buildingNumber,flatNumber,roadNumber,blockNumber,addressNote,addressPhone,isDefault"></textarea>
+        </label>
+        <p id="import-error" class="error" hidden></p>
+        <p id="import-result" class="muted" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" id="import-cancel" class="btn ghost">Cancel</button>
+          <button type="button" id="import-run" class="btn primary">Import</button>
+        </div>
+      </div>
+    </dialog>
+
+    <script type="module" src="/customers.js"></script>
+    <script defer src="/page-nav.js"></script>
+  </body>
+</html>

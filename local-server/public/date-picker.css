@@ -1,0 +1,153 @@
+/* Shared OK-confirm calendar for input[type=date] */
+
+input[type="date"].gtct-dp-bound::-webkit-calendar-picker-indicator {
+  opacity: 1;
+  cursor: pointer;
+}
+
+html.gtct-date-picker-open {
+  /* Avoid background scroll jump while choosing a date on tablets. */
+  overscroll-behavior: contain;
+}
+
+.gtct-date-picker {
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 1rem));
+  margin: 0;
+  padding: 0.7rem 0.75rem 0.75rem;
+  border: 1px solid var(--line, #d7e0ea);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink, #142033);
+  box-shadow: 0 12px 32px rgba(20, 32, 51, 0.18);
+  z-index: 10050;
+  font-family: inherit;
+}
+
+.gtct-date-picker:popover-open,
+.gtct-date-picker:not([hidden]) {
+  display: block;
+}
+
+.gtct-dp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  margin-bottom: 0.45rem;
+}
+
+.gtct-dp-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.gtct-dp-nav {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line, #d7e0ea);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--blue, #0b539e);
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.gtct-dp-nav:active {
+  background: #eef4fb;
+}
+
+.gtct-dp-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  margin-bottom: 0.2rem;
+  text-align: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--muted, #5b6b7c);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.gtct-dp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  margin-bottom: 0.55rem;
+}
+
+.gtct-dp-empty {
+  min-height: 40px;
+}
+
+.gtct-dp-day {
+  min-height: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gtct-dp-day:hover,
+.gtct-dp-day:focus-visible {
+  background: #eef4fb;
+  outline: none;
+}
+
+.gtct-dp-day.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--blue, #0b539e);
+  color: var(--blue, #0b539e);
+}
+
+.gtct-dp-day.is-selected {
+  background: var(--blue, #0b539e);
+  color: #fff;
+  box-shadow: none;
+}
+
+.gtct-dp-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 0.4rem;
+}
+
+.gtct-dp-btn {
+  min-height: 42px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #d7e0ea);
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.gtct-dp-btn.ghost {
+  background: #fff;
+  color: var(--blue, #0b539e);
+}
+
+.gtct-dp-btn.primary {
+  background: var(--blue, #0b539e);
+  border-color: var(--blue, #0b539e);
+  color: #fff;
+}
+
+.gtct-dp-btn.primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gtct-dp-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+@media (max-width: 380px) {
+  .gtct-dp-actions {
+    grid-template-columns: 1fr;
+  }
+}

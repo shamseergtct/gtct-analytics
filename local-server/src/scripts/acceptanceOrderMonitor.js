@@ -45,9 +45,10 @@ async function main() {
     });
     pass('temporary-test-sqlite-and-local-listener');
 
-    const uiFile = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/monitor.html'), 'utf8');
-    const uiJs = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/monitor.js'), 'utf8');
-    assert(uiFile.includes('Order Monitor') && uiJs.includes('sales.orders.dispatch') &&
+    const uiFile = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/orders.html'), 'utf8');
+    const uiJs = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/orderBoard.js'), 'utf8');
+    assert(uiFile.includes('Orders') && uiJs.includes('sales.orders.dispatch') &&
+      uiJs.includes('Mark collected') &&
       uiJs.includes('delivery driver settlement') === false, 'monitor UI');
     const noSession = await httpJson(PORT, 'GET', '/v1/order-monitor');
     assert(noSession.status === 401, 'unauthenticated monitor not blocked');
@@ -105,8 +106,9 @@ async function main() {
     pass('delivery-order-created-with-existing-workflow');
 
     const initial = await httpJson(PORT, 'GET', `/v1/order-monitor/${id}`, admin);
+    // Stage-1: prep finish not required, so packing is already awaitable.
     assert(initial.status === 200 && initial.json.order.preparation.stationCount === 2 &&
-      initial.json.order.dispatch.status === 'WAITING_FOR_KITCHEN', 'new order monitor states');
+      initial.json.order.dispatch.status === 'AWAITING_PACKING_CONFIRMATION', 'new order monitor states');
     assert(initial.json.order.paymentStatus === 'UNPAID', 'payment projection mismatch');
     pass('independent-kitchen-dispatch-and-payment-status');
 
@@ -204,12 +206,28 @@ async function main() {
     assert(nonDelivery.status === 201, nonDelivery.json?.error || 'non-delivery order');
     const otherId = nonDelivery.json.order.order_id;
     const otherView = await httpJson(PORT, 'GET', `/v1/order-monitor/${otherId}`, admin);
-    assert(otherView.json.order.dispatch.status === 'NOT_APPLICABLE', 'non-delivery dispatch state');
+    assert(
+      otherView.json.order.dispatch.status === 'AWAITING_COLLECTION' &&
+        otherView.json.order.dispatch.canMarkReady === true,
+      `takeaway awaiting collection ${JSON.stringify(otherView.json.order.dispatch)}`
+    );
     const nonDeliveryPost = await httpJson(PORT, 'POST', `/v1/order-monitor/${otherId}/ready`, cashier, {
       expectedRevision: otherView.json.order.dispatch.revision,
     });
-    assert(nonDeliveryPost.status === 400 && nonDeliveryPost.json.code === 'NOT_DELIVERY', 'non-delivery mark-ready');
-    pass('non-delivery-packing-blocked');
+    assert(
+      nonDeliveryPost.status === 200 &&
+        (nonDeliveryPost.json.status === 'COLLECTED' || nonDeliveryPost.json.alreadyReady === true),
+      `takeaway mark-collected ${JSON.stringify(nonDeliveryPost.json)}`
+    );
+    const collectedView = await httpJson(PORT, 'GET', `/v1/order-monitor/${otherId}`, admin);
+    assert(
+      collectedView.status === 200 &&
+        collectedView.json.order.dispatch.ready === true &&
+        collectedView.json.order.dispatch.status === 'COLLECTED' &&
+        collectedView.json.order.dispatch.canUnmarkReady === true,
+      'takeaway shows collected'
+    );
+    pass('takeaway-mark-collected');
 
     db.prepare('UPDATE orders SET updated_at = ? WHERE order_id = ?').run('2099-01-01T00:00:00.000Z', id);
     const changed = await httpJson(PORT, 'GET', `/v1/order-monitor/${id}`, admin);

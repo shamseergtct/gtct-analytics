@@ -37,12 +37,11 @@ async function refreshAccounting(){
     $('closing-payable').textContent=display(totals.reduce((n,x)=>n+x.payableMinor,0));
     $('approve-accrual').disabled=!p.canAccrue;
     const why=p.alreadyAccrued?'Already approved for this rider/day.':
-      p.businessDate>=p.currentBusinessDate?'Only past business dates can be approved.':
       !p.activePolicy?'No configured policy for this business date.':
       p.skippedOrders?'Invalid or cross-currency orders require review.':
       !p.eligibleDeliveryCount?'No completed eligible deliveries.':
       !p.estimatedCommissionMinor?'No positive commission to accrue.':
-      'Ready for Staff Admin approval. This will create an immutable expense/payable SUBLEDGER entry.';
+      'Ready for Staff Admin approval (same-day OK). This will create an immutable expense/payable SUBLEDGER entry.';
     $('closing-status').textContent=why;
     const area=$('accrual-history');area.replaceChildren();
     for(const a of list.accruals){const el=document.createElement('div');el.className='accrual-row';

@@ -665,6 +665,8 @@ function onKeyDown(event) {
   }
 }
 
+let vkApi = null;
+
 /**
  * @param {{ root?: ParentNode, enabled?: boolean }} [options]
  */
@@ -673,6 +675,12 @@ export function initVirtualKeyboard(options = {}) {
   STATE.root = options.root || document;
   ensureDom();
   renderKeys();
+  document.body.classList.toggle("vk-enabled", STATE.enabled);
+  // Idempotent: staff pages may boot the keyboard more than once.
+  if (vkApi) {
+    vkApi.setEnabled(STATE.enabled);
+    return vkApi;
+  }
   STATE.root.addEventListener("pointerdown", onPointerDown, true);
   STATE.root.addEventListener("focusin", onFocusIn, true);
   STATE.root.addEventListener("focusout", onFocusOut, true);
@@ -683,7 +691,7 @@ export function initVirtualKeyboard(options = {}) {
       syncKeyboardSpace();
     }
   });
-  return {
+  vkApi = {
     show: showKeyboard,
     hide: hideKeyboard,
     setEnabled(on) {
@@ -695,6 +703,7 @@ export function initVirtualKeyboard(options = {}) {
       return Boolean(STATE.panel && !STATE.panel.hidden);
     },
   };
+  return vkApi;
 }
 
 export function refreshVirtualKeyboard() {

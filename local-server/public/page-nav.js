@@ -61,6 +61,48 @@
     }
   }
 
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);
-  else mount();
+  function ensureVirtualKeyboard() {
+    // Phones already have a system keyboard; POS on-screen pad is for tablets/desktop.
+    if (window.matchMedia?.("(max-width: 599px)").matches) return;
+    if (document.querySelector('link[href*="virtual-keyboard.css"]')) {
+      // CSS may already be present (Sales / Menu); still init the module once.
+    } else {
+      const css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = "/virtual-keyboard.css?v=vk-split-pad";
+      document.head.appendChild(css);
+    }
+    import("/virtualKeyboard.js")
+      .then((mod) => {
+        let enabled = true;
+        try {
+          enabled = localStorage.getItem("gtct.virtualKeyboard") !== "0";
+        } catch {
+          enabled = true;
+        }
+        mod.initVirtualKeyboard({ enabled });
+      })
+      .catch(() => {});
+  }
+
+  function ensureDatePicker() {
+    // Custom calendar with OK — used on phones and tablets (native picker has no OK).
+    import("/datePicker.js")
+      .then((mod) => {
+        mod.initDatePicker();
+      })
+      .catch(() => {});
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      mount();
+      ensureVirtualKeyboard();
+      ensureDatePicker();
+    });
+  } else {
+    mount();
+    ensureVirtualKeyboard();
+    ensureDatePicker();
+  }
 })();

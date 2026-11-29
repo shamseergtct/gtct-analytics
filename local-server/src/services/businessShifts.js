@@ -46,14 +46,31 @@ function toView(shift) {
   };
 }
 
-export function getBusinessShift(shopId) {
+function shiftsForDate(db, shopId, businessDate) {
+  return db
+    .prepare(
+      `SELECT * FROM shop_business_shifts
+       WHERE shop_id = ? AND business_date = ?
+       ORDER BY opened_at DESC`
+    )
+    .all(shopId, businessDate)
+    .map(toView);
+}
+
+export function getBusinessShift(shopId, query = {}) {
   const db = getDb();
   const shift = active(db, shopId);
+  const requested = String(query?.businessDate || "").trim();
+  let dateShifts = [];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(requested)) {
+    dateShifts = shiftsForDate(db, shopId, requested);
+  }
   return {
     active: toView(shift),
     suggestedBusinessDate: shopDate(shopId),
     requiresManualStart: !shift && Boolean(db.prepare(`SELECT 1 AS present
       FROM shop_business_shifts WHERE shop_id = ? LIMIT 1`).get(shopId)),
+    dateShifts,
   };
 }
 
@@ -113,6 +130,41 @@ export function openBusinessShift(shopId, requestedDate, actor) {
       action: 'business_shift.open', entityType: 'shop_business_shift', entityId: shift.shift_id,
       detail: { shopId, businessDate: date } });
     return toView(shift);
+  }).immediate();
+}
+
+/** Re-open a previously closed shift so tokens and that day's orders continue. */
+export function reopenBusinessShift(shopId, shiftId, actor) {
+  if (!actor?.userId || actor.role !== 'admin') fail(403, 'Admin required.', 'SHIFT_ADMIN_REQUIRED');
+  const id = String(shiftId || '').trim();
+  if (!id) fail(400, 'Select a closed shift to reopen.', 'SHIFT_REQUIRED');
+  const db = getDb();
+  return db.transaction(() => {
+    if (active(db, shopId)) fail(409, 'Close the current shift before reopening another.', 'SHIFT_ALREADY_OPEN');
+    const row = db.prepare(`SELECT * FROM shop_business_shifts
+      WHERE shop_id = ? AND shift_id = ?`).get(shopId, id);
+    if (!row) fail(404, 'Shift not found.', 'SHIFT_NOT_FOUND');
+    if (row.status === 'OPEN') fail(409, 'That shift is already open.', 'SHIFT_ALREADY_OPEN');
+    if (row.status !== 'CLOSED') fail(409, 'Only a closed shift can be reopened.', 'SHIFT_NOT_CLOSED');
+    db.prepare(`UPDATE shop_business_shifts
+      SET status = 'OPEN', closed_at = NULL, closed_by_user_id = NULL
+      WHERE shift_id = ? AND shop_id = ? AND status = 'CLOSED'`).run(id, shopId);
+    const opened = active(db, shopId);
+    if (!opened || opened.shift_id !== id) fail(409, 'Could not reopen shift. Refresh and retry.', 'SHIFT_CHANGED');
+    recordAudit({
+      actorRole: actor.role,
+      actorUserId: actor.userId,
+      action: 'business_shift.reopen',
+      entityType: 'shop_business_shift',
+      entityId: id,
+      detail: {
+        shopId,
+        businessDate: opened.business_date,
+        lastTokenNumber: opened.last_token_number,
+        note: 'Closed shift reopened. Token series continues; no cash settlement.',
+      },
+    });
+    return toView(opened);
   }).immediate();
 }
 

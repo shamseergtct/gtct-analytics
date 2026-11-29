@@ -100,6 +100,7 @@ import {
 } from "../services/orderSetup.js";
 import {
   searchCustomers,
+  listCustomers,
   findCustomerByPhone,
   getCustomer,
   createCustomer,
@@ -107,6 +108,8 @@ import {
   updateCustomerProfile,
   addCustomerAddress,
   updateCustomerAddressById,
+  exportCustomersCsv,
+  importCustomersCsv,
 } from "../services/customers.js";
 import {
   getLatestCaller,
@@ -127,7 +130,12 @@ import {
 } from "../services/dataCleaning.js";
 import { listOrderRegister, getOrderRegisterDetail } from "../services/orderRegister.js";
 import { voidUnpaidTestOrder } from "../services/orderVoid.js";
-import { getBusinessShift, openBusinessShift, closeBusinessShift } from "../services/businessShifts.js";
+import {
+  getBusinessShift,
+  openBusinessShift,
+  reopenBusinessShift,
+  closeBusinessShift,
+} from "../services/businessShifts.js";
 import { listPrepBoard, setPrepStatus } from "../services/prepBoard.js";
 import {
   listOrderMonitor,
@@ -1086,7 +1094,66 @@ export function createServer(config) {
       if (method === "GET" && path === "/v1/customers") {
         if (!requireAuth(req, res, config)) return;
         const q = url.searchParams.get("q") || "";
+        const listMode = url.searchParams.get("list") === "1" || url.searchParams.has("limit");
+        if (listMode) {
+          const result = listCustomers(config.testTenantId, {
+            q,
+            limit: url.searchParams.get("limit"),
+            offset: url.searchParams.get("offset"),
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+        // POS typeahead: empty query returns [].
         sendJson(res, 200, { customers: searchCustomers(config.testTenantId, q) });
+        return;
+      }
+
+      if (method === "GET" && path === "/v1/customers/export") {
+        const auth = requireAuth(req, res, config);
+        if (!auth || forbidUnless(auth, res, "customers.manage")) return;
+        try {
+          const csv = exportCustomersCsv(config.testTenantId);
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="customers.csv"',
+            "Cache-Control": "no-store",
+          });
+          res.end(csv);
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message });
+        }
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/customers/import") {
+        const auth = requireAuth(req, res, config);
+        if (!auth || forbidUnless(auth, res, "customers.manage")) return;
+        try {
+          const body = await readBody(req);
+          const csvText = typeof body.csv === "string" ? body.csv : typeof body.text === "string" ? body.text : "";
+          if (!csvText.trim()) {
+            sendJson(res, 400, { error: "Paste or upload CSV text in the csv field." });
+            return;
+          }
+          const result = importCustomersCsv(config.testTenantId, csvText);
+          recordAudit({
+            actorRole: auth.role,
+            actorUserId: auth.userId || "",
+            action: "customer.import",
+            entityType: "shop_customer",
+            entityId: config.testTenantId,
+            detail: {
+              created: result.created,
+              updated: result.updated,
+              addressesAdded: result.addressesAdded,
+              errorCount: result.errors.length,
+            },
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message });
+        }
         return;
       }
 
@@ -2559,7 +2626,16 @@ export function createServer(config) {
           sendJson(res, 403, { error: "Sales permission required to view the business shift." });
           return;
         }
-        try { sendJson(res, 200, getBusinessShift(config.testTenantId)); }
+        try {
+          const url = new URL(req.url || "", "http://localhost");
+          sendJson(
+            res,
+            200,
+            getBusinessShift(config.testTenantId, {
+              businessDate: url.searchParams.get("businessDate") || "",
+            })
+          );
+        }
         catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
         return;
       }
@@ -2574,6 +2650,19 @@ export function createServer(config) {
           resetCloudBridgeBackoff();
           void syncCloudDeliveryBridge(config.testTenantId, config).catch(() => {});
           sendJson(res, 201, { shift });
+        } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
+        return;
+      }
+      if (path === '/v1/business-shift/reopen' && method === 'POST') {
+        const auth = requireAuth(req, res, config, ['admin']);
+        if (!auth) return;
+        if (!auth.userId) { sendJson(res, 403, { error: 'Admin login required.' }); return; }
+        try {
+          const body = await readBody(req);
+          const shift = reopenBusinessShift(config.testTenantId, body.shiftId, auth);
+          resetCloudBridgeBackoff();
+          void syncCloudDeliveryBridge(config.testTenantId, config).catch(() => {});
+          sendJson(res, 200, { shift, reopened: true });
         } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
         return;
       }

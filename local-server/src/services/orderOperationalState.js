@@ -36,6 +36,8 @@ export function readOrderOperationalState(db, shopId, order) {
       ON u.user_id = c.driver_user_id AND u.shop_id = c.shop_id
     WHERE c.shop_id = ? AND c.order_id = ?`).get(shopId, order.order_id);
   const isDelivery = order.fulfillment_behavior === 'DELIVERY';
+  // Takeaway / counter / car hop: shop marks when the customer collects the order.
+  const isHandoff = ['TAKEAWAY', 'COUNTER', 'CAR_HOP'].includes(order.fulfillment_behavior);
   // Shop credit may pre-date Delivery Boy self-accept. Expose it for monitor without a claim.
   const shopCreditAuthorization = isDelivery
     ? db.prepare(`SELECT c.state,c.version,c.updated_at,u.full_name AS approved_by
@@ -64,7 +66,9 @@ export function readOrderOperationalState(db, shopId, order) {
       kitchenOkForDispatch &&
       isOpenTest
   );
-  const dispatchStatus = !isDelivery ? 'NOT_APPLICABLE'
+  const dispatchStatus = isHandoff
+    ? (ready ? 'COLLECTED' : kitchenOkForDispatch ? 'AWAITING_COLLECTION' : 'WAITING_FOR_KITCHEN')
+    : !isDelivery ? 'NOT_APPLICABLE'
     : ready ? 'READY_FOR_DELIVERY'
     : confirmed ? 'PACKING_RECHECK_REQUIRED'
     : kitchenOkForDispatch ? 'AWAITING_PACKING_CONFIRMATION'
@@ -77,6 +81,7 @@ export function readOrderOperationalState(db, shopId, order) {
     : isDelivery && ready ? 'READY_FOR_DELIVERY'
     : isDelivery && confirmed ? 'PACKING_RECHECK_REQUIRED'
     : isDelivery && kitchenOkForDispatch ? 'AWAITING_PACKING_CONFIRMATION'
+    : isHandoff && ready ? 'COLLECTED'
     : prep.stage;
   return {
     operationalStatus: status,
@@ -94,9 +99,9 @@ export function readOrderOperationalState(db, shopId, order) {
     dispatch: {
       status: dispatchStatus,
       ready,
-      canMarkReady: isDelivery && kitchenOkForDispatch && !ready && isOpenTest,
-      // Shop may reverse packing confirmation until a rider claims the order.
-      canUnmarkReady: isDelivery && ready && !deliveryClaim && isOpenTest,
+      canMarkReady: (isDelivery || isHandoff) && kitchenOkForDispatch && !ready && isOpenTest,
+      // Shop may reverse packing/collection until a rider claims (delivery only).
+      canUnmarkReady: (isDelivery || isHandoff) && ready && !deliveryClaim && isOpenTest,
       confirmedAt: ready ? confirmed.confirmed_at : null,
       revision,
       requirePrepFinished: REQUIRE_PREP_FINISHED_FOR_DISPATCH,

@@ -34,6 +34,13 @@ function likeContains(value) {
   return `%${escaped}%`;
 }
 
+function parseOptionalPhone(value, label = "Address contact number") {
+  const phone = clipText(value, 30, label);
+  if (!phone) return "";
+  // Reuse contact validation without requiring uniqueness at address level.
+  return parsePhone(phone).phone;
+}
+
 function mapAddress(row) {
   if (!row) return null;
   return {
@@ -42,8 +49,10 @@ function mapAddress(row) {
     label: row.label || "Home",
     buildingNumber: row.building_number || "",
     roadNumber: row.road_number || "",
+    flatNumber: row.flat_number || "",
     blockNumber: row.block_number || "",
     addressNote: row.address_note || "",
+    phone: row.phone || "",
     isDefault: Boolean(row.is_default),
     isActive: Boolean(row.is_active),
   };
@@ -59,10 +68,14 @@ function mapCustomer(row, addresses = []) {
     phone: row.phone,
     buildingNumber: preferred ? preferred.buildingNumber : row.building_number || "",
     roadNumber: preferred ? preferred.roadNumber : row.road_number || "",
+    flatNumber: preferred ? preferred.flatNumber : row.flat_number || "",
     blockNumber: preferred ? preferred.blockNumber : row.block_number || "",
     addressNote: preferred ? preferred.addressNote : row.address_note || "",
+    addressPhone: preferred ? preferred.phone : "",
     addressId: preferred ? preferred.addressId : "",
     addresses: active,
+    updatedAt: row.updated_at || "",
+    createdAt: row.created_at || "",
   };
 }
 
@@ -238,6 +251,7 @@ function mirrorDefaultAddress(shopId, customerId) {
       `UPDATE shop_customers SET
         building_number = ?,
         road_number = ?,
+        flat_number = ?,
         block_number = ?,
         address_note = ?,
         updated_at = ?
@@ -246,6 +260,7 @@ function mirrorDefaultAddress(shopId, customerId) {
     .run(
       address.building_number || "",
       address.road_number || "",
+      address.flat_number || "",
       address.block_number || "",
       address.address_note || "",
       nowIso(),
@@ -264,14 +279,20 @@ function clearDefault(shopId, customerId) {
     .run(nowIso(), shopId, customerId);
 }
 
-function readAddressInput(input, { labelFallback = "Home" } = {}) {
+function readAddressInput(input, { labelFallback = "Home", allowPhoneField = true } = {}) {
   const buildingNumber = clipText(input.buildingNumber, 20, "Building");
   const roadNumber = clipText(input.roadNumber, 20, "Road");
+  const flatNumber = clipText(input.flatNumber, 20, "Flat number");
   const addressNote = clipText(input.addressNote, 120, "Address");
+  // Prefer addressPhone. On address-only APIs, `phone` means the address contact.
+  const rawAddressPhone = allowPhoneField
+    ? input.addressPhone ?? input.addressContactPhone ?? input.phone ?? ""
+    : input.addressPhone ?? input.addressContactPhone ?? "";
+  const phone = parseOptionalPhone(rawAddressPhone, "Address contact number");
   const blockNumber = normalizeBlockNumber(input.blockNumber);
   let label = clipText(input.label, 40, "Address label");
   if (!label) label = labelFallback;
-  return { label, buildingNumber, roadNumber, blockNumber, addressNote };
+  return { label, buildingNumber, roadNumber, flatNumber, blockNumber, addressNote, phone };
 }
 
 function nextLabel(shopId, customerId) {
@@ -287,8 +308,8 @@ function nextLabel(shopId, customerId) {
 }
 
 function addressProvided(input) {
-  return ["label", "buildingNumber", "roadNumber", "blockNumber", "addressNote"].some((key) =>
-    String(input?.[key] ?? "").trim()
+  return ["label", "buildingNumber", "roadNumber", "flatNumber", "blockNumber", "addressNote", "phone", "addressPhone"].some(
+    (key) => String(input?.[key] ?? "").trim()
   );
 }
 
@@ -300,9 +321,9 @@ function insertAddress(shopId, customerId, fields, { isDefault }) {
     .prepare(
       `INSERT INTO shop_customer_addresses (
         address_id, customer_id, shop_id, label,
-        building_number, road_number, block_number, address_note,
+        building_number, road_number, flat_number, block_number, address_note, phone,
         is_default, is_active, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
     )
     .run(
       addressId,
@@ -311,8 +332,10 @@ function insertAddress(shopId, customerId, fields, { isDefault }) {
       fields.label,
       fields.buildingNumber,
       fields.roadNumber,
+      fields.flatNumber,
       fields.blockNumber,
       fields.addressNote,
+      fields.phone,
       isDefault ? 1 : 0,
       now,
       now
@@ -330,7 +353,10 @@ export function createCustomer(shopId, input = {}) {
   const existing = phoneOwner(shopId, phoneKey);
   if (existing) duplicatePhone(existing);
   const withAddress = addressProvided(input);
-  const fields = withAddress ? readAddressInput(input, { labelFallback: "Home" }) : null;
+  // Do not treat customer `phone` as the address contact on create.
+  const fields = withAddress
+    ? readAddressInput(input, { labelFallback: "Home", allowPhoneField: false })
+    : null;
 
   const customerId = newId("cust");
   const now = nowIso();
@@ -417,8 +443,10 @@ export function updateCustomerAddressById(shopId, customerId, addressId, input =
         label = ?,
         building_number = ?,
         road_number = ?,
+        flat_number = ?,
         block_number = ?,
         address_note = ?,
+        phone = ?,
         is_default = ?,
         updated_at = ?
        WHERE shop_id = ? AND customer_id = ? AND address_id = ?`
@@ -426,8 +454,10 @@ export function updateCustomerAddressById(shopId, customerId, addressId, input =
       fields.label,
       fields.buildingNumber,
       fields.roadNumber,
+      fields.flatNumber,
       fields.blockNumber,
       fields.addressNote,
+      fields.phone,
       makeDefault ? 1 : 0,
       nowIso(),
       shopId,
@@ -457,4 +487,251 @@ export function updateCustomerAddress(shopId, customerId, input = {}) {
     label: input.label || target.label,
     isDefault: target.isDefault || input.isDefault === true,
   });
+}
+
+export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) {
+  const query = String(q ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+  const take = Math.min(Math.max(Number(limit) || 100, 1), 500);
+  const skip = Math.max(Number(offset) || 0, 0);
+  const db = getDb();
+  let rows;
+  let total;
+  if (query) {
+    const digits = query.replace(/\D/g, "");
+    const key = digits.startsWith("00") ? digits.slice(2) : digits;
+    total = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM shop_customers
+         WHERE shop_id = ?
+           AND (
+             name LIKE ? ESCAPE '\\'
+             OR phone LIKE ? ESCAPE '\\'
+             OR (? != '' AND phone_key LIKE ? ESCAPE '\\')
+           )`
+      )
+      .get(shopId, likeContains(query), likeContains(query), key, key ? likeContains(key) : "").n;
+    rows = db
+      .prepare(
+        `SELECT * FROM shop_customers
+         WHERE shop_id = ?
+           AND (
+             name LIKE ? ESCAPE '\\'
+             OR phone LIKE ? ESCAPE '\\'
+             OR (? != '' AND phone_key LIKE ? ESCAPE '\\')
+           )
+         ORDER BY name COLLATE NOCASE, customer_id
+         LIMIT ? OFFSET ?`
+      )
+      .all(
+        shopId,
+        likeContains(query),
+        likeContains(query),
+        key,
+        key ? likeContains(key) : "",
+        take,
+        skip
+      );
+  } else {
+    total = db.prepare(`SELECT COUNT(*) AS n FROM shop_customers WHERE shop_id = ?`).get(shopId).n;
+    rows = db
+      .prepare(
+        `SELECT * FROM shop_customers
+         WHERE shop_id = ?
+         ORDER BY name COLLATE NOCASE, customer_id
+         LIMIT ? OFFSET ?`
+      )
+      .all(shopId, take, skip);
+  }
+  const grouped = addressesByCustomer(
+    shopId,
+    rows.map((row) => row.customer_id)
+  );
+  return {
+    customers: rows.map((row) => mapCustomer(row, grouped.get(row.customer_id) || [])),
+    total: Number(total) || 0,
+    limit: take,
+    offset: skip,
+  };
+}
+
+function csvEscape(value) {
+  const text = String(value ?? "");
+  if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+  return text;
+}
+
+export function exportCustomersCsv(shopId) {
+  const { customers } = listCustomers(shopId, { limit: 5000, offset: 0 });
+  const header = [
+    "name",
+    "phone",
+    "label",
+    "buildingNumber",
+    "roadNumber",
+    "flatNumber",
+    "blockNumber",
+    "addressNote",
+    "addressPhone",
+    "isDefault",
+  ];
+  const lines = [header.join(",")];
+  for (const customer of customers) {
+    const addresses = customer.addresses?.length
+      ? customer.addresses
+      : [
+          {
+            label: "Home",
+            buildingNumber: customer.buildingNumber,
+            roadNumber: customer.roadNumber,
+            flatNumber: customer.flatNumber,
+            blockNumber: customer.blockNumber,
+            addressNote: customer.addressNote,
+            phone: customer.addressPhone || "",
+            isDefault: true,
+          },
+        ];
+    for (const addr of addresses) {
+      lines.push(
+        [
+          customer.name,
+          customer.phone,
+          addr.label || "",
+          addr.buildingNumber || "",
+          addr.roadNumber || "",
+          addr.flatNumber || "",
+          addr.blockNumber || "",
+          addr.addressNote || "",
+          addr.phone || "",
+          addr.isDefault ? "1" : "0",
+        ]
+          .map(csvEscape)
+          .join(",")
+      );
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+  const src = String(text || "").replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === ",") {
+      row.push(field);
+      field = "";
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i += 1;
+      row.push(field);
+      if (row.some((cell) => String(cell).trim())) rows.push(row);
+      row = [];
+      field = "";
+      continue;
+    }
+    field += ch;
+  }
+  if (field.length || row.length) {
+    row.push(field);
+    if (row.some((cell) => String(cell).trim())) rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * Import customers from CSV text. Matches existing customers by phone.
+ * Creates new customers or adds addresses on match.
+ */
+export function importCustomersCsv(shopId, csvText) {
+  const table = parseCsv(csvText);
+  if (table.length < 2) fail(400, "CSV needs a header row and at least one customer.");
+  const header = table[0].map((cell) => String(cell || "").trim());
+  const indexOf = (names) => {
+    for (const name of names) {
+      const idx = header.findIndex((h) => h.toLowerCase() === name.toLowerCase());
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+  const col = {
+    name: indexOf(["name", "customerName", "customer_name"]),
+    phone: indexOf(["phone", "customerPhone", "contact", "contactNumber"]),
+    label: indexOf(["label", "addressLabel", "address_label"]),
+    buildingNumber: indexOf(["buildingNumber", "building", "building_number"]),
+    roadNumber: indexOf(["roadNumber", "road", "road_number"]),
+    flatNumber: indexOf(["flatNumber", "flat", "flat_number", "apartment"]),
+    blockNumber: indexOf(["blockNumber", "block", "block_number"]),
+    addressNote: indexOf(["addressNote", "note", "address", "address_note", "landmark"]),
+    addressPhone: indexOf(["addressPhone", "address_phone", "addressContact", "phone2"]),
+    isDefault: indexOf(["isDefault", "default", "is_default"]),
+  };
+  if (col.name < 0 || col.phone < 0) {
+    fail(400, "CSV must include name and phone columns.");
+  }
+  const cell = (row, idx) => (idx < 0 ? "" : String(row[idx] ?? "").trim());
+  let created = 0;
+  let updated = 0;
+  let addressesAdded = 0;
+  const errors = [];
+  for (let i = 1; i < table.length; i += 1) {
+    const row = table[i];
+    const line = i + 1;
+    try {
+      const name = cell(row, col.name);
+      const phone = cell(row, col.phone);
+      const addressFields = {
+        label: cell(row, col.label),
+        buildingNumber: cell(row, col.buildingNumber),
+        roadNumber: cell(row, col.roadNumber),
+        flatNumber: cell(row, col.flatNumber),
+        blockNumber: cell(row, col.blockNumber),
+        addressNote: cell(row, col.addressNote),
+        addressPhone: cell(row, col.addressPhone),
+        isDefault: ["1", "true", "yes", "y"].includes(cell(row, col.isDefault).toLowerCase()),
+      };
+      const { phoneKey } = parsePhone(phone);
+      const existing = phoneOwner(shopId, phoneKey);
+      if (!existing) {
+        createCustomer(shopId, {
+          name,
+          phone,
+          ...addressFields,
+          isDefault: true,
+        });
+        created += 1;
+      } else {
+        updateCustomerProfile(shopId, existing.customer_id, { name, phone });
+        updated += 1;
+        if (addressProvided(addressFields)) {
+          addCustomerAddress(shopId, existing.customer_id, addressFields);
+          addressesAdded += 1;
+        }
+      }
+    } catch (err) {
+      errors.push({ line, error: err.message || "Could not import row." });
+      if (errors.length >= 25) break;
+    }
+  }
+  return { created, updated, addressesAdded, errors, totalRows: table.length - 1 };
 }

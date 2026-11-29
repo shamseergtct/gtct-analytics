@@ -677,8 +677,10 @@ export function createTestOrder(
            customer_phone = ?,
            building_number = ?,
            road_number = ?,
+           flat_number = ?,
            block_number = ?,
            address_note = ?,
+           address_phone = ?,
            address_label = ?,
            table_number = ?,
            vehicle_number = ?,
@@ -725,8 +727,10 @@ export function createTestOrder(
         fulfillment.customerPhone,
         fulfillment.buildingNumber,
         fulfillment.roadNumber,
+        fulfillment.flatNumber || "",
         fulfillment.blockNumber,
         fulfillment.addressNote,
+        fulfillment.addressPhone || "",
         fulfillment.addressLabel || "",
         fulfillment.tableNumber,
         fulfillment.vehicleNumber,
@@ -882,7 +886,9 @@ function fulfillmentChangedForEdit(previous, fulfillment) {
     same(previous.block_number, fulfillment.blockNumber) &&
     same(previous.building_number, fulfillment.buildingNumber) &&
     same(previous.road_number, fulfillment.roadNumber) &&
+    same(previous.flat_number, fulfillment.flatNumber || "") &&
     same(previous.address_note, fulfillment.addressNote) &&
+    same(previous.address_phone, fulfillment.addressPhone || "") &&
     same(previous.table_number, fulfillment.tableNumber) &&
     same(previous.vehicle_number, fulfillment.vehicleNumber) &&
     same(previous.parking_location, fulfillment.parkingLocation)
@@ -1012,8 +1018,10 @@ export function loadOrderForEdit(shopId, orderId) {
       customerPhone: order.customer_phone || "",
       buildingNumber: order.building_number || "",
       roadNumber: order.road_number || "",
+      flatNumber: order.flat_number || "",
       blockNumber: order.block_number || "",
       addressNote: order.address_note || "",
+      addressPhone: order.address_phone || "",
       tableNumber: order.table_number || "",
       vehicleNumber: order.vehicle_number || "",
       parkingLocation: order.parking_location || "",

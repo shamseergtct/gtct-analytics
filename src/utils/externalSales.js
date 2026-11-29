@@ -1,4 +1,8 @@
 import { roundMoney, numMoney } from "./money.js";
+import {
+  orderCurrencyDecimals,
+  POOL_STATUS,
+} from "./restaurantDeliveryOrders.js";
 
 /** External bill sale types (centralized). */
 export const EXTERNAL_SALE_TYPES = [
@@ -600,7 +604,11 @@ export function externalPaymentModeLabel(bill) {
  *   shopPaidAmount / shopCollectionAmount = cash/bank paid to shop
  *   creditAmount = credit tender
  */
-export function deliveryBoyPayableFromBills(bills = [], deliveryBoyId) {
+export function deliveryBoyPayableFromBills(
+  bills = [],
+  deliveryBoyId,
+  deliveryBoy = null
+) {
   const boyId = String(deliveryBoyId || "").trim();
   let accountGross = 0;
   let totalCommission = 0;
@@ -614,7 +622,11 @@ export function deliveryBoyPayableFromBills(bills = [], deliveryBoyId) {
     if (normalizeExternalSaleType(bill.saleType) !== "DELIVERY") continue;
     if (bill.deliveryBoyId !== boyId) continue;
     const amount = numMoney(bill.billAmount);
-    const billCommission = numMoney(bill.commissionAmount);
+    // Use saved commission, or recompute from delivery charge / bill total.
+    const billCommission = effectiveDeliveryBillCommission(
+      bill,
+      deliveryBoy
+    );
     totalBills += 1;
     totalAmount += amount;
     // Match Daily List: commission on every delivery bill for the boy,
@@ -746,8 +758,9 @@ export function deliveryBoyOutstandingPayable({
   collections = [],
   deliveryBoyId,
   excludeCollectionId = "",
+  deliveryBoy = null,
 } = {}) {
-  const base = deliveryBoyPayableFromBills(bills, deliveryBoyId);
+  const base = deliveryBoyPayableFromBills(bills, deliveryBoyId, deliveryBoy);
   const boyId = String(deliveryBoyId || "").trim();
   const skipId = String(excludeCollectionId || "").trim();
   let alreadyCollected = 0;
@@ -767,6 +780,183 @@ export function deliveryBoyOutstandingPayable({
     // Form default payable is only what is still outstanding
     payableAmount: remainingPayable,
   };
+}
+
+/**
+ * Commission to use for Collect / summaries.
+ * Prefer the amount saved on the bill; if that is 0 but the bill (or boy) has
+ * an active % rule and a delivery charge / bill total, recompute from the order.
+ */
+export function effectiveDeliveryBillCommission(
+  bill,
+  deliveryBoy = null,
+  decimals = 3
+) {
+  const dec =
+    Number.isInteger(Number(bill?.currencyDecimals)) &&
+    Number(bill.currencyDecimals) >= 0 &&
+    Number(bill.currencyDecimals) <= 4
+      ? Number(bill.currencyDecimals)
+      : decimals;
+  const saved = roundMoney(numMoney(bill?.commissionAmount), dec);
+  if (saved > 0) return saved;
+  if (!isDeliverySaleType(bill?.saleType)) return 0;
+  if (bill?.commissionEnabled === false) return 0;
+
+  const billLooksConfigured =
+    bill?.commissionEnabled === true ||
+    bill?.commissionRate != null ||
+    Boolean(bill?.commissionType);
+  let setting = billLooksConfigured
+    ? resolveDeliveryBoyCommission(bill)
+    : resolveDeliveryBoyCommission(deliveryBoy);
+  if (
+    (!setting.enabled ||
+      (setting.type !== COMMISSION_TYPE_DAILY_TARGET && setting.rate <= 0)) &&
+    deliveryBoy
+  ) {
+    const boySetting = resolveDeliveryBoyCommission(deliveryBoy);
+    if (boySetting.enabled) setting = boySetting;
+  }
+  if (!setting.enabled) return 0;
+  // Daily target is summed once per day elsewhere — not per bill.
+  if (setting.type === COMMISSION_TYPE_DAILY_TARGET) return 0;
+
+  return calculateDeliveryCommission({
+    saleType: bill.saleType || "DELIVERY",
+    deliveryCharge: bill.deliveryCharge,
+    billAmount: bill.billAmount,
+    commissionEnabled: true,
+    commissionRate: setting.rate,
+    commissionType: setting.type,
+    commissionTiers: setting.tiers,
+    decimals: dec,
+  }).commissionAmount;
+}
+
+/**
+ * Copy delivery charges from restaurant shop orders onto Analytics bills that
+ * were saved without a charge (so Collect can compute % of delivery).
+ */
+export function enrichExternalBillsWithShopOrderCharges(
+  bills = [],
+  shopOrders = [],
+  { businessDate = "", deliveryBoyId = "" } = {}
+) {
+  const day = String(businessDate || "").slice(0, 10);
+  const boyId = String(deliveryBoyId || "").trim();
+  const candidates = [];
+  for (const order of shopOrders) {
+    if (day && String(order?.businessDate || "").slice(0, 10) !== day) continue;
+    if (boyId && String(order?.claimedByDeliveryBoyId || "") !== boyId) continue;
+    if (
+      order?.status !== POOL_STATUS.DELIVERED &&
+      order?.status !== POOL_STATUS.CLAIMED
+    ) {
+      continue;
+    }
+    if (!(Number(order?.deliveryChargeCents) > 0)) continue;
+    candidates.push(order);
+  }
+  if (!candidates.length) return bills;
+
+  const used = new Set();
+  return bills.map((bill) => {
+    if (numMoney(bill?.deliveryCharge) > 0) return bill;
+    if (boyId && String(bill?.deliveryBoyId || "") !== boyId) return bill;
+    if (normalizeExternalSaleType(bill?.saleType) !== "DELIVERY") return bill;
+
+    const billNo = normalizeBillNumber(bill?.billNumber);
+    let match =
+      billNo &&
+      candidates.find(
+        (order) =>
+          !used.has(order.id) &&
+          normalizeBillNumber(order.orderNumber) === billNo
+      );
+    if (!match) {
+      const amount = numMoney(bill?.billAmount);
+      match = candidates.find((order) => {
+        if (used.has(order.id)) return false;
+        const dec = orderCurrencyDecimals(order);
+        const orderAmt = roundMoney(
+          Number(order.totalCents || 0) / 10 ** dec,
+          dec
+        );
+        return Math.abs(orderAmt - amount) < 0.5 / 10 ** Math.max(dec, 1);
+      });
+    }
+    if (!match) return bill;
+    used.add(match.id);
+    const dec = orderCurrencyDecimals(match);
+    const charge = roundMoney(
+      Number(match.deliveryChargeCents || 0) / 10 ** dec,
+      dec
+    );
+    return {
+      ...bill,
+      deliveryCharge: charge,
+      currencyDecimals:
+        bill.currencyDecimals != null ? bill.currencyDecimals : dec,
+    };
+  });
+}
+
+/** Commission from delivered restaurant shop orders (same math as the rider app). */
+export function commissionFromRestaurantShopOrders({
+  shopOrders = [],
+  deliveryBoyId,
+  deliveryBoy = null,
+  businessDate = "",
+  decimals = 3,
+} = {}) {
+  const boyId = String(deliveryBoyId || "").trim();
+  const day = String(businessDate || "").slice(0, 10);
+  const setting = resolveDeliveryBoyCommission(deliveryBoy);
+  if (!boyId || !setting.enabled) return 0;
+
+  const dayOrders = [];
+  for (const order of shopOrders) {
+    if (day && String(order?.businessDate || "").slice(0, 10) !== day) continue;
+    if (String(order?.claimedByDeliveryBoyId || "") !== boyId) continue;
+    if (order?.status !== POOL_STATUS.DELIVERED) continue;
+    dayOrders.push(order);
+  }
+  if (!dayOrders.length) return 0;
+
+  if (setting.type === COMMISSION_TYPE_DAILY_TARGET) {
+    const synthetic = dayOrders.map((order) => {
+      const dec = orderCurrencyDecimals(order);
+      return {
+        voided: false,
+        saleType: "DELIVERY",
+        deliveryBoyId: boyId,
+        businessDate: day,
+        billAmount: Number(order.totalCents || 0) / 10 ** dec,
+        commissionEnabled: true,
+        commissionType: COMMISSION_TYPE_DAILY_TARGET,
+        commissionTiers: setting.tiers,
+        updatedAtMs: Number(order.updatedAtMs || order.deliveredAtMs || 0),
+      };
+    });
+    return dailyTargetCommission(synthetic, boyId).total;
+  }
+
+  let total = 0;
+  for (const order of dayOrders) {
+    const dec = orderCurrencyDecimals(order);
+    total += calculateDeliveryCommission({
+      saleType: "DELIVERY",
+      deliveryCharge: Number(order.deliveryChargeCents || 0) / 10 ** dec,
+      billAmount: Number(order.totalCents || 0) / 10 ** dec,
+      commissionEnabled: true,
+      commissionRate: setting.rate,
+      commissionType: setting.type,
+      commissionTiers: setting.tiers,
+      decimals: dec,
+    }).commissionAmount;
+  }
+  return roundMoney(total, decimals);
 }
 
 /**

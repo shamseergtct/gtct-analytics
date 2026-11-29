@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   collection,
   onSnapshot,
@@ -27,6 +35,7 @@ import {
   paymentStatusLabel,
   poolStatusLabel,
 } from "../utils/restaurantDeliveryOrders.js";
+import { readDeliveryNav, writeDeliveryNav } from "./deliveryNavMemory.js";
 
 const acceptOrderFn = httpsCallable(functions, "acceptRestaurantDeliveryOrder");
 const updateStatusFn = httpsCallable(functions, "updateRestaurantDeliveryStatus");
@@ -76,6 +85,12 @@ function sameBlock(order, blockValue) {
   const target = normalizeAddressPart(blockValue);
   if (!target) return false;
   return normalizeAddressPart(order?.blockNumber) === target;
+}
+
+function sameRoad(order, roadValue) {
+  const target = normalizeAddressPart(roadValue);
+  if (!target) return false;
+  return normalizeAddressPart(order?.roadNumber) === target;
 }
 
 function compareByRoadNumber(a, b) {
@@ -393,6 +408,9 @@ function DeliveredTotals({ summary, currencyDecimals, currencyCode }) {
     { label: "Customer credit", value: summary.credit },
     ...(summary.unmarked > 0 ? [{ label: "Payment not marked", value: summary.unmarked }] : []),
     { label: "Commission", value: summary.commission },
+    ...(summary.commissionPaid > 0
+      ? [{ label: "Commission paid", value: summary.commissionPaid }]
+      : []),
     ...(summary.alreadySettled > 0
       ? [{ label: "Already settled with shop", value: summary.alreadySettled }]
       : []),
@@ -468,7 +486,17 @@ export function splitDeliveredOrder(order) {
     0,
     hasSource ? Number(shop.counterCents || 0) : Number(shop.cashCents || 0) + Number(shop.bankCents || 0)
   );
-  const riderHanded = hasSource ? Math.max(0, Number(shop.riderCashCents || 0)) : 0;
+  // Gross custody cleared via rider (invoice allocation). May include commission offset.
+  const riderHandedGross = hasSource ? Math.max(0, Number(shop.riderCashCents || 0)) : 0;
+  // Physical cash/bank the shop received. Falls back to gross for older snapshots.
+  const riderShopCashRaw =
+    hasSource && shop.riderShopCashCents != null
+      ? Math.max(0, Number(shop.riderShopCashCents || 0))
+      : riderHandedGross;
+  const riderCommissionOffsetRaw =
+    hasSource && shop.riderCommissionOffsetCents != null
+      ? Math.max(0, Number(shop.riderCommissionOffsetCents || 0))
+      : Math.max(0, riderHandedGross - riderShopCashRaw);
   const report = order?.paymentReport || {};
   const status = String(report.status || "").toUpperCase();
   const hasSplit =
@@ -485,22 +513,37 @@ export function splitDeliveredOrder(order) {
   } else if (status === PAYMENT_STATUS.CASH_WITH_BOY) {
     riderCash = Math.max(0, total - counter - posCredit);
   } else if (status === PAYMENT_STATUS.SHOP_PAID_REPORTED || status === PAYMENT_STATUS.PAID_CONFIRMED) {
-    if (!counter && !riderHanded) shopPaid = Math.max(0, total - posCredit);
+    if (!counter && !riderHandedGross) shopPaid = Math.max(0, total - posCredit);
   } else if (status === PAYMENT_STATUS.CREDIT_REPORTED || status === PAYMENT_STATUS.CREDIT_APPROVED) {
     if (!posCredit) credit = Math.max(0, total - counter);
   }
-  // Cash the rider already handed in at the shop is proof of what he collected.
-  riderCash = Math.max(riderCash, riderHanded);
+  // Gross handed (or rider report) is proof of what he collected from the customer.
+  riderCash = Math.max(riderCash, riderHandedGross);
   // The shop's records win: never count more than the order total.
   riderCash = Math.min(riderCash, Math.max(0, total - shopPaid - credit));
-  const handed = Math.min(riderHanded, riderCash);
+  const handed = Math.min(riderHandedGross, riderCash);
+  const handedShopCash = Math.min(riderShopCashRaw, handed);
+  const commissionOffset = Math.min(
+    riderCommissionOffsetRaw,
+    Math.max(0, handed - handedShopCash)
+  );
   const unmarked = Math.max(0, total - riderCash - shopPaid - credit);
-  return { total, riderCash, riderHanded: handed, shopPaid, credit, unmarked };
+  return {
+    total,
+    riderCash,
+    riderHanded: handed,
+    riderShopCash: handedShopCash,
+    commissionOffset,
+    shopPaid,
+    credit,
+    unmarked,
+  };
 }
 
 function summarizeShopOrders(orders, deliveryBoy) {
   let collection = 0;
   let alreadySettled = 0;
+  let commissionPaid = 0;
   let shopPaid = 0;
   let credit = 0;
   let unmarked = 0;
@@ -513,7 +556,9 @@ function summarizeShopOrders(orders, deliveryBoy) {
     const parts = splitDeliveredOrder(order);
     all += parts.total / scale;
     collection += parts.riderCash / scale;
-    alreadySettled += parts.riderHanded / scale;
+    // Physical shop cash only — commission deduct is tracked separately.
+    alreadySettled += parts.riderShopCash / scale;
+    commissionPaid += parts.commissionOffset / scale;
     shopPaid += parts.shopPaid / scale;
     credit += parts.credit / scale;
     unmarked += parts.unmarked / scale;
@@ -522,12 +567,15 @@ function summarizeShopOrders(orders, deliveryBoy) {
   commission += dailyTargetTotal(orders, deliveryBoy);
   collection = roundMoney(collection, decimals);
   alreadySettled = roundMoney(alreadySettled, decimals);
+  commissionPaid = roundMoney(commissionPaid, decimals);
   shopPaid = roundMoney(shopPaid, decimals);
   credit = roundMoney(credit, decimals);
   unmarked = roundMoney(unmarked, decimals);
   commission = roundMoney(commission, decimals);
   all = roundMoney(all, decimals);
-  // Remaining cash still owed to the shop after commission and cash already handed in.
+  // alreadySettled is physical shop cash (net of commission deduct).
+  // Always subtract earned commission so paid deduct settles to 0, and unpaid
+  // commission still shows as "shop owes you".
   const balanceToShop = roundMoney(
     collection - alreadySettled - commission,
     decimals
@@ -536,12 +584,13 @@ function summarizeShopOrders(orders, deliveryBoy) {
     count: orders.length,
     collection,
     alreadySettled,
+    commissionPaid,
     shopPaid,
     credit,
     unmarked,
     commission,
     all,
-    // Negative = the shop owes the rider (e.g. commission on shop-paid orders).
+    // Negative = the shop owes the rider (e.g. unpaid commission).
     balanceToShop,
   };
 }
@@ -599,23 +648,21 @@ function buildPaymentPayload(order, form) {
   };
 }
 
-function OrderCard({
+const OrderCard = memo(function OrderCard({
   order,
   tab,
-  busyId,
+  busy,
   deliveryBoy,
   onAccept,
   onDeliver,
   onSavePayment,
   onRequestRelease,
-  expandedId,
+  expanded,
   onToggleBill,
   currencyDecimals,
 }) {
-  const busy = busyId === order.id;
   const payment = order.paymentReport || { status: PAYMENT_STATUS.UNMARKED };
   const shopPay = resolveShopPayment(order);
-  const expanded = expandedId === order.id;
   const lines = Array.isArray(order.lines) ? order.lines : [];
   const chip = shopPay.settled
     ? {
@@ -642,7 +689,7 @@ function OrderCard({
     !lockedPayment && order.status !== POOL_STATUS.CANCELLED;
 
   const [editing, setEditing] = useState(false);
-  const [mode, setMode] = useState("");
+  const [mode, setMode] = useState(PAYMENT_STATUS.CASH_WITH_BOY);
   const [multi, setMulti] = useState(false);
   const [cashAmount, setCashAmount] = useState("");
   const [shopPaidAmount, setShopPaidAmount] = useState("");
@@ -687,8 +734,134 @@ function OrderCard({
     return payload;
   }
 
+  const paymentStatusChip = shopPay.settled ? (
+    <span className="rounded-full bg-emerald-400 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-950">
+      {shopPay.label || "Paid"}
+    </span>
+  ) : shopPay.kind === "PARTIAL" ? (
+    <span className="rounded-full bg-amber-400/90 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-950">
+      {shopPay.label}
+    </span>
+  ) : tab !== "new" ? (
+    <span
+      className={`rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${chip.className}`}
+    >
+      {chip.label || "Not marked"}
+    </span>
+  ) : null;
+
+  const billDetails = expanded ? (
+    <div className="mt-3 space-y-3 rounded-xl border border-slate-700 bg-slate-950/60 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+          Bill details
+        </span>
+        <span className="text-sm font-semibold tabular-nums text-white">
+          {formatPoolMoney(order)}
+        </span>
+      </div>
+      {lines.length ? (
+        groupBillLines(lines).map((group, groupIndex) => (
+          <div
+            key={`${order.id}-split-${group.splitNo ?? "all"}`}
+            className={
+              group.splitNo != null
+                ? "overflow-hidden rounded-xl ring-1 ring-sky-500/35"
+                : "space-y-2"
+            }
+          >
+            {group.splitNo != null ? (
+              <div className="flex items-center justify-between gap-2 bg-sky-600 px-3 py-2 text-sm font-bold text-white">
+                <span>Order {group.splitNo}</span>
+                <span>{formatPoolMoney(order, group.subtotalCents)}</span>
+              </div>
+            ) : null}
+            <div
+              className={
+                group.splitNo != null ? "space-y-2 px-3 py-2.5" : "space-y-2"
+              }
+            >
+              {group.lines.map((line, index) => {
+                const notes = lineDisplayInstructions(line);
+                return (
+                  <div
+                    key={`${order.id}-g${groupIndex}-line-${index}`}
+                    className="text-sm text-slate-200"
+                  >
+                    <div className="flex justify-between gap-2 font-semibold">
+                      <span>
+                        {line.quantity}× {line.name}
+                        {line.variantName ? ` — ${line.variantName}` : ""}
+                      </span>
+                      <span>
+                        {formatPoolMoney(order, line.lineTotalCents)}
+                      </span>
+                    </div>
+                    {notes.length ? (
+                      <div className="text-xs text-amber-300/90">
+                        {notes.join(" · ")}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))
+      ) : (
+        <div className="text-sm text-slate-400">No line items.</div>
+      )}
+      <div className="border-t border-slate-700 pt-2 text-sm text-slate-300">
+        <div className="flex justify-between">
+          <span>Items</span>
+          <span>{formatPoolMoney(order, order.goodsCents)}</span>
+        </div>
+        {Number(order.deliveryChargeCents) > 0 ? (
+          <div className="flex justify-between">
+            <span>Delivery</span>
+            <span>{formatPoolMoney(order, order.deliveryChargeCents)}</span>
+          </div>
+        ) : null}
+        {Number(order.taxCents) > 0 ? (
+          <div className="flex justify-between">
+            <span>{order.taxName || "Tax"}</span>
+            <span>{formatPoolMoney(order, order.taxCents)}</span>
+          </div>
+        ) : null}
+        {commissionEnabled ? (
+          <div className="flex justify-between">
+            <span>
+              Commission
+              {commissionSetting.type === "DAILY_TARGET" || commissionRate > 0
+                ? ` (${commissionLabel(commissionSetting)})`
+                : ""}
+            </span>
+            <span>
+              {commissionSetting.type === "DAILY_TARGET"
+                ? "In day total"
+                : formatMoney(commissionAmount, currencyDecimals)}
+            </span>
+          </div>
+        ) : null}
+        {shopPay.settled || shopPay.kind === "PARTIAL" ? (
+          <div className="mt-1 flex justify-between text-emerald-200">
+            <span>Shop payment</span>
+            <span>{shopPay.label}</span>
+          </div>
+        ) : null}
+        <div className="mt-1 flex justify-between font-bold text-white">
+          <span>Total</span>
+          <span>{formatPoolMoney(order)}</span>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <article className="overflow-hidden rounded-3xl border border-white/10 bg-slate-950/80 shadow-[0_12px_30px_rgba(0,0,0,0.28)]">
+    <article
+      id={`shop-order-${order.id}`}
+      className="overflow-hidden rounded-3xl border border-white/10 bg-slate-950/80 shadow-[0_12px_30px_rgba(0,0,0,0.28)]"
+    >
       <div className="h-1 w-full bg-gradient-to-r from-teal-400 via-cyan-400 to-emerald-400" />
       <div className="p-4">
       <header className="flex items-start justify-between gap-2">
@@ -709,186 +882,12 @@ function OrderCard({
 
       <CustomerDetails order={order} />
 
-      {showMoney ? (
-      <>
-      <div className="mt-3.5 grid grid-cols-2 gap-2">
-        <div className="rounded-2xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/10">
-          <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
-            Amount
-          </div>
-          <div className="mt-1 text-sm font-semibold tabular-nums text-white">
-            {formatPoolMoney(order)}
-          </div>
-        </div>
-        <div className="rounded-2xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/10">
-          <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
-            Delivery charge
-          </div>
-          <div className="mt-1 text-sm font-semibold tabular-nums text-white">
-            {Number(order.deliveryChargeCents) > 0
-              ? formatPoolMoney(order, order.deliveryChargeCents)
-              : "—"}
-          </div>
-        </div>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        {shopPay.settled ? (
-          <span className="rounded-full bg-emerald-400 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-950">
-            {shopPay.label || "Paid"}
-          </span>
-        ) : shopPay.kind === "PARTIAL" ? (
-          <span className="rounded-full bg-amber-400/90 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-950">
-            {shopPay.label}
-          </span>
-        ) : tab !== "new" ? (
-          <span
-            className={`rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${chip.className}`}
-          >
-            {chip.label || "Not marked"}
-          </span>
-        ) : (
-          <span className="rounded-full bg-white/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 ring-1 ring-white/10">
-            Unpaid
-          </span>
-        )}
-        {commissionEnabled ? (
-          <span className="rounded-full bg-cyan-500/15 px-2.5 py-1 text-[10px] font-semibold text-cyan-200 ring-1 ring-cyan-400/30">
-            {commissionSetting.type === "DAILY_TARGET"
-              ? "Commission · daily target"
-              : `Commission ${formatMoney(commissionAmount, currencyDecimals)}${
-                  commissionRate > 0
-                    ? ` · ${commissionRate}%${commissionSetting.type === "BILL_TOTAL" ? " of bill" : ""}`
-                    : ""
-                }`}
-          </span>
-        ) : null}
-      </div>
-      <SplitReviewStatus order={order} />
-
-      <div className={`mt-3.5 grid gap-2 ${tab === "delivered" && paymentEditable ? "grid-cols-2" : "grid-cols-1"}`}>
-        <button
-          type="button"
-          onClick={() => onToggleBill(order.id)}
-          className="w-full rounded-2xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-sm font-semibold text-teal-100 transition hover:bg-white/[0.06]"
-        >
-          {expanded ? "Hide bill" : "View bill"}
-        </button>
-        {tab === "delivered" && paymentEditable ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setEditing((open) => !open);
-              setLocalError("");
-            }}
-            className="w-full rounded-2xl border border-teal-400/30 bg-teal-500/10 px-3 py-2.5 text-sm font-semibold text-teal-100 transition hover:bg-teal-500/15 disabled:opacity-60"
-          >
-            {editing ? "Cancel" : "Edit"}
-          </button>
-        ) : null}
-      </div>
-
-      {expanded ? (
-        <div className="mt-3 space-y-3 rounded-xl border border-slate-700 bg-slate-950/60 p-3">
-          {lines.length ? (
-            groupBillLines(lines).map((group, groupIndex) => (
-              <div
-                key={`${order.id}-split-${group.splitNo ?? "all"}`}
-                className={
-                  group.splitNo != null
-                    ? "overflow-hidden rounded-xl ring-1 ring-sky-500/35"
-                    : "space-y-2"
-                }
-              >
-                {group.splitNo != null ? (
-                  <div className="flex items-center justify-between gap-2 bg-sky-600 px-3 py-2 text-sm font-bold text-white">
-                    <span>Order {group.splitNo}</span>
-                    <span>{formatPoolMoney(order, group.subtotalCents)}</span>
-                  </div>
-                ) : null}
-                <div
-                  className={
-                    group.splitNo != null ? "space-y-2 px-3 py-2.5" : "space-y-2"
-                  }
-                >
-                  {group.lines.map((line, index) => {
-                    const notes = lineDisplayInstructions(line);
-                    return (
-                      <div
-                        key={`${order.id}-g${groupIndex}-line-${index}`}
-                        className="text-sm text-slate-200"
-                      >
-                        <div className="flex justify-between gap-2 font-semibold">
-                          <span>
-                            {line.quantity}× {line.name}
-                            {line.variantName ? ` — ${line.variantName}` : ""}
-                          </span>
-                          <span>
-                            {formatPoolMoney(order, line.lineTotalCents)}
-                          </span>
-                        </div>
-                        {notes.length ? (
-                          <div className="text-xs text-amber-300/90">
-                            {notes.join(" · ")}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))
-          ) : (
-            <div className="text-sm text-slate-400">No line items.</div>
-          )}
-          <div className="border-t border-slate-700 pt-2 text-sm text-slate-300">
-            <div className="flex justify-between">
-              <span>Items</span>
-              <span>{formatPoolMoney(order, order.goodsCents)}</span>
-            </div>
-            {Number(order.deliveryChargeCents) > 0 ? (
-              <div className="flex justify-between">
-                <span>Delivery</span>
-                <span>{formatPoolMoney(order, order.deliveryChargeCents)}</span>
-              </div>
-            ) : null}
-            {Number(order.taxCents) > 0 ? (
-              <div className="flex justify-between">
-                <span>{order.taxName || "Tax"}</span>
-                <span>{formatPoolMoney(order, order.taxCents)}</span>
-              </div>
-            ) : null}
-            {commissionEnabled ? (
-              <div className="flex justify-between">
-                <span>
-                  Commission
-                  {commissionSetting.type === "DAILY_TARGET" || commissionRate > 0
-                    ? ` (${commissionLabel(commissionSetting)})`
-                    : ""}
-                </span>
-                <span>
-                  {commissionSetting.type === "DAILY_TARGET"
-                    ? "In day total"
-                    : formatMoney(commissionAmount, currencyDecimals)}
-                </span>
-              </div>
-            ) : null}
-            {shopPay.settled || shopPay.kind === "PARTIAL" ? (
-              <div className="mt-1 flex justify-between text-emerald-200">
-                <span>Shop payment</span>
-                <span>{shopPay.label}</span>
-              </div>
-            ) : null}
-            <div className="mt-1 flex justify-between font-bold text-white">
-              <span>Total</span>
-              <span>{formatPoolMoney(order)}</span>
-            </div>
-          </div>
+      {showMoney && paymentStatusChip ? (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {paymentStatusChip}
         </div>
       ) : null}
-      </>
-      ) : null}
+      {showMoney ? <SplitReviewStatus order={order} /> : null}
 
       {releasePending ? (
         <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-100">
@@ -912,6 +911,7 @@ function OrderCard({
         </button>
       ) : null}
 
+      {/* Payment + Mark delivered come first for active deliveries. */}
       {canMarkDelivered && shopPay.settled && !releasePending ? (
         <button
           type="button"
@@ -935,10 +935,28 @@ function OrderCard({
       ) : null}
 
       {showPaymentForm ? (
-        <div className="mt-3.5 space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-            <span>Customer payment</span>
-            <span className="normal-case text-slate-200">
+        <div className="mt-3.5 space-y-3 rounded-2xl border border-teal-400/25 bg-teal-500/5 p-3.5 ring-1 ring-teal-400/20">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-teal-200/80">
+                Collect
+              </div>
+              <div className="mt-0.5 text-lg font-semibold tabular-nums text-white">
+                {formatPoolMoney(order)}
+              </div>
+              {commissionEnabled && commissionAmount > 0 ? (
+                <div className="mt-1 text-[11px] text-cyan-200/90">
+                  Commission {formatMoney(commissionAmount, currencyDecimals)}
+                  {commissionSetting.type === "DELIVERY_CHARGE" &&
+                  Number(order.deliveryChargeCents) > 0
+                    ? ` · from delivery ${formatPoolMoney(order, order.deliveryChargeCents)}`
+                    : commissionRate > 0
+                      ? ` · ${commissionRate}%`
+                      : ""}
+                </div>
+              ) : null}
+            </div>
+            <span className="text-xs text-slate-400">
               {paymentStatusLabel(payment.status)}
             </span>
           </div>
@@ -952,10 +970,11 @@ function OrderCard({
                 setMulti(e.target.checked);
                 setLocalError("");
                 if (e.target.checked) setMode("");
+                else setMode(PAYMENT_STATUS.CASH_WITH_BOY);
               }}
               className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-teal-400"
             />
-            Multiple payment modes (cash, shop paid, credit)
+            Multiple payment modes
           </label>
 
           {!multi ? (
@@ -970,9 +989,8 @@ function OrderCard({
                   setMode(e.target.value);
                   setLocalError("");
                 }}
-                className="w-full rounded-2xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white outline-none focus:ring-2 focus:ring-teal-400/60"
+                className="min-h-[52px] w-full rounded-2xl border border-white/10 bg-slate-950 px-3 py-3.5 text-base text-white outline-none focus:ring-2 focus:ring-teal-400/60"
               >
-                <option value="">Select payment mode…</option>
                 {PAYMENT_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
@@ -1026,7 +1044,7 @@ function OrderCard({
                 if (!payload) return;
                 onDeliver(order, payload);
               }}
-              className="w-full rounded-2xl bg-emerald-400 px-3 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-60"
+              className="w-full rounded-2xl bg-emerald-400 px-3 py-3.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-60"
             >
               {busy ? "Saving…" : "Mark delivered"}
             </button>
@@ -1047,6 +1065,37 @@ function OrderCard({
         </div>
       ) : null}
 
+      {showMoney ? (
+        <div
+          className={`mt-3.5 grid gap-2 ${
+            tab === "delivered" && paymentEditable ? "grid-cols-2" : "grid-cols-1"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => onToggleBill(order.id)}
+            className="w-full rounded-2xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-sm font-semibold text-slate-200 transition hover:bg-white/[0.06]"
+          >
+            {expanded ? "Hide bill" : "View bill"}
+          </button>
+          {tab === "delivered" && paymentEditable ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setEditing((open) => !open);
+                setLocalError("");
+              }}
+              className="w-full rounded-2xl border border-teal-400/30 bg-teal-500/10 px-3 py-2.5 text-sm font-semibold text-teal-100 transition hover:bg-teal-500/15 disabled:opacity-60"
+            >
+              {editing ? "Cancel" : "Edit payment"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showMoney ? billDetails : null}
+
       {canRequestRelease ? (
         <button
           type="button"
@@ -1060,7 +1109,7 @@ function OrderCard({
       </div>
     </article>
   );
-}
+});
 
 function matchesActiveShift(order, businessDate) {
   const shiftDay = String(businessDate || "").slice(0, 10);
@@ -1078,13 +1127,45 @@ export default function RestaurantShopOrders({
   const [deliveredPane, setDeliveredPane] = useState("totals"); // totals | orders
   const [blockFilter, setBlockFilter] = useState("");
   const [roadFilter, setRoadFilter] = useState("");
-  const [blockSuggest, setBlockSuggest] = useState(null); // { block, acceptedOrderId, acceptedOrderNumber }
+  const [shopNavRestored, setShopNavRestored] = useState(false);
+  // After accept: offer more orders on same block (same road first), then jump to first accepted.
+  const [blockSuggest, setBlockSuggest] = useState(null);
+  const [focusOrderId, setFocusOrderId] = useState("");
   const [orders, setOrders] = useState([]);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
   const [expandedId, setExpandedId] = useState("");
   const [notice, setNotice] = useState("");
   const activeShiftDate = String(businessDate || "").slice(0, 10);
+  // Optimistic patches survive until Firestore catches up (avoids accept flicker/lag).
+  const pendingOverridesRef = useRef(new Map());
+
+  useEffect(() => {
+    if (!deliveryBoyId) {
+      setShopNavRestored(false);
+      return;
+    }
+    const nav = readDeliveryNav(deliveryBoyId);
+    if (nav.shopTab === "new" || nav.shopTab === "view" || nav.shopTab === "delivered") {
+      setTab(nav.shopTab);
+    }
+    if (nav.deliveredPane === "totals" || nav.deliveredPane === "orders") {
+      setDeliveredPane(nav.deliveredPane);
+    }
+    if (typeof nav.blockFilter === "string") setBlockFilter(nav.blockFilter);
+    if (typeof nav.roadFilter === "string") setRoadFilter(nav.roadFilter);
+    setShopNavRestored(true);
+  }, [deliveryBoyId]);
+
+  useEffect(() => {
+    if (!deliveryBoyId || !shopNavRestored) return;
+    writeDeliveryNav(deliveryBoyId, {
+      shopTab: tab,
+      deliveredPane,
+      blockFilter,
+      roadFilter,
+    });
+  }, [deliveryBoyId, shopNavRestored, tab, deliveredPane, blockFilter, roadFilter]);
 
   useEffect(() => {
     if (!clientId || !deliveryBoyId) {
@@ -1134,6 +1215,30 @@ export default function RestaurantShopOrders({
       for (const row of [...availableRows, ...mineRows]) {
         byId.set(row.id, row);
       }
+      // Apply optimistic overrides so stale AVAILABLE snaps don't undo Accept.
+      for (const [id, override] of pendingOverridesRef.current.entries()) {
+        const live = byId.get(id);
+        if (!live) {
+          if (override.order) byId.set(id, override.order);
+          continue;
+        }
+        const liveStatus = String(live.status || "");
+        const want = String(override.status || "");
+        if (
+          want === POOL_STATUS.CLAIMED &&
+          liveStatus === POOL_STATUS.AVAILABLE
+        ) {
+          byId.set(id, { ...live, ...override.order, status: want });
+        } else if (
+          want === POOL_STATUS.DELIVERED &&
+          liveStatus !== POOL_STATUS.DELIVERED
+        ) {
+          byId.set(id, { ...live, ...override.order, status: want });
+        } else {
+          // Server has caught up (or moved further) — drop the override.
+          pendingOverridesRef.current.delete(id);
+        }
+      }
       const rows = Array.from(byId.values()).filter((row) =>
         matchesActiveShift(row, activeShiftDate)
       );
@@ -1143,7 +1248,8 @@ export default function RestaurantShopOrders({
       const fp = ordersFingerprint(rows);
       if (fp === lastOrdersFp) return;
       lastOrdersFp = fp;
-      setOrders(rows);
+      // Keep taps responsive while live lists refresh from Firestore.
+      startTransition(() => setOrders(rows));
     };
 
     const unsubAvailable = onSnapshot(
@@ -1248,14 +1354,37 @@ export default function RestaurantShopOrders({
 
   const sameBlockAvailable = useMemo(() => {
     if (!blockSuggest?.block) return [];
-    return newOrders
-      .filter(
-        (o) =>
-          o.id !== blockSuggest.acceptedOrderId &&
-          sameBlock(o, blockSuggest.block)
-      )
-      .sort(compareByRoadNumber);
+    const accepted = new Set(blockSuggest.acceptedOrderIds || []);
+    const sameRoadFirst = [];
+    const otherRoads = [];
+    for (const o of newOrders) {
+      if (accepted.has(o.id)) continue;
+      if (!sameBlock(o, blockSuggest.block)) continue;
+      if (blockSuggest.road && sameRoad(o, blockSuggest.road)) {
+        sameRoadFirst.push(o);
+      } else {
+        otherRoads.push(o);
+      }
+    }
+    sameRoadFirst.sort(compareByRoadNumber);
+    otherRoads.sort(compareByRoadNumber);
+    return [...sameRoadFirst, ...otherRoads];
   }, [newOrders, blockSuggest]);
+
+  useEffect(() => {
+    if (!focusOrderId || tab !== "view") return undefined;
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`shop-order-${focusOrderId}`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.add("ring-2", "ring-teal-400/70");
+      window.setTimeout(() => {
+        el.classList.remove("ring-2", "ring-teal-400/70");
+      }, 1800);
+      setFocusOrderId("");
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [focusOrderId, tab, viewOrders]);
 
   function shopActionErrorMessage(err) {
     const code = String(err?.code || "").replace(/^functions\//, "");
@@ -1297,46 +1426,111 @@ export default function RestaurantShopOrders({
 
   function openBlockSuggest(order) {
     const block = String(order?.blockNumber || "").trim();
-    if (!block) return;
+    if (!block) {
+      // No block on the order — go straight to Accepted and open this delivery.
+      finishAcceptBatch({
+        firstAcceptedOrderId: order.id,
+        acceptedCount: 1,
+      });
+      return;
+    }
+    const road = String(order?.roadNumber || "").trim();
     setBlockSuggest({
       block,
-      acceptedOrderId: order.id,
+      road,
+      acceptedOrderIds: [order.id],
+      firstAcceptedOrderId: order.id,
       acceptedOrderNumber: order.orderNumber || "",
+      acceptedCount: 1,
     });
-    // Prefill location filter so the New list stays focused on this block.
+    // Prefill location filter so the New list stays focused on this block/road.
     setBlockFilter(block);
+    if (road) setRoadFilter(road);
   }
 
-  function accept(order, { fromPopup = false } = {}) {
-    if (!window.confirm(`Accept ${order.orderNumber} for delivery?`)) return;
-    void (async () => {
-      const ok = await runAction(
-        order.id,
-        () =>
-          acceptOrderFn({
-            orderDocId: order.id,
-            expectedRevision: order.claimRevision || "",
-          }),
-        `${order.orderNumber} accepted.`
+  function finishAcceptBatch(batch = blockSuggest) {
+    const firstId = batch?.firstAcceptedOrderId || "";
+    const count = Number(batch?.acceptedCount || batch?.acceptedOrderIds?.length || 0);
+    setBlockSuggest(null);
+    setExpandedId("");
+    // Clear location filters so every accepted order is visible in Accepted.
+    setBlockFilter("");
+    setRoadFilter("");
+    setTab("view");
+    if (firstId) setFocusOrderId(firstId);
+    if (count > 0) {
+      setNotice(
+        count === 1
+          ? "Order accepted — set payment and mark delivered."
+          : `${count} orders accepted — starting with the first one.`
       );
-      if (!ok) return;
+    }
+  }
+
+  const accept = useCallback(
+    (order, { fromPopup = false } = {}) => {
+      const previous = order;
+      const optimistic = {
+        ...order,
+        status: POOL_STATUS.CLAIMED,
+        claimedByDeliveryBoyId: deliveryBoyId,
+      };
+      pendingOverridesRef.current.set(order.id, {
+        status: POOL_STATUS.CLAIMED,
+        order: optimistic,
+      });
+      // Optimistic: move to Accepted immediately — don't wait on the cloud call.
+      setOrders((prev) => [
+        optimistic,
+        ...prev.filter((o) => o.id !== order.id),
+      ]);
       if (fromPopup) {
-        setBlockSuggest((prev) =>
-          prev
-            ? {
-                ...prev,
-                acceptedOrderId: order.id,
-                acceptedOrderNumber: order.orderNumber || prev.acceptedOrderNumber,
-              }
-            : prev
-        );
+        setBlockSuggest((prev) => {
+          if (!prev) return prev;
+          const ids = prev.acceptedOrderIds?.includes(order.id)
+            ? prev.acceptedOrderIds
+            : [...(prev.acceptedOrderIds || []), order.id];
+          return {
+            ...prev,
+            acceptedOrderIds: ids,
+            acceptedCount: ids.length,
+            acceptedOrderNumber: order.orderNumber || prev.acceptedOrderNumber,
+          };
+        });
       } else {
         openBlockSuggest(order);
       }
-    })();
-  }
 
-  function requestRelease(order) {
+      void (async () => {
+        setBusyId(order.id);
+        setError("");
+        try {
+          await acceptOrderFn({
+            orderDocId: order.id,
+            expectedRevision: order.claimRevision || "",
+          });
+          setNotice(`${order.orderNumber} accepted.`);
+        } catch (err) {
+          pendingOverridesRef.current.delete(order.id);
+          setOrders((prev) => {
+            const rolled = {
+              ...previous,
+              status: POOL_STATUS.AVAILABLE,
+              claimedByDeliveryBoyId: "",
+            };
+            return [rolled, ...prev.filter((o) => o.id !== order.id)];
+          });
+          if (!fromPopup) setBlockSuggest(null);
+          setError(shopActionErrorMessage(err));
+        } finally {
+          setBusyId("");
+        }
+      })();
+    },
+    [deliveryBoyId]
+  );
+
+  const requestRelease = useCallback((order) => {
     const reason = window.prompt(
       `Release ${order.orderNumber}? The shop must allow it, then it goes back to New orders.\n\nReason (optional):`,
       ""
@@ -1351,7 +1545,7 @@ export default function RestaurantShopOrders({
         }),
       `Release requested for ${order.orderNumber}. Waiting for the shop.`
     );
-  }
+  }, []);
 
   async function savePaymentReport(order, payload) {
     await reportPaymentFn({
@@ -1365,46 +1559,120 @@ export default function RestaurantShopOrders({
     });
   }
 
-  function deliver(order, payload) {
-    const shopAlreadyPaid = Boolean(payload?.shopAlreadyPaid);
-    if (!shopAlreadyPaid && !payload?.reportType) {
-      setError("Select a payment mode before marking delivered.");
-      return;
-    }
-    if (!window.confirm(`Mark ${order.orderNumber} delivered?`)) return;
-    void runAction(
-      order.id,
-      async () => {
-        // Shop cashier settlement is authoritative — do not overwrite with rider marks.
-        if (!shopAlreadyPaid) {
-          await savePaymentReport(order, payload);
-        }
-        await updateStatusFn({
-          orderDocId: order.id,
-          action: "DELIVERED",
-          expectedVersion: Number(order.deliveryLifecycle?.version || 0),
-        });
-      },
-      shopAlreadyPaid
-        ? `${order.orderNumber} marked delivered (already paid at shop).`
-        : `${order.orderNumber} delivered with payment saved.`
-    );
-  }
+  const deliver = useCallback(
+    (order, payload) => {
+      const shopAlreadyPaid = Boolean(payload?.shopAlreadyPaid);
+      if (!shopAlreadyPaid && !payload?.reportType) {
+        setError("Select a payment mode before marking delivered.");
+        return;
+      }
+      const previous = order;
+      const nextVersion = Number(order.paymentReport?.version || 0) + 1;
+      const optimisticPayment = shopAlreadyPaid
+        ? order.paymentReport
+        : {
+            ...(order.paymentReport || {}),
+            status: payload.reportType,
+            multi: Boolean(payload.multi),
+            cashCents: Number(payload.cashCents || 0),
+            shopPaidCents: Number(payload.shopPaidCents || 0),
+            creditCents: Number(payload.creditCents || 0),
+            version: nextVersion,
+          };
+      const optimistic = {
+        ...order,
+        status: POOL_STATUS.DELIVERED,
+        paymentReport: optimisticPayment || order.paymentReport,
+        deliveryLifecycle: {
+          ...(order.deliveryLifecycle || {}),
+          status: "DELIVERED",
+          version: Number(order.deliveryLifecycle?.version || 0) + 1,
+        },
+      };
+      pendingOverridesRef.current.set(order.id, {
+        status: POOL_STATUS.DELIVERED,
+        order: optimistic,
+      });
+      // Optimistic: leave Accepted list immediately.
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? optimistic : o))
+      );
+      setNotice(
+        shopAlreadyPaid
+          ? `${order.orderNumber} marked delivered (already paid at shop).`
+          : `${order.orderNumber} delivered with payment saved.`
+      );
 
-  function savePayment(order, payload, onDone) {
+      void (async () => {
+        setBusyId(order.id);
+        setError("");
+        try {
+          if (!shopAlreadyPaid) {
+            await savePaymentReport(order, payload);
+          }
+          await updateStatusFn({
+            orderDocId: order.id,
+            action: "DELIVERED",
+            expectedVersion: Number(order.deliveryLifecycle?.version || 0),
+          });
+        } catch (err) {
+          pendingOverridesRef.current.delete(order.id);
+          setOrders((prev) =>
+            prev.map((o) => (o.id === order.id ? previous : o))
+          );
+          setError(shopActionErrorMessage(err));
+          setNotice("");
+        } finally {
+          setBusyId("");
+        }
+      })();
+    },
+    []
+  );
+
+  const savePayment = useCallback((order, payload, onDone) => {
     if (!payload?.reportType) {
       setError("Select a payment mode.");
       return;
     }
-    void runAction(
-      order.id,
-      async () => {
-        await savePaymentReport(order, payload);
-        if (typeof onDone === "function") onDone();
-      },
-      "Payment mark saved."
+    const previous = order;
+    const optimisticPayment = {
+      ...(order.paymentReport || {}),
+      status: payload.reportType,
+      multi: Boolean(payload.multi),
+      cashCents: Number(payload.cashCents || 0),
+      shopPaidCents: Number(payload.shopPaidCents || 0),
+      creditCents: Number(payload.creditCents || 0),
+      version: Number(order.paymentReport?.version || 0) + 1,
+    };
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === order.id ? { ...o, paymentReport: optimisticPayment } : o
+      )
     );
-  }
+    if (typeof onDone === "function") onDone();
+
+    void (async () => {
+      setBusyId(order.id);
+      setError("");
+      try {
+        await savePaymentReport(order, payload);
+        setNotice("Payment mark saved.");
+      } catch (err) {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === order.id ? previous : o))
+        );
+        setError(shopActionErrorMessage(err));
+        setNotice("");
+      } finally {
+        setBusyId("");
+      }
+    })();
+  }, []);
+
+  const onToggleBill = useCallback((id) => {
+    setExpandedId((prev) => (prev === id ? "" : id));
+  }, []);
 
   if (!clientId || !deliveryBoyId) {
     return (
@@ -1617,13 +1885,11 @@ export default function RestaurantShopOrders({
                   key={order.id}
                   order={order}
                   tab={tab}
-                  busyId={busyId}
+                  busy={busyId === order.id}
                   deliveryBoy={deliveryBoy}
                   currencyDecimals={currencyDecimals}
-                  expandedId={expandedId}
-                  onToggleBill={(id) =>
-                    setExpandedId((prev) => (prev === id ? "" : id))
-                  }
+                  expanded={expandedId === order.id}
+                  onToggleBill={onToggleBill}
                   onAccept={accept}
                   onDeliver={deliver}
                   onSavePayment={savePayment}
@@ -1645,32 +1911,36 @@ export default function RestaurantShopOrders({
           <div className="max-h-[85dvh] w-full max-w-lg overflow-hidden rounded-3xl border border-white/10 bg-slate-950 shadow-[0_25px_80px_rgba(0,0,0,0.55)]">
             <div className="border-b border-white/10 bg-gradient-to-br from-teal-500/15 to-transparent px-4 py-4">
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-teal-300/80">
-                Same block
+                Same route
               </p>
               <h3
                 id="block-suggest-title"
                 className="mt-1 text-lg font-semibold tracking-tight text-white"
               >
                 Block {blockSuggest.block}
+                {blockSuggest.road ? ` · Road ${blockSuggest.road}` : ""}
               </h3>
               <p className="mt-1 text-xs text-slate-400">
-                {blockSuggest.acceptedOrderNumber
-                  ? `${blockSuggest.acceptedOrderNumber} accepted. `
+                {blockSuggest.acceptedCount
+                  ? `${blockSuggest.acceptedCount} accepted. `
                   : ""}
-                Other open orders in this block, sorted by road number.
+                Same road first, then other roads in this block.
               </p>
             </div>
 
             <div className="max-h-[50dvh] overflow-y-auto px-4 py-3">
               {!sameBlockAvailable.length ? (
                 <div className="rounded-2xl border border-dashed border-white/10 px-4 py-8 text-center text-sm text-slate-500">
-                  No more available orders in Block {blockSuggest.block}.
+                  No more open orders on this block.
                 </div>
               ) : (
                 <ul className="space-y-2.5">
                   {sameBlockAvailable.map((order) => {
                     const token = tokenLabel(order);
                     const busy = busyId === order.id;
+                    const onSameRoad =
+                      Boolean(blockSuggest.road) &&
+                      sameRoad(order, blockSuggest.road);
                     return (
                       <li
                         key={order.id}
@@ -1685,6 +1955,11 @@ export default function RestaurantShopOrders({
                               <span className="rounded-lg bg-teal-500/15 px-2 py-0.5 text-[11px] font-bold text-teal-200 ring-1 ring-teal-400/30">
                                 {token || "TOKEN —"}
                               </span>
+                              {onSameRoad ? (
+                                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-200 ring-1 ring-emerald-400/30">
+                                  Same road
+                                </span>
+                              ) : null}
                             </div>
                             <div className="mt-1 text-xs text-slate-400">
                               Road {order.roadNumber || "—"}
@@ -1707,7 +1982,7 @@ export default function RestaurantShopOrders({
                         </div>
                         <button
                           type="button"
-                          disabled={busy || Boolean(busyId)}
+                          disabled={busy}
                           onClick={() => accept(order, { fromPopup: true })}
                           className="mt-3 w-full rounded-2xl bg-teal-400 px-3 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-teal-300 disabled:opacity-60"
                         >
@@ -1723,10 +1998,12 @@ export default function RestaurantShopOrders({
             <div className="border-t border-white/10 px-4 py-3">
               <button
                 type="button"
-                onClick={() => setBlockSuggest(null)}
-                className="w-full rounded-2xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-sm font-semibold text-slate-100"
+                onClick={() => finishAcceptBatch()}
+                className="w-full rounded-2xl bg-emerald-400 px-3 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-300"
               >
-                {sameBlockAvailable.length ? "Done" : "Close"}
+                {sameBlockAvailable.length
+                  ? "Done — go to deliveries"
+                  : "Go to first order"}
               </button>
             </div>
           </div>

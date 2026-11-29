@@ -47,6 +47,7 @@ function boardCtx() {
     expandedOrderIds: state.expandedOrderIds,
     api: boardApi,
     onRefresh: refresh,
+    expandDoneLanes: Boolean($("order-search")?.value?.trim()),
   };
 }
 

@@ -540,7 +540,8 @@ export function listPendingPayments(shopId) {
     .prepare(
       `SELECT o.order_id, o.order_number, o.customer_name, o.customer_phone,
               o.total_cents, o.currency_code, o.currency_label, o.currency_decimals,
-              o.created_at, o.status,
+              o.created_at, o.status, o.token_number, o.business_date,
+              o.order_type_id, o.order_type_name, o.order_type, o.fulfillment_behavior,
               b.paid_cents, b.balance_cents, b.payment_status
        FROM orders o
        LEFT JOIN order_payment_balances b
@@ -557,8 +558,14 @@ export function listPendingPayments(shopId) {
   }).map((row) => ({
     orderId: row.order_id,
     orderNumber: row.order_number,
+    tokenNumber: row.token_number == null ? null : Number(row.token_number),
+    businessDate: row.business_date || "",
     customerName: row.customer_name || "",
     customerPhone: row.customer_phone || "",
+    orderTypeId: row.order_type_id || "",
+    orderTypeName: row.order_type_name || row.order_type || "",
+    orderTypeCode: row.order_type || "",
+    fulfillmentBehavior: row.fulfillment_behavior || "",
     orderStatus: row.status,
     currencyCode: row.currency_code || "",
     currencyLabel: row.currency_label || row.currency_code || "",

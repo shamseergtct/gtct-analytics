@@ -60,8 +60,10 @@ export function markOrderReadyForDelivery(shopId, orderId, expectedRevision, act
     const order = orderRow(db, shopId, orderId);
     if (Number(order.is_test) !== 1) fail(403, 'Only TEST orders are supported.', 'REAL_ORDER_DISABLED');
     if (order.status !== 'OPEN') fail(409, 'Order is no longer open.', 'ORDER_NOT_OPEN');
-    if (order.fulfillment_behavior !== 'DELIVERY') {
-      fail(400, 'Ready for delivery applies only to delivery orders.', 'NOT_DELIVERY');
+    const behavior = order.fulfillment_behavior;
+    const isHandoff = ['TAKEAWAY', 'COUNTER', 'CAR_HOP'].includes(behavior);
+    if (behavior !== 'DELIVERY' && !isHandoff) {
+      fail(400, 'Ready / collected applies only to delivery or pickup orders.', 'NOT_DISPATCHABLE');
     }
     const monitor = readOrderOperationalState(db, shopId, order);
     if (monitor.dispatch.revision !== expectedRevision) {
@@ -70,10 +72,12 @@ export function markOrderReadyForDelivery(shopId, orderId, expectedRevision, act
     if (REQUIRE_PREP_FINISHED_FOR_DISPATCH && !monitor.preparation.allFinished) {
       fail(409, 'All preparation stations must finish before packing confirmation.', 'KITCHEN_NOT_FINISHED');
     }
+    const nextStatus = isHandoff ? 'COLLECTED' : 'READY_FOR_DELIVERY';
     if (monitor.dispatch.ready) {
-      return { orderId, status: 'READY_FOR_DELIVERY', alreadyReady: true };
+      return { orderId, status: nextStatus, alreadyReady: true };
     }
     const ts = nowIso();
+    // DB status stays READY_FOR_DELIVERY (schema check); board maps it to Collected for pickup.
     db.prepare(`INSERT INTO order_dispatch_readiness
         (shop_id, order_id, status, prep_revision, confirmed_by_user_id, confirmed_at)
       VALUES (?, ?, 'READY_FOR_DELIVERY', ?, ?, ?)
@@ -86,12 +90,13 @@ export function markOrderReadyForDelivery(shopId, orderId, expectedRevision, act
     recordAudit({
       actorRole: actor.role,
       actorUserId: actor.userId,
-      action: 'order.dispatch.ready',
+      action: isHandoff ? 'order.dispatch.collected' : 'order.dispatch.ready',
       entityType: 'order_dispatch_readiness',
       entityId: order.order_id,
-      detail: { shopId, orderId: order.order_id, from: monitor.dispatch.status, to: 'READY_FOR_DELIVERY' },
+      detail: { shopId, orderId: order.order_id, from: monitor.dispatch.status, to: nextStatus,
+        fulfillmentBehavior: behavior },
     });
-    return { orderId: order.order_id, status: 'READY_FOR_DELIVERY', alreadyReady: false };
+    return { orderId: order.order_id, status: nextStatus, alreadyReady: false };
   });
   return transaction.immediate();
 }
@@ -111,8 +116,10 @@ export function unmarkOrderReadyForDelivery(shopId, orderId, expectedRevision, a
     const order = orderRow(db, shopId, orderId);
     if (Number(order.is_test) !== 1) fail(403, 'Only TEST orders are supported.', 'REAL_ORDER_DISABLED');
     if (order.status !== 'OPEN') fail(409, 'Order is no longer open.', 'ORDER_NOT_OPEN');
-    if (order.fulfillment_behavior !== 'DELIVERY') {
-      fail(400, 'Ready status applies only to delivery orders.', 'NOT_DELIVERY');
+    const behavior = order.fulfillment_behavior;
+    const isHandoff = ['TAKEAWAY', 'COUNTER', 'CAR_HOP'].includes(behavior);
+    if (behavior !== 'DELIVERY' && !isHandoff) {
+      fail(400, 'Ready / collected applies only to delivery or pickup orders.', 'NOT_DISPATCHABLE');
     }
     const monitor = readOrderOperationalState(db, shopId, order);
     if (monitor.dispatch.revision !== expectedRevision) {
@@ -126,15 +133,18 @@ export function unmarkOrderReadyForDelivery(shopId, orderId, expectedRevision, a
     }
     db.prepare(`DELETE FROM order_dispatch_readiness WHERE shop_id = ? AND order_id = ?`)
       .run(shopId, order.order_id);
+    const revertTo = isHandoff ? 'AWAITING_COLLECTION' : 'AWAITING_PACKING_CONFIRMATION';
     recordAudit({
       actorRole: actor.role,
       actorUserId: actor.userId,
-      action: 'order.dispatch.unready',
+      action: isHandoff ? 'order.dispatch.uncollected' : 'order.dispatch.unready',
       entityType: 'order_dispatch_readiness',
       entityId: order.order_id,
-      detail: { shopId, orderId: order.order_id, from: 'READY_FOR_DELIVERY', to: 'AWAITING_PACKING_CONFIRMATION' },
+      detail: { shopId, orderId: order.order_id,
+        from: isHandoff ? 'COLLECTED' : 'READY_FOR_DELIVERY', to: revertTo,
+        fulfillmentBehavior: behavior },
     });
-    return { orderId: order.order_id, status: 'AWAITING_PACKING_CONFIRMATION', alreadyUnmarked: false };
+    return { orderId: order.order_id, status: revertTo, alreadyUnmarked: false };
   });
   return transaction.immediate();
 }

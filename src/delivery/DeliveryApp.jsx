@@ -69,10 +69,15 @@ import {
 } from "../utils/deliveryBillSync.js";
 import RestaurantShopOrders from "./RestaurantShopOrders.jsx";
 import {
+  readDeliveryNav,
+  writeDeliveryNav,
+} from "./deliveryNavMemory.js";
+import {
   isDeliveryAlertSoundEnabled,
   playNewOrderAlert,
   setDeliveryAlertSoundEnabled,
   unlockDeliveryAlertAudio,
+  wasDeliveryAlertUnlocked,
 } from "../utils/deliveryOrderAlert.js";
 import {
   POOL_STATUS,
@@ -279,12 +284,37 @@ export default function DeliveryApp() {
   const [activePage, setActivePage] = useState("entry");
   /** bills (external entry) | shop (restaurant POS pool) */
   const [appMode, setAppMode] = useState("bills");
+  const [navRestored, setNavRestored] = useState(false);
   const [selectedDraftIds, setSelectedDraftIds] = useState(() => new Set());
   const [newOrderAlert, setNewOrderAlert] = useState(null); // { count, orderNumber }
-  const [soundReady, setSoundReady] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(() =>
     isDeliveryAlertSoundEnabled()
   );
+  // Kept for silent unlock bookkeeping only — no unlock warning banner.
+  const [, setSoundReady] = useState(
+    () => wasDeliveryAlertUnlocked() || isDeliveryAlertSoundEnabled()
+  );
+
+  // Restore Bills/Shop + tab after refresh so the rider stays where they were.
+  useEffect(() => {
+    if (!deliveryBoyId) {
+      setNavRestored(false);
+      return;
+    }
+    const nav = readDeliveryNav(deliveryBoyId);
+    if (nav.appMode === "bills" || nav.appMode === "shop") {
+      setAppMode(nav.appMode);
+    }
+    if (nav.activePage === "entry" || nav.activePage === "drafts" || nav.activePage === "approved") {
+      setActivePage(nav.activePage);
+    }
+    setNavRestored(true);
+  }, [deliveryBoyId]);
+
+  useEffect(() => {
+    if (!deliveryBoyId || !navRestored) return;
+    writeDeliveryNav(deliveryBoyId, { appMode, activePage });
+  }, [deliveryBoyId, navRestored, appMode, activePage]);
 
   const billNumberRef = useRef(null);
   const syncCtxRef = useRef(null);
@@ -298,17 +328,14 @@ export default function DeliveryApp() {
   }, []);
 
   const toggleAlertSound = useCallback(() => {
-    markSoundReady();
     const next = !isDeliveryAlertSoundEnabled();
     setDeliveryAlertSoundEnabled(next);
     setSoundEnabled(next);
     if (next) {
-      playNewOrderAlert({
-        title: "Alert sound on",
-        body: "You will hear a chime for new shop orders.",
-        forceSound: true,
-      });
+      // Turning sound on also counts as unlock — never show the banner again.
+      markSoundReady();
     }
+    // No test chime — sound only plays for a real new shop order.
   }, [markSoundReady]);
 
   const currencyDecimals = resolveCurrencyDecimals(shop, "OMR");
@@ -1174,9 +1201,13 @@ export default function DeliveryApp() {
     }
   }
 
-  // Browsers block sound until a tap — unlock on first interaction while signed in.
+  // Browsers block sound until a tap — unlock silently (no banner, no test chime).
   useEffect(() => {
     if (!user?.uid || !isDeliveryBoyUser) return undefined;
+    if (soundEnabled || wasDeliveryAlertUnlocked()) {
+      // Prefer silent unlock ASAP after refresh when sound is already on.
+      markSoundReady();
+    }
     const unlock = () => markSoundReady();
     window.addEventListener("pointerdown", unlock, { once: true });
     window.addEventListener("keydown", unlock, { once: true });
@@ -1184,7 +1215,7 @@ export default function DeliveryApp() {
       window.removeEventListener("pointerdown", unlock);
       window.removeEventListener("keydown", unlock);
     };
-  }, [user?.uid, isDeliveryBoyUser, markSoundReady]);
+  }, [user?.uid, isDeliveryBoyUser, soundEnabled, markSoundReady]);
 
   // Listen for new AVAILABLE shop orders even while on Bills tab.
   useEffect(() => {
@@ -1225,14 +1256,8 @@ export default function DeliveryApp() {
         const body = "Open Shop orders to accept.";
 
         unlockDeliveryAlertAudio();
+        // One chime per new-order batch (playNewOrderAlert handles its own fallback).
         playNewOrderAlert({ title, body });
-        // Retry shortly in case the first play was blocked before unlock.
-        if (isDeliveryAlertSoundEnabled()) {
-          window.setTimeout(
-            () => playNewOrderAlert({ title, body }),
-            400
-          );
-        }
 
         setNewOrderAlert({
           count: newcomers.length,
@@ -1804,25 +1829,6 @@ export default function DeliveryApp() {
           )}
         </div>
       </header>
-
-      {soundEnabled && !soundReady ? (
-        <button
-          type="button"
-          onClick={() => {
-            markSoundReady();
-            playNewOrderAlert({
-              title: "Alert sound ready",
-              body: "You will hear a chime for new shop orders.",
-              forceSound: true,
-            });
-          }}
-          className="w-full border-b border-amber-700/40 bg-amber-950/70 px-4 py-2.5 text-left"
-        >
-          <div className="mx-auto max-w-lg text-sm font-medium text-amber-100">
-            Tap once to unlock alert chime
-          </div>
-        </button>
-      ) : null}
 
       {newOrderAlert ? (
         <button

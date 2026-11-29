@@ -91,8 +91,10 @@ function appendServiceLines(lines, payload) {
   push("PHONE", payload.customerPhone);
   push("BLOCK", payload.blockNumber);
   push("BUILDING", payload.buildingNumber);
+  push("FLAT", payload.flatNumber);
   push("ROAD", payload.roadNumber);
   push("ADDRESS", payload.addressNote);
+  push("ADDR PHONE", payload.addressPhone);
   push("TABLE", payload.tableNumber);
   push("VEHICLE", payload.vehicleNumber);
   push("PARKING", payload.parkingLocation);
@@ -299,10 +301,12 @@ function appendDeliveryAddress(lines, payload, width) {
   add("Customer: ", payload.customerName);
   add("Phone: ", payload.customerPhone);
   add("Building: ", payload.buildingNumber);
+  add("Flat: ", payload.flatNumber);
   add("Road: ", payload.roadNumber);
   add("Block: ", payload.blockNumber);
   add("Address note: ", payload.addressNote);
-  if (![payload.buildingNumber, payload.roadNumber, payload.blockNumber, payload.addressNote].some(v => v?.trim())) {
+  add("Address phone: ", payload.addressPhone);
+  if (![payload.buildingNumber, payload.flatNumber, payload.roadNumber, payload.blockNumber, payload.addressNote].some(v => v?.trim())) {
     if (payload.destination?.trim()) add("Destination: ", payload.destination);
     else lines.push("Delivery address not recorded");
   }

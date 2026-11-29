@@ -43,7 +43,9 @@ import {
 const COMMISSION_EXPENSE_CATEGORY = "DELIVERY COMMISSION";
 import {
   compareBillingTerminals,
+  commissionFromRestaurantShopOrders,
   deliveryBoyOutstandingPayable,
+  enrichExternalBillsWithShopOrderCharges,
   isDeliveryBoyAccountPayment,
   normalizeExternalSaleType,
   parseBillSequence,
@@ -51,6 +53,7 @@ import {
   dailyTargetCommission,
   summarizeDeliveryBoysForCollection,
 } from "../../utils/externalSales.js";
+import { RESTAURANT_DELIVERY_ORDERS } from "../../utils/restaurantDeliveryOrders.js";
 import {
   buildDeliveryBoyCollectionPrintHtml,
   groupDeliveryBoyPrintBillsByTerminal,
@@ -253,6 +256,7 @@ export default function DeliveryBoyCollection({
   const [existingMeta, setExistingMeta] = useState(null);
   const [editSnapshots, setEditSnapshots] = useState(null);
   const [dayBills, setDayBills] = useState([]);
+  const [shopOrders, setShopOrders] = useState([]);
   const [collections, setCollections] = useState([]);
   const [loadingCollections, setLoadingCollections] = useState(false);
   const [expandedBoyId, setExpandedBoyId] = useState("");
@@ -286,16 +290,56 @@ export default function DeliveryBoyCollection({
   );
   const boyCommission = resolveDeliveryBoyCommission(selectedBoy);
 
-  const suggested = useMemo(
-    () =>
-      deliveryBoyOutstandingPayable({
-        bills: dayBills,
-        collections,
-        deliveryBoyId,
-        excludeCollectionId: editingId || "",
-      }),
-    [dayBills, collections, deliveryBoyId, editingId]
-  );
+  const suggested = useMemo(() => {
+    // Shop orders carry deliveryChargeCents; Analytics bills often saved charge as 0.
+    const billsForCommission = enrichExternalBillsWithShopOrderCharges(
+      dayBills,
+      shopOrders,
+      { businessDate: effectiveDate, deliveryBoyId }
+    );
+    const base = deliveryBoyOutstandingPayable({
+      bills: billsForCommission,
+      collections,
+      deliveryBoyId,
+      excludeCollectionId: editingId || "",
+      deliveryBoy: selectedBoy,
+    });
+    const shopCommission = commissionFromRestaurantShopOrders({
+      shopOrders,
+      deliveryBoyId,
+      deliveryBoy: selectedBoy,
+      businessDate: effectiveDate,
+      decimals: currencyDecimals,
+    });
+    const totalCommissionAmount = roundMoney(
+      Math.max(numMoney(base.totalCommissionAmount), shopCommission),
+      currencyDecimals
+    );
+    const payableBeforeCollect = roundMoney(
+      Math.max(0, numMoney(base.grossAmount) - totalCommissionAmount),
+      currencyDecimals
+    );
+    const remainingPayable = roundMoney(
+      Math.max(0, payableBeforeCollect - numMoney(base.alreadyCollected)),
+      currencyDecimals
+    );
+    return {
+      ...base,
+      totalCommissionAmount,
+      commissionAmount: totalCommissionAmount,
+      payableAmount: remainingPayable,
+      remainingPayable,
+    };
+  }, [
+    dayBills,
+    shopOrders,
+    collections,
+    deliveryBoyId,
+    editingId,
+    selectedBoy,
+    effectiveDate,
+    currencyDecimals,
+  ]);
 
   const displayCommission = editingId
     ? numMoney(editSnapshots?.commissionAmount)
@@ -470,6 +514,27 @@ export default function DeliveryBoyCollection({
       () => setDayBills([])
     );
   }, [clientId, effectiveDate]);
+
+  // Restaurant shop orders (POS) — source of delivery charge for commission.
+  useEffect(() => {
+    if (!clientId) {
+      setShopOrders([]);
+      return undefined;
+    }
+    const shopQuery = query(
+      collection(db, RESTAURANT_DELIVERY_ORDERS),
+      where("clientId", "==", clientId)
+    );
+    return onSnapshot(
+      shopQuery,
+      (snapshot) => {
+        setShopOrders(
+          snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))
+        );
+      },
+      () => setShopOrders([])
+    );
+  }, [clientId]);
 
   useEffect(() => {
     if (!clientId || !effectiveDate) {

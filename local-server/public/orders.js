@@ -181,6 +181,8 @@ function boardCtx() {
     expandedOrderIds: state.expandedOrderIds,
     api: boardApi,
     onRefresh: loadBoard,
+    // Searching: keep Delivered / Collected sections open so hits are visible.
+    expandDoneLanes: Boolean($("order-search")?.value?.trim()),
     sortMode:
       state.behavior === "DELIVERY" && state.deliverySort === "block-road"
         ? "block-road"
@@ -757,10 +759,16 @@ $("address-type-tabs").addEventListener("click", (event) => {
   state.page = 1;
   void loadOrders();
 });
-$("order-search").addEventListener("change", () => {
+let searchTimer = 0;
+function onOrderSearchChanged() {
   state.page = 1;
   state.boardPage = 1;
   void refreshCurrentView();
+}
+$("order-search").addEventListener("change", onOrderSearchChanged);
+$("order-search").addEventListener("input", () => {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(onOrderSearchChanged, 250);
 });
 $("order-period")?.addEventListener("change", () => {
   const value = $("order-period").value;

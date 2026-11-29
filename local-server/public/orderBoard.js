@@ -86,11 +86,18 @@ export const LANE_ORDER = [
   { key: "pending", deliveryLabel: "Pending", otherLabel: "Pending" },
   { key: "ready", deliveryLabel: "Ready for delivery", otherLabel: "Ready" },
   { key: "out", deliveryLabel: "Out for delivery", otherLabel: "Out for delivery" },
-  { key: "delivered", deliveryLabel: "Delivered", otherLabel: "Completed" },
+  { key: "delivered", deliveryLabel: "Delivered", otherLabel: "Collected" },
 ];
+
+/** Pickup-style types that use Mark collected (like Delivered for delivery). */
+export const HANDOFF_TYPES = new Set(["TAKEAWAY", "COUNTER", "CAR_HOP"]);
 
 export function orderTypeKey(order) {
   return String(order.fulfillmentBehavior || order.orderTypeName || "OTHER").toUpperCase();
+}
+
+export function isHandoffType(order) {
+  return HANDOFF_TYPES.has(orderTypeKey(order));
 }
 
 /** Lane for board columns: pending | ready | out | delivered */
@@ -111,6 +118,12 @@ export function boardLane(order) {
     return "pending";
   }
 
+  // Takeaway / counter / car hop: Pending until handed to customer, then Collected.
+  if (HANDOFF_TYPES.has(type)) {
+    if (dispatch.ready) return "delivered";
+    return "pending";
+  }
+
   if (prepRaw === "FINISHED" && String(order.paymentStatus || "").toUpperCase() === "PAID") {
     return "delivered";
   }
@@ -118,16 +131,16 @@ export function boardLane(order) {
   return "pending";
 }
 
-/** Lowest token first within a type / lane block. */
+/** Highest token first (latest order first) within a type / lane block. */
 export function compareOrders(a, b) {
   const tokenA = Number(a.tokenNumber);
   const tokenB = Number(b.tokenNumber);
   const aOk = Number.isFinite(tokenA) && a.tokenNumber != null && a.tokenNumber !== "";
   const bOk = Number.isFinite(tokenB) && b.tokenNumber != null && b.tokenNumber !== "";
-  if (aOk && bOk && tokenA !== tokenB) return tokenA - tokenB;
+  if (aOk && bOk && tokenA !== tokenB) return tokenB - tokenA;
   if (aOk && !bOk) return -1;
   if (!aOk && bOk) return 1;
-  return String(a.orderNumber || "").localeCompare(String(b.orderNumber || ""), undefined, {
+  return String(b.orderNumber || "").localeCompare(String(a.orderNumber || ""), undefined, {
     numeric: true,
     sensitivity: "base",
   });
@@ -524,15 +537,25 @@ function appendActionsRow(article, order, ctx) {
   const dispatch = order.dispatch || {};
   const row4 = node("div", "monitor-card-row monitor-card-actions");
   const canDispatch = (ctx.session.permissions || []).includes("sales.orders.dispatch");
+  const handoff = isHandoffType(order);
   let actionBtn = null;
   if (order.fulfillmentStatus !== "VOID" && dispatch.canMarkReady && canDispatch) {
-    actionBtn = node("button", "btn primary monitor-ready", "Ready for delivery");
+    actionBtn = node(
+      "button",
+      "btn primary monitor-ready",
+      handoff ? "Mark collected" : "Ready for delivery"
+    );
     actionBtn.type = "button";
     actionBtn.addEventListener("click", async () => {
       const ok = await confirmNear(
         actionBtn,
-        `Confirm all items packed for ${order.orderNumber}?`,
-        { confirmLabel: "Ready", cancelLabel: "Cancel" }
+        handoff
+          ? `Confirm ${order.orderNumber} was handed to the customer?`
+          : `Confirm all items packed for ${order.orderNumber}?`,
+        {
+          confirmLabel: handoff ? "Collected" : "Ready",
+          cancelLabel: "Cancel",
+        }
       );
       if (!ok) return;
       actionBtn.disabled = true;
@@ -550,7 +573,9 @@ function appendActionsRow(article, order, ctx) {
     actionBtn.addEventListener("click", async () => {
       const ok = await confirmNear(
         actionBtn,
-        `Move ${order.orderNumber} back to Pending?`,
+        handoff
+          ? `Move ${order.orderNumber} back to Pending (not collected yet)?`
+          : `Move ${order.orderNumber} back to Pending?`,
         { confirmLabel: "Move back", cancelLabel: "Cancel" }
       );
       if (!ok) return;
@@ -1192,7 +1217,9 @@ export function boardFingerprint(orders) {
  */
 export function renderBoard(host, orders, ctx) {
   const sortMode = ctx?.sortMode === "block-road" ? "block-road" : "token";
-  const nextFp = `${boardFingerprint(orders)}|${sortMode}`;
+  // When searching, always open Delivered / Collected so matches are visible.
+  const expandDoneLanes = Boolean(ctx?.expandDoneLanes);
+  const nextFp = `${boardFingerprint(orders)}|${sortMode}|${expandDoneLanes ? "1" : "0"}`;
   if (host.dataset.boardFp === nextFp && host.childElementCount > 0) {
     return false;
   }
@@ -1224,7 +1251,7 @@ export function renderBoard(host, orders, ctx) {
     const section = node("section", "monitor-type-section");
     section.append(node("h2", "monitor-type-heading", `${titleCase(type)} · ${typeCount}`));
     // Delivery + block/road sort: use route order inside each lane.
-    // All other types (and Delivery by token): token number ascending.
+    // All other types (and Delivery by token): latest token first.
     const laneSort =
       type === "DELIVERY" && sortMode === "block-road" ? "block-road" : "token";
     for (const lane of LANE_ORDER) {
@@ -1238,8 +1265,11 @@ export function renderBoard(host, orders, ctx) {
       );
       if (isDone) {
         const wrap = node("details", "monitor-lane-collapse");
+        if (expandDoneLanes) wrap.open = true;
         const sum = node("summary", "monitor-lane-collapse-summary");
-        sum.textContent = `${label} (${rows.length}) – Show`;
+        sum.textContent = expandDoneLanes
+          ? `${label} (${rows.length})`
+          : `${label} (${rows.length}) – Show`;
         wrap.append(sum);
         const grid = node("div", "monitor-lane-grid");
         appendSortedCards(grid, rows, ctx, laneSort);

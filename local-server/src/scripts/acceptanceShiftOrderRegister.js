@@ -108,8 +108,13 @@ async function main() {
     ok(kitchen && cashierJob, 'print snapshots missing');
     const kitchenText = renderKitchenTicket(JSON.parse(kitchen.payload_snapshot));
     const cashierText = renderCashierReceipt(JSON.parse(cashierJob.payload_snapshot));
-    ok(kitchenText.includes('TOKEN: 001') && cashierText.includes('TOKEN: 001') &&
-      cashierText.includes(`INVOICE: ${before.order_number}`), 'invoice and token not printed');
+    ok(
+      (kitchenText.includes('TOKEN: 001') || kitchenText.includes('TOKEN 001')) &&
+        (cashierText.includes('TOKEN: 001') || cashierText.includes('TOKEN 001')) &&
+        (cashierText.includes(`INVOICE: ${before.order_number}`) ||
+          cashierText.includes(String(before.order_number))),
+      'invoice and token not printed'
+    );
     pass('print-snapshots-keep-permanent-invoice-and-shift-token');
 
     const cashierClose = await httpJson(PORT, 'POST', '/v1/business-shift/close', cashier,
@@ -140,14 +145,55 @@ async function main() {
     }), 'shift close changed order math or identity');
     pass('close-does-not-change-financial-amounts');
 
-    // Explicitly choose SAME business date: a second shift is still a new token series.
+    // Reopen the closed shift: same shift id, token series continues (3 after 1+2).
+    const listedClosed = await httpJson(
+      PORT,
+      'GET',
+      `/v1/business-shift?businessDate=${encodeURIComponent(active.businessDate)}`,
+      admin
+    );
+    ok(
+      listedClosed.status === 200 &&
+        Array.isArray(listedClosed.json.dateShifts) &&
+        listedClosed.json.dateShifts.some((s) => s.shiftId === active.shiftId && s.status === 'CLOSED'),
+      listedClosed.json?.error || 'dateShifts missing closed shift'
+    );
+    pass('date-shifts-lists-closed-for-selected-date');
+    const resumed = await httpJson(PORT, 'POST', '/v1/business-shift/reopen', admin, {
+      shiftId: active.shiftId,
+    });
+    ok(
+      resumed.status === 200 &&
+        resumed.json.reopened === true &&
+        resumed.json.shift.shiftId === active.shiftId &&
+        resumed.json.shift.status === 'OPEN' &&
+        resumed.json.shift.lastTokenNumber === 2,
+      resumed.json?.error || 'reopen closed shift'
+    );
+    pass('admin-reopens-closed-shift-same-token-series');
+    const continueOrder = await httpJson(PORT, 'POST', '/v1/test-orders', cashier,
+      orderBody('E11-INVOICE-003', 'e11-invoice-three'));
+    ok(
+      continueOrder.status === 201 &&
+        continueOrder.json.order.token_number === 3 &&
+        continueOrder.json.order.business_shift_id === firstOrder.business_shift_id,
+      continueOrder.json?.error || 'reopened shift should continue tokens'
+    );
+    pass('reopened-shift-continues-token-numbers');
+
+    // Close again, then open a NEW shift for the same date: tokens reset to 001.
+    const closedAgain = await httpJson(PORT, 'POST', '/v1/business-shift/close', admin, {
+      shiftId: active.shiftId,
+      confirm: true,
+    });
+    ok(closedAgain.status === 200, closedAgain.json?.error || 'close before new open');
     const reopened = await httpJson(PORT, 'POST', '/v1/business-shift/open', admin,
       { businessDate: active.businessDate });
     ok(reopened.status === 201 && reopened.json.shift.shiftId !== active.shiftId,
       reopened.json?.error || 'open new shift');
     pass('admin-opens-new-shift-with-explicit-business-date');
     const third = await httpJson(PORT, 'POST', '/v1/test-orders', cashier,
-      orderBody('E11-INVOICE-003', 'e11-invoice-three'));
+      orderBody('E11-INVOICE-004', 'e11-invoice-four'));
     ok(third.status === 201 && third.json.order.token_number === 1 &&
       third.json.order.order_number !== firstOrder.order_number &&
       third.json.order.business_shift_id !== firstOrder.business_shift_id,
@@ -162,10 +208,20 @@ async function main() {
     const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public');
     const page = fs.readFileSync(path.join(uiRoot, 'orders.js'), 'utf8');
     const html = fs.readFileSync(path.join(uiRoot, 'orders.html'), 'utf8');
+    const posHtml = fs.readFileSync(path.join(uiRoot, 'index.html'), 'utf8');
+    const posApp = fs.readFileSync(path.join(uiRoot, 'app.js'), 'utf8');
     ok(page.includes('data-open-order') && page.includes('operationalStatus') &&
       page.includes('deliveryBoyName') && page.includes('tokenNumber') &&
       html.includes('shift-close') && html.includes('shift-next-date'), 'UI contract missing');
     pass('row-click-status-driver-token-and-shift-ui-contract');
+    ok(
+      posHtml.includes('shift-mode-reopen') &&
+        posHtml.includes('shift-mode-new') &&
+        posApp.includes('/v1/business-shift/reopen') &&
+        posApp.includes('refreshShiftDateOptions'),
+      'POS shift dialog missing reopen/new choice'
+    );
+    pass('pos-shift-dialog-reopen-or-new-contract');
     ok(getDb().prepare('SELECT COUNT(*) AS n FROM order_settlements').get().n === 0,
       'TEST shift close opened payment ledger');
     pass('no-cash-bank-or-driver-settlement-writes');

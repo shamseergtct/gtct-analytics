@@ -159,8 +159,14 @@ function dailySummary(db,shopId,riderId,day){
     currencyCode:orders[0]?.currency_code||null,currencyDecimals:orders[0]?.currency_decimals??null};
 }
 function accrualFor(db,shopId,riderId,day){
-  const accrued=db.prepare(`SELECT * FROM delivery_commission_accruals
-    WHERE shop_id=? AND rider_user_id=? AND business_date=?`).get(shopId,riderId,day);
+  // Prefer an unpaid accrual (including same-day top-ups). Otherwise the latest paid one.
+  const unpaid=db.prepare(`SELECT a.* FROM delivery_commission_accruals a
+    WHERE a.shop_id=? AND a.rider_user_id=? AND a.business_date=?
+      AND NOT EXISTS (SELECT 1 FROM delivery_rider_net_settlements s WHERE s.accrual_id=a.accrual_id)
+    ORDER BY a.created_at ASC LIMIT 1`).get(shopId,riderId,day);
+  const accrued=unpaid || db.prepare(`SELECT * FROM delivery_commission_accruals
+    WHERE shop_id=? AND rider_user_id=? AND business_date=?
+    ORDER BY created_at DESC LIMIT 1`).get(shopId,riderId,day);
   if(!accrued)return null;
   const settled=db.prepare(`SELECT settlement_id FROM delivery_rider_net_settlements
     WHERE accrual_id=?`).get(accrued.accrual_id);
@@ -180,10 +186,22 @@ function quote(db,shopId,riderId,day){
   const receipt=rows.map(o=>({orderId:o.order_id,orderNumber:o.order_number,
     reportVersion:o.report_version,amountMinor:o.rider_cash}));
   const overview=dailySummary(db,shopId,riderId,day);
-  const frozen=db.prepare(`SELECT eligible_delivery_count FROM delivery_commission_accruals
-    WHERE shop_id=? AND rider_user_id=? AND business_date=?`).get(shopId,riderId,day);
-  if(frozen && Number(frozen.eligible_delivery_count)!==overview.totalDeliveredBills)
-    fail(409,'New or changed deliveries detected after daily commission was finalized. Reconcile the rider commission before collecting more cash for this date.','COMMISSION_RECONCILIATION_REQUIRED');
+  const accruedOrders=db.prepare(`SELECT COUNT(DISTINCT ao.order_id) AS n
+    FROM delivery_commission_accrual_orders ao
+    JOIN delivery_commission_accruals a ON a.accrual_id=ao.accrual_id
+    WHERE a.shop_id=? AND a.rider_user_id=? AND a.business_date=?`)
+    .get(shopId,riderId,day);
+  const accruedOrderCount=Number(accruedOrders?.n||0);
+  if(accruedOrderCount>0 && accruedOrderCount!==overview.totalDeliveredBills){
+    // After all accruals for booked orders are paid, allow later cash collections the same day
+    // (more deliveries). An unpaid accrual still needs reconcile before collecting more cash.
+    const unpaid=Boolean(db.prepare(`SELECT 1 FROM delivery_commission_accruals a
+      WHERE a.shop_id=? AND a.rider_user_id=? AND a.business_date=?
+        AND NOT EXISTS (SELECT 1 FROM delivery_rider_net_settlements s WHERE s.accrual_id=a.accrual_id)`)
+      .get(shopId,riderId,day));
+    if(unpaid)
+      fail(409,'New or changed deliveries detected after daily commission was finalized. Reconcile the rider commission before collecting more cash for this date.','COMMISSION_RECONCILIATION_REQUIRED');
+  }
   if(overview.currencyCode&&currencyCode&&overview.currencyCode!==currencyCode)
     fail(409,'Rider cash currency differs from delivered invoices.','MIXED_CURRENCY');
   return {riderUserId:riderId,businessDate:day,
@@ -278,14 +296,16 @@ export function confirmRiderNetSettlement(shopId,input,actor){
     if(current.snapshotHash!==expectedSnapshot || current.grossMinor!==input.expectedGrossMinor)
       fail(409,'Rider cash changed. Refresh.','STALE_PREVIEW');
     let accrual=current.accrual;
-    if(commissionAction && !accrual){
+    // First accrual OR same-day top-up after a prior accrual was paid.
+    if(commissionAction && (!accrual || accrual.paid)){
       const checked=previewCommissionAccrual(shopId,riderId,day,actor);
       if(!checked.canAccrue || checked.factsHash!==factsHash)
-        fail(409,'Commission rule/data changed or day is not closed. Refresh.','ACCRUAL_NOT_READY');
+        fail(409,'Commission rule/data changed. Refresh.','ACCRUAL_NOT_READY');
       const approved=approveCommissionAccrual(shopId,riderId,
         {submissionId:`ac_${submissionId}`,businessDate:day,approved:true,expectedFactsHash:factsHash},actor);
       accrual=accrualFor(db,shopId,riderId,day);
-      if(approved.accrualId!==accrual?.accrualId)fail(409,'Accrual did not reconcile.','ACCRUAL_ERROR');
+      if(approved.accrualId!==accrual?.accrualId || accrual.paid)
+        fail(409,'Accrual did not reconcile.','ACCRUAL_ERROR');
     }
     if(commissionAction && (!accrual||accrual.paid))
       fail(409,'Commission must be accrued and unpaid.','COMMISSION_NOT_PAYABLE');

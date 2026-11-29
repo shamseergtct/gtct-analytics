@@ -163,9 +163,30 @@ function renderDaily() {
     )}`;
 }
 
+function paymentTokenLabel(tokenNumber) {
+  if (tokenNumber == null || tokenNumber === "") return "—";
+  const n = Number(tokenNumber);
+  if (!Number.isFinite(n)) return String(tokenNumber);
+  return String(n).padStart(3, "0");
+}
+
 function renderPayments() {
   const p = state.report?.payments || {};
   const status = p.byStatus || {};
+  const bills = state.report?.paymentBills || [];
+  const billRows = bills.map((r) => [
+    escapeHtml(r.orderNumber || ""),
+    escapeHtml(paymentTokenLabel(r.tokenNumber)),
+    escapeHtml(r.businessDate || ""),
+    escapeHtml(r.orderType || ""),
+    escapeHtml(r.customerName || "—"),
+    escapeHtml(r.paymentStatus || ""),
+    escapeHtml(formatMoney(r.totalCents)),
+    escapeHtml(formatMoney(r.cashCents)),
+    escapeHtml(formatMoney(r.bankCents)),
+    escapeHtml(formatMoney(r.creditCents)),
+    escapeHtml(formatMoney(r.outstandingCents)),
+  ]);
   $("panel-payments").innerHTML = `
     <h2>Payments breakdown</h2>
     <p class="muted">Shop-received money vs credit and still-open balances.</p>
@@ -183,7 +204,29 @@ function renderPayments() {
         ["PARTIAL", String(status.PARTIAL || 0)],
         ["UNPAID", String(status.UNPAID || 0)],
       ].map(([a, b]) => [escapeHtml(a), escapeHtml(b)])
-    )}`;
+    )}
+    <h3 class="reports-subhead">Bill wise</h3>
+    <p class="muted">Every invoice in range with cash, bank, credit, and outstanding.</p>
+    ${
+      billRows.length
+        ? tableHtml(
+            [
+              "Invoice",
+              "Token",
+              "Date",
+              "Type",
+              "Customer",
+              "Status",
+              "Total",
+              "Cash",
+              "Bank",
+              "Credit",
+              "Outstanding",
+            ],
+            billRows
+          )
+        : `<p class="empty">No bills in this date range.</p>`
+    }`;
 }
 
 function renderTypes() {
@@ -682,6 +725,36 @@ function exportCsv() {
         r.revenueCents,
       ]);
     }
+  }
+  push([]);
+  push(["Payments bill wise"]);
+  push([
+    "Invoice",
+    "Token",
+    "Date",
+    "Type",
+    "Customer",
+    "Status",
+    "Total",
+    "Cash",
+    "Bank",
+    "Credit",
+    "Outstanding",
+  ]);
+  for (const r of report.paymentBills || []) {
+    push([
+      r.orderNumber,
+      r.tokenNumber == null ? "" : r.tokenNumber,
+      r.businessDate,
+      r.orderType,
+      r.customerName,
+      r.paymentStatus,
+      r.totalCents,
+      r.cashCents,
+      r.bankCents,
+      r.creditCents,
+      r.outstandingCents,
+    ]);
   }
   push([]);
   push(["Unpaid and credit"]);

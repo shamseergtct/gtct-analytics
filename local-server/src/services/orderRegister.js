@@ -127,15 +127,16 @@ function summary(row) {
   };
 }
 
+/** Latest token first (descending). */
 function compareTokenAsc(a, b) {
   const tokenA = Number(a.tokenNumber);
   const tokenB = Number(b.tokenNumber);
   const aOk = Number.isFinite(tokenA) && a.tokenNumber != null;
   const bOk = Number.isFinite(tokenB) && b.tokenNumber != null;
-  if (aOk && bOk && tokenA !== tokenB) return tokenA - tokenB;
+  if (aOk && bOk && tokenA !== tokenB) return tokenB - tokenA;
   if (aOk && !bOk) return -1;
   if (!aOk && bOk) return 1;
-  return String(a.orderNumber || "").localeCompare(String(b.orderNumber || ""), undefined, {
+  return String(b.orderNumber || "").localeCompare(String(a.orderNumber || ""), undefined, {
     numeric: true,
   });
 }

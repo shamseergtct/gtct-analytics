@@ -408,8 +408,10 @@ export function resolveSaleFulfillment(shopId, input = {}) {
     customerPhone: "",
     buildingNumber: "",
     roadNumber: "",
+    flatNumber: "",
     blockNumber: "",
     addressNote: "",
+    addressPhone: "",
     addressLabel: "",
     tableNumber: "",
     vehicleNumber: "",
@@ -459,7 +461,9 @@ export function resolveSaleFulfillment(shopId, input = {}) {
     snapshot.customerPhone = customer.phone;
     snapshot.buildingNumber = clipText(fulfillment.buildingNumber, 20, "Building");
     snapshot.roadNumber = clipText(fulfillment.roadNumber, 20, "Road");
+    snapshot.flatNumber = clipText(fulfillment.flatNumber, 20, "Flat number");
     snapshot.addressNote = clipText(fulfillment.addressNote, 120, "Address");
+    snapshot.addressPhone = clipText(fulfillment.addressPhone, 30, "Address contact number");
     snapshot.blockNumber = rate ? rate.blockNumber : blockNorm;
     snapshot.configuredChargeCents = rate ? rate.chargeCents : null;
     snapshot.deliveryChargeCents = charge;
@@ -471,8 +475,10 @@ export function resolveSaleFulfillment(shopId, input = {}) {
     snapshot.deliveryRateSource = rate ? "master" : "unlisted";
     const parts = [`Block ${snapshot.blockNumber}`];
     if (snapshot.buildingNumber) parts.push(`Bldg ${snapshot.buildingNumber}`);
+    if (snapshot.flatNumber) parts.push(`Flat ${snapshot.flatNumber}`);
     if (snapshot.roadNumber) parts.push(`Road ${snapshot.roadNumber}`);
     if (snapshot.addressNote) parts.push(snapshot.addressNote);
+    if (snapshot.addressPhone) parts.push(`Tel ${snapshot.addressPhone}`);
     snapshot.destination = parts.join(", ").slice(0, 160);
     return snapshot;
   }

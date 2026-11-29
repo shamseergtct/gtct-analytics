@@ -7,6 +7,7 @@ import {
 import { registerPwa } from "./pwa.js";
 import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLineItems.js";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
+import { initDatePicker } from "./datePicker.js";
 const DEFAULT_MODIFIERS = ["Less", "More", "No", "Extra"];
 const DEFAULT_TARGETS = ["Sugar", "Sauce", "Onion", "Salt", "Ice", "Cheese"];
 
@@ -103,8 +104,10 @@ const state = {
     customerPhone: "",
     buildingNumber: "",
     roadNumber: "",
+    flatNumber: "",
     blockNumber: "",
     addressNote: "",
+    addressPhone: "",
     tableNumber: "",
     vehicleNumber: "",
     parkingLocation: "",
@@ -402,6 +405,7 @@ function showMain() {
   const shopSettingsLink = $("shop-settings-link");
   const menuLink = $("menu-setup-link");
   const usersLink = $("users-link");
+  const customersLink = $("customers-link");
   const terminalsLink = $("terminals-link");
   const reportsLink = $("reports-link");
   const ordersLink = $("orders-link");
@@ -410,7 +414,12 @@ function showMain() {
   if (shopSettingsLink) shopSettingsLink.hidden = !isAdmin;
   if (menuLink) menuLink.hidden = !isAdmin;
   const canManageUsers = Boolean(state.staff && state.permissions.includes("staff.manage"));
+  const canManageCustomers = Boolean(
+    state.staff &&
+      (isAdmin || state.permissions.includes("customers.manage"))
+  );
   if (usersLink) usersLink.hidden = !canManageUsers;
+  if (customersLink) customersLink.hidden = !canManageCustomers;
   if (terminalsLink) terminalsLink.hidden = !canManageUsers;
   const canViewReports = Boolean(
     isAdmin ||
@@ -440,7 +449,13 @@ function showMain() {
   if (commissionUnavailable) commissionUnavailable.hidden = !canCommission || commissionInstalled;
   const settingsMenu = $("settings-menu");
   if (settingsMenu) {
-    settingsMenu.hidden = !(isAdmin || canManageUsers || showDelivery || canViewReports);
+    settingsMenu.hidden = !(
+      isAdmin ||
+      canManageUsers ||
+      canManageCustomers ||
+      showDelivery ||
+      canViewReports
+    );
     settingsMenu.open = false;
   }
   const accountMenu = $("account-menu");
@@ -486,8 +501,10 @@ function formatCallerAddress(customer) {
   return [
     customer.blockNumber ? `Block ${customer.blockNumber}` : "",
     customer.buildingNumber ? `Bldg ${customer.buildingNumber}` : "",
+    customer.flatNumber ? `Flat ${customer.flatNumber}` : "",
     customer.roadNumber ? `Road ${customer.roadNumber}` : "",
     customer.addressNote || "",
+    customer.addressPhone || "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -758,6 +775,75 @@ function closeShiftDialog() {
     err.hidden = true;
     err.textContent = "";
   }
+  const modeBox = $("shift-dialog-mode");
+  if (modeBox) modeBox.hidden = true;
+  state._shiftReopenId = null;
+}
+
+function selectedShiftOpenMode() {
+  const reopen = $("shift-mode-reopen");
+  if (reopen && !reopen.hidden && reopen.checked && state._shiftReopenId) return "reopen";
+  return "new";
+}
+
+function syncShiftConfirmLabel() {
+  const confirmBtn = $("shift-dialog-confirm");
+  if (!confirmBtn) return;
+  const changing = state._shiftDialogMode === "change";
+  const mode = selectedShiftOpenMode();
+  if (mode === "reopen") {
+    confirmBtn.textContent = changing ? "Close & reopen" : "Reopen shift";
+  } else {
+    confirmBtn.textContent = changing ? "Change shift" : "Open shift";
+  }
+}
+
+async function refreshShiftDateOptions() {
+  const dateInput = $("shift-dialog-date");
+  const modeBox = $("shift-dialog-mode");
+  const reopenRadio = $("shift-mode-reopen");
+  const newRadio = $("shift-mode-new");
+  const reopenDetail = $("shift-mode-reopen-detail");
+  const businessDate = String(dateInput?.value || "").trim();
+  state._shiftReopenId = null;
+
+  if (!$("shift-dialog")?.open) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
+    if (modeBox) modeBox.hidden = true;
+    if (newRadio) newRadio.checked = true;
+    syncShiftConfirmLabel();
+    return;
+  }
+
+  const res = await api(`/v1/business-shift?businessDate=${encodeURIComponent(businessDate)}`);
+  if (!$("shift-dialog")?.open) return;
+  const shifts = res.ok ? res.json?.dateShifts || [] : [];
+  const closed = shifts.filter((s) => s.status === "CLOSED");
+  // Most recent closed shift for this date (API returns opened_at DESC).
+  const reopenCandidate = closed[0] || null;
+
+  if (reopenCandidate) {
+    state._shiftReopenId = reopenCandidate.shiftId;
+    if (modeBox) modeBox.hidden = false;
+    if (reopenRadio) {
+      reopenRadio.disabled = false;
+      reopenRadio.checked = true;
+    }
+    if (newRadio) newRadio.checked = false;
+    if (reopenDetail) {
+      const nextTok = String(reopenCandidate.nextTokenNumber || 1).padStart(3, "0");
+      const lastTok = String(reopenCandidate.lastTokenNumber || 0).padStart(3, "0");
+      reopenDetail.textContent = `Closed shift · last token ${lastTok}, continues at ${nextTok}.`;
+    }
+  } else {
+    if (modeBox) modeBox.hidden = true;
+    if (reopenRadio) {
+      reopenRadio.checked = false;
+      reopenRadio.disabled = true;
+    }
+    if (newRadio) newRadio.checked = true;
+  }
+  syncShiftConfirmLabel();
 }
 
 function openShiftDialog(mode) {
@@ -765,23 +851,26 @@ function openShiftDialog(mode) {
   const dialog = $("shift-dialog");
   if (!dialog) return;
   state._shiftDialogMode = mode === "change" ? "change" : "open";
+  state._shiftReopenId = null;
   const title = $("shift-dialog-title");
   const confirmBtn = $("shift-dialog-confirm");
   const current = $("shift-dialog-current");
   const dateInput = $("shift-dialog-date");
   const timeInput = $("shift-dialog-time");
+  const modeBox = $("shift-dialog-mode");
   const err = $("shift-dialog-error");
   if (err) {
     err.hidden = true;
     err.textContent = "";
   }
+  if (modeBox) modeBox.hidden = true;
 
   if (state._shiftDialogMode === "change" && state.activeShift) {
     if (title) title.textContent = "Change shift";
     if (confirmBtn) confirmBtn.textContent = "Change shift";
     if (current) {
       current.hidden = false;
-      current.textContent = `Current business date: ${state.activeShift.businessDate}. Sales after midnight still count on that date until you change.`;
+      current.textContent = `Current business date: ${state.activeShift.businessDate}. Pick a date, then reopen that day's closed shift or open a new one.`;
     }
     if (dateInput) dateInput.value = state.shiftSuggestedDate || state.activeShift.businessDate;
   } else {
@@ -797,6 +886,7 @@ function openShiftDialog(mode) {
   closeShiftMenu();
   if (typeof dialog.showModal === "function") dialog.showModal();
   dateInput?.focus();
+  void refreshShiftDateOptions();
 }
 
 async function confirmShiftDialog() {
@@ -821,13 +911,26 @@ async function confirmShiftDialog() {
     return;
   }
 
+  const openMode = selectedShiftOpenMode();
+  const reopenId = openMode === "reopen" ? state._shiftReopenId : null;
+  if (openMode === "reopen" && !reopenId) {
+    if (err) {
+      err.hidden = false;
+      err.textContent = "No closed shift found for that date.";
+    }
+    return;
+  }
+
   const changing = state._shiftDialogMode === "change";
   if (changing) {
     if (!state.activeShift) return;
-    if (businessDate === state.activeShift.businessDate) {
+    if (
+      businessDate === state.activeShift.businessDate &&
+      (!reopenId || reopenId === state.activeShift.shiftId)
+    ) {
       if (err) {
         err.hidden = false;
-        err.textContent = "Pick a different business date to change shift.";
+        err.textContent = "Pick another date, or reopen a different closed shift.";
       }
       return;
     }
@@ -846,27 +949,40 @@ async function confirmShiftDialog() {
     state.activeShift = null;
   }
 
-  const res = await api("/v1/business-shift/open", {
-    method: "POST",
-    body: JSON.stringify({
-      businessDate,
-      ...(startTime ? { startTime } : {}),
-    }),
-  });
+  let res;
+  if (reopenId) {
+    res = await api("/v1/business-shift/reopen", {
+      method: "POST",
+      body: JSON.stringify({ shiftId: reopenId }),
+    });
+  } else {
+    res = await api("/v1/business-shift/open", {
+      method: "POST",
+      body: JSON.stringify({
+        businessDate,
+        ...(startTime ? { startTime } : {}),
+      }),
+    });
+  }
   if (!res.ok) {
     if (err) {
       err.hidden = false;
-      err.textContent = res.json?.error || "Could not open shift.";
+      err.textContent = res.json?.error || (reopenId ? "Could not reopen shift." : "Could not open shift.");
     }
     await loadBusinessShift();
     return;
   }
   closeShiftDialog();
-  const timeNote = startTime ? ` · ${startTime}` : "";
+  const timeNote = !reopenId && startTime ? ` · ${startTime}` : "";
+  const nextTok = res.json?.shift?.nextTokenNumber;
+  const tokenNote =
+    reopenId && nextTok != null ? ` · next token ${String(nextTok).padStart(3, "0")}` : "";
   showToast(
-    changing
-      ? `Shift changed to ${businessDate}${timeNote}. New sales use this date.`
-      : `Shift opened · ${businessDate}${timeNote}`,
+    reopenId
+      ? `Shift reopened · ${businessDate}${tokenNote}`
+      : changing
+        ? `Shift changed to ${businessDate}${timeNote}. New sales use this date.`
+        : `Shift opened · ${businessDate}${timeNote}`,
     { duration: 2500 }
   );
   await loadBusinessShift();
@@ -3406,8 +3522,10 @@ function blankFulfillment() {
     customerPhone: "",
     buildingNumber: "",
     roadNumber: "",
+    flatNumber: "",
     blockNumber: "",
     addressNote: "",
+    addressPhone: "",
     tableNumber: "",
     vehicleNumber: "",
     parkingLocation: "",
@@ -5203,6 +5321,8 @@ function formatCustomerAddressLine(f) {
   const building = String(f?.buildingNumber || "").trim();
   const road = String(f?.roadNumber || "").trim();
   const block = String(f?.blockNumber || "").trim();
+  const flat = String(f?.flatNumber || "").trim();
+  const addressPhone = String(f?.addressPhone || "").trim();
   const buildingPart = building ? `Building ${building}` : "";
   const labelLower = label.toLowerCase();
   const labelDuplicatesBuilding =
@@ -5211,8 +5331,10 @@ function formatCustomerAddressLine(f) {
   const parts = [];
   if (label && !labelDuplicatesBuilding) parts.push(label);
   if (buildingPart) parts.push(buildingPart);
+  if (flat) parts.push(`Flat ${flat}`);
   if (road) parts.push(`Road ${road}`);
   if (block) parts.push(`Block ${block}`);
+  if (addressPhone) parts.push(addressPhone);
   return parts.join(" · ");
 }
 
@@ -5328,7 +5450,9 @@ function applySavedAddress(address) {
   state.fulfillment.addressLabel = address?.label || "";
   state.fulfillment.buildingNumber = address?.buildingNumber || "";
   state.fulfillment.roadNumber = address?.roadNumber || "";
+  state.fulfillment.flatNumber = address?.flatNumber || "";
   state.fulfillment.addressNote = address?.addressNote || "";
+  state.fulfillment.addressPhone = address?.phone || address?.addressPhone || "";
   applyBlockRate(address?.blockNumber || "");
 }
 
@@ -5381,7 +5505,9 @@ function clearSelectedCustomer() {
   state.fulfillment.customerPhone = "";
   state.fulfillment.buildingNumber = "";
   state.fulfillment.roadNumber = "";
+  state.fulfillment.flatNumber = "";
   state.fulfillment.addressNote = "";
+  state.fulfillment.addressPhone = "";
   state.fulfillment.blockNumber = "";
   state.fulfillment.deliveryChargeCents = null;
   state.fulfillment.deliveryFeeOverride = false;
@@ -5474,16 +5600,45 @@ function openCustomerDialog(mode = "create", { prefill = "" } = {}) {
   const profile = $("cust-profile-fields");
   const address = $("cust-address-fields");
   if (profile) profile.hidden = false;
-  if (address) address.hidden = editing;
+  // Edit can also add a new address in the same dialog.
+  if (address) address.hidden = false;
+  const hint = $("cust-hint");
+  if (hint) {
+    hint.textContent = editing
+      ? "Update name or number. Fill address fields below to add another address."
+      : "Contact number is unique in this shop.";
+  }
   const another = $("cust-save-another");
   if (another) another.hidden = editing;
   const save = $("cust-save");
-  if (save) save.textContent = editing ? "Save customer" : "Save customer";
+  if (save) save.textContent = editing ? "Save" : "Save customer";
   if (editing) {
     $("cust-name").value = state.fulfillment.customerName || "";
     $("cust-phone").value = state.fulfillment.customerPhone || "";
+    for (const id of [
+      "cust-label",
+      "cust-building",
+      "cust-flat",
+      "cust-road",
+      "cust-block",
+      "cust-note",
+      "cust-address-phone",
+    ]) {
+      const el = $(id);
+      if (el) el.value = "";
+    }
   } else {
-    for (const id of ["cust-name", "cust-phone", "cust-label", "cust-building", "cust-road", "cust-block", "cust-note"]) {
+    for (const id of [
+      "cust-name",
+      "cust-phone",
+      "cust-label",
+      "cust-building",
+      "cust-flat",
+      "cust-road",
+      "cust-block",
+      "cust-note",
+      "cust-address-phone",
+    ]) {
       const el = $(id);
       if (el) el.value = "";
     }
@@ -5511,9 +5666,11 @@ function customerFormBody() {
     phone: $("cust-phone")?.value || "",
     label: $("cust-label")?.value || "",
     buildingNumber: $("cust-building")?.value || "",
+    flatNumber: $("cust-flat")?.value || "",
     roadNumber: $("cust-road")?.value || "",
     blockNumber: $("cust-block")?.value || "",
     addressNote: $("cust-note")?.value || "",
+    addressPhone: $("cust-address-phone")?.value || "",
   };
 }
 
@@ -5546,14 +5703,54 @@ async function saveNewCustomer({ another = false } = {}) {
         showCustomerError(res.json?.error || "Could not save the customer.");
         return;
       }
-      const saved = res.json.customer;
+      let saved = res.json.customer;
+      const addressBody = {
+        label: $("cust-label")?.value || "",
+        buildingNumber: $("cust-building")?.value || "",
+        flatNumber: $("cust-flat")?.value || "",
+        roadNumber: $("cust-road")?.value || "",
+        blockNumber: $("cust-block")?.value || "",
+        addressNote: $("cust-note")?.value || "",
+        addressPhone: $("cust-address-phone")?.value || "",
+      };
+      const addingAddress = [
+        "label",
+        "buildingNumber",
+        "flatNumber",
+        "roadNumber",
+        "blockNumber",
+        "addressNote",
+        "addressPhone",
+      ].some((key) => String(addressBody[key] || "").trim());
+      if (addingAddress) {
+        if (!String(addressBody.blockNumber || "").trim()) {
+          showCustomerError("Enter a block number for the new address.");
+          return;
+        }
+        const addrRes = await api(
+          `/v1/customers/${encodeURIComponent(state.fulfillment.customerId)}/addresses`,
+          { method: "POST", body: JSON.stringify(addressBody) }
+        );
+        if (!addrRes.ok) {
+          showCustomerError(addrRes.json?.error || "Customer saved, but the address could not be added.");
+          return;
+        }
+        saved = addrRes.json.customer;
+        const previous = new Set((state.addressBook || []).map((row) => row.addressId));
+        const rows = activeAddresses(saved);
+        const newest = rows.find((row) => !previous.has(row.addressId)) || rows[rows.length - 1];
+        state.addressBook = rows;
+        if (newest) applySavedAddress(newest);
+      } else {
+        state.addressBook = activeAddresses(saved);
+      }
       state.fulfillment.customerName = saved.name;
       state.fulfillment.customerPhone = saved.phone;
-      state.addressBook = activeAddresses(saved);
       closeCustomerDialog();
       renderFulfillmentFields();
+      renderCart();
       persistActiveCart();
-      showToast("Customer saved");
+      showToast(addingAddress ? "Customer and address saved" : "Customer saved");
       void maybeResumeReviewAfterCustomerGate();
     } finally {
       if (saveBtn) saveBtn.disabled = false;
@@ -5588,7 +5785,15 @@ async function saveNewCustomer({ another = false } = {}) {
       return;
     }
     state._customerMode = "extra";
-    for (const id of ["cust-label", "cust-building", "cust-road", "cust-block", "cust-note"]) {
+    for (const id of [
+      "cust-label",
+      "cust-building",
+      "cust-flat",
+      "cust-road",
+      "cust-block",
+      "cust-note",
+      "cust-address-phone",
+    ]) {
       const el = $(id);
       if (el) el.value = "";
     }
@@ -5608,8 +5813,10 @@ async function saveExtraAddressFromCustomerDialog() {
   const body = {
     label: $("cust-label")?.value || "",
     buildingNumber: $("cust-building")?.value || "",
+    flatNumber: $("cust-flat")?.value || "",
     roadNumber: $("cust-road")?.value || "",
     blockNumber: $("cust-block")?.value || "",
+    addressPhone: $("cust-address-phone")?.value || "",
     addressNote: $("cust-note")?.value || "",
   };
   if (!String(body.blockNumber).trim()) {
@@ -5652,15 +5859,20 @@ function openAddressEditor(address) {
   state._editingAddressId = address?.addressId || "";
   const title = $("address-dialog-title");
   if (title) title.textContent = address ? "Edit address" : "Add address";
+  if ($("addr-customer-name")) $("addr-customer-name").value = state.fulfillment.customerName || "";
+  if ($("addr-customer-phone")) $("addr-customer-phone").value = state.fulfillment.customerPhone || "";
   $("addr-label").value = address?.label || "";
   $("addr-building").value = address?.buildingNumber || "";
+  if ($("addr-flat")) $("addr-flat").value = address?.flatNumber || "";
   $("addr-road").value = address?.roadNumber || "";
   $("addr-block").value = address?.blockNumber || "";
   $("addr-note").value = address?.addressNote || "";
+  if ($("addr-phone")) $("addr-phone").value = address?.phone || address?.addressPhone || "";
   $("addr-default").checked = Boolean(address?.isDefault);
   const err = $("addr-error");
   if (err) err.hidden = true;
   $("address-dialog")?.showModal();
+  $("addr-customer-name")?.focus();
 }
 
 async function openAddressPicker(mode) {
@@ -5710,8 +5922,10 @@ async function openAddressPicker(mode) {
               <span>${escapeHtml(
                 [
                   row.buildingNumber ? `Building ${row.buildingNumber}` : "",
+                  row.flatNumber ? `Flat ${row.flatNumber}` : "",
                   row.roadNumber ? `Road ${row.roadNumber}` : "",
                   row.blockNumber ? `Block ${row.blockNumber}` : "",
+                  row.phone ? row.phone : "",
                 ]
                   .filter(Boolean)
                   .join(" · ")
@@ -5759,12 +5973,30 @@ function openOrderAddressDialog() {
 async function saveAddressEditor() {
   const err = $("addr-error");
   const customerId = state.fulfillment.customerId;
+  const profileName = String($("addr-customer-name")?.value || "").trim();
+  const profilePhone = String($("addr-customer-phone")?.value || "").trim();
+  if (!profileName) {
+    if (err) {
+      err.hidden = false;
+      err.textContent = "Enter a customer name.";
+    }
+    return;
+  }
+  if (!profilePhone) {
+    if (err) {
+      err.hidden = false;
+      err.textContent = "Enter a contact number.";
+    }
+    return;
+  }
   const body = {
     label: $("addr-label")?.value || "",
     buildingNumber: $("addr-building")?.value || "",
+    flatNumber: $("addr-flat")?.value || "",
     roadNumber: $("addr-road")?.value || "",
     blockNumber: $("addr-block")?.value || "",
     addressNote: $("addr-note")?.value || "",
+    phone: $("addr-phone")?.value || "",
     isDefault: Boolean($("addr-default")?.checked),
   };
   if (!String(body.blockNumber).trim()) {
@@ -5773,6 +6005,24 @@ async function saveAddressEditor() {
       err.textContent = "Enter a block number.";
     }
     return;
+  }
+  const profileChanged =
+    profileName !== String(state.fulfillment.customerName || "").trim() ||
+    profilePhone !== String(state.fulfillment.customerPhone || "").trim();
+  if (profileChanged) {
+    const profileRes = await api(`/v1/customers/${encodeURIComponent(customerId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ name: profileName, phone: profilePhone }),
+    });
+    if (!profileRes.ok) {
+      if (err) {
+        err.hidden = false;
+        err.textContent = profileRes.json?.error || "Could not update customer name or number.";
+      }
+      return;
+    }
+    state.fulfillment.customerName = profileRes.json.customer?.name || profileName;
+    state.fulfillment.customerPhone = profileRes.json.customer?.phone || profilePhone;
   }
   const editing = state._editingAddressId;
   const path = editing
@@ -5788,6 +6038,8 @@ async function saveAddressEditor() {
   }
   const previous = new Set((state.addressBook || []).map((row) => row.addressId));
   const saved = res.json.customer;
+  state.fulfillment.customerName = saved.name || state.fulfillment.customerName;
+  state.fulfillment.customerPhone = saved.phone || state.fulfillment.customerPhone;
   state.addressBook = activeAddresses(saved);
   const chosen = editing
     ? state.addressBook.find((row) => row.addressId === editing)
@@ -5936,7 +6188,15 @@ function fulfillmentSummary() {
   const f = state.fulfillment;
   if (!type) return "";
   if (type.behavior === "DELIVERY") {
-    return [f.customerName, f.customerPhone, f.blockNumber ? `Block ${f.blockNumber}` : "", f.buildingNumber, f.roadNumber]
+    return [
+      f.customerName,
+      f.customerPhone,
+      f.blockNumber ? `Block ${f.blockNumber}` : "",
+      f.buildingNumber,
+      f.flatNumber ? `Flat ${f.flatNumber}` : "",
+      f.roadNumber,
+      f.addressPhone,
+    ]
       .filter(Boolean)
       .join(" · ");
   }
@@ -5969,7 +6229,9 @@ function fulfillmentPayload() {
     body.customerPhone = f.customerPhone;
     body.buildingNumber = f.buildingNumber;
     body.roadNumber = f.roadNumber;
+    body.flatNumber = f.flatNumber;
     body.addressNote = f.addressNote;
+    body.addressPhone = f.addressPhone;
     body.blockNumber = f.blockNumber;
     body.deliveryChargeCents = f.deliveryChargeCents;
     body.deliveryFeeOverride = Boolean(f.deliveryFeeOverride);
@@ -6207,8 +6469,10 @@ function fulfillmentHasDetails() {
     f.customerPhone,
     f.buildingNumber,
     f.roadNumber,
+    f.flatNumber,
     f.blockNumber,
     f.addressNote,
+    f.addressPhone,
     f.tableNumber,
     f.vehicleNumber,
     f.parkingLocation,
@@ -7663,38 +7927,122 @@ function pendingQuery() {
   return ($("pending-search")?.value || "").trim().toLowerCase();
 }
 
+function pendingSelectedTypeKeys() {
+  return new Set(
+    Array.from(document.querySelectorAll("#pending-type-filter-options input[type='checkbox']:checked")).map(
+      (el) => el.value
+    )
+  );
+}
+
+function pendingOrderTypeKey(order) {
+  return (
+    String(order?.orderTypeId || "").trim() ||
+    String(order?.orderTypeCode || "").trim() ||
+    String(order?.orderTypeName || "").trim() ||
+    String(order?.fulfillmentBehavior || "").trim() ||
+    "unknown"
+  );
+}
+
+function pendingOrderTypeLabel(order) {
+  return (
+    String(order?.orderTypeName || "").trim() ||
+    String(order?.orderTypeCode || "").trim() ||
+    String(order?.fulfillmentBehavior || "").trim() ||
+    "Other"
+  );
+}
+
+function renderPendingTypeFilters(orders = state.pendingOrders || []) {
+  const host = $("pending-type-filter-options");
+  const fieldset = $("pending-type-filters");
+  if (!host || !fieldset) return;
+  const selected = pendingSelectedTypeKeys();
+  const byKey = new Map();
+  for (const type of state.orderTypes || []) {
+    const key = String(type.orderTypeId || type.code || "").trim();
+    if (!key) continue;
+    byKey.set(key, type.name || type.code || key);
+  }
+  for (const order of orders) {
+    const key = pendingOrderTypeKey(order);
+    if (!byKey.has(key)) byKey.set(key, pendingOrderTypeLabel(order));
+  }
+  const options = Array.from(byKey.entries()).sort((a, b) =>
+    String(a[1]).localeCompare(String(b[1]), undefined, { sensitivity: "base" })
+  );
+  fieldset.hidden = options.length === 0;
+  host.innerHTML = options
+    .map(([key, label]) => {
+      const checked = selected.has(key) ? " checked" : "";
+      return `<label class="pending-type-chip">
+        <input type="checkbox" value="${escapeHtml(key)}"${checked} />
+        <span>${escapeHtml(label)}</span>
+      </label>`;
+    })
+    .join("");
+}
+
+function pendingTokenLabel(order) {
+  if (order?.tokenNumber == null || order.tokenNumber === "") return "";
+  const n = Number(order.tokenNumber);
+  if (!Number.isFinite(n)) return `Token ${String(order.tokenNumber)}`;
+  return `Token ${String(n).padStart(3, "0")}`;
+}
+
 function orderMatchesPendingSearch(order, query) {
   if (!query) return true;
-  const haystack = [order.orderNumber, order.customerName, order.customerPhone]
+  const haystack = [
+    order.orderNumber,
+    order.customerName,
+    order.customerPhone,
+    pendingTokenLabel(order),
+    order.businessDate,
+    order.orderTypeName,
+    order.orderTypeCode,
+  ]
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
   return haystack.includes(query);
 }
 
+function orderMatchesPendingTypeFilter(order, selected) {
+  if (!selected || selected.size === 0) return true;
+  return selected.has(pendingOrderTypeKey(order));
+}
+
 function renderPendingOrders() {
   const list = $("pending-payments-list");
   if (!list) return;
-  const orders = state.pendingOrders;
+  const orders = state.pendingOrders || [];
   const query = pendingQuery();
-  const matched = orders.filter((order) => orderMatchesPendingSearch(order, query));
+  const selectedTypes = pendingSelectedTypeKeys();
+  const matched = orders.filter(
+    (order) => orderMatchesPendingSearch(order, query) && orderMatchesPendingTypeFilter(order, selectedTypes)
+  );
   if (!orders.length) {
     list.innerHTML = `<p class="muted">No unpaid orders.</p>`;
     return;
   }
   if (!matched.length) {
-    list.innerHTML = `<p class="muted">No unpaid orders match that search.</p>`;
+    list.innerHTML = `<p class="muted">No unpaid orders match that filter.</p>`;
     return;
   }
   list.innerHTML = matched
     .map((order) => {
       const money = paymentMoney(order);
       const customer = [order.customerName, order.customerPhone].filter(Boolean).join(" · ");
+      const token = pendingTokenLabel(order);
+      const typeLabel = pendingOrderTypeLabel(order);
+      const meta = [token, order.businessDate, typeLabel].filter(Boolean).join(" · ");
       return `<article class="pending-payment-card">
         <div>
           <strong>${escapeHtml(order.orderNumber || "")}</strong>
           <span class="pay-status unpaid">Unpaid</span>
         </div>
+        ${meta ? `<p class="pending-payment-meta">${escapeHtml(meta)}</p>` : ""}
         <p>${escapeHtml(customer || "No customer on this order")}</p>
         <p class="pending-payment-due">${escapeHtml(money.format(order.balanceCents))}</p>
         <div class="pending-payment-actions">
@@ -7848,6 +8196,7 @@ async function openPendingPayments() {
     badge.textContent = String(orders.length);
     badge.hidden = orders.length === 0;
   }
+  renderPendingTypeFilters(orders);
   renderPendingOrders();
 }
 
@@ -7861,6 +8210,7 @@ function bindUi() {
   if (window.matchMedia?.("(max-width: 599px)").matches) state.virtualKeyboardOn = false;
   state.virtualKeyboard = initVirtualKeyboard({ enabled: state.virtualKeyboardOn });
   document.body.classList.toggle("vk-enabled", state.virtualKeyboardOn);
+  initDatePicker();
 
   $("login-btn").addEventListener("click", (e) => {
     e.preventDefault();
@@ -7978,12 +8328,23 @@ function bindUi() {
   $("shift-dialog-confirm")?.addEventListener("click", () => {
     void confirmShiftDialog();
   });
+  $("shift-dialog-date")?.addEventListener("change", () => {
+    void refreshShiftDateOptions();
+  });
+  $("shift-dialog-date")?.addEventListener("input", () => {
+    void refreshShiftDateOptions();
+  });
+  $("shift-mode-reopen")?.addEventListener("change", () => syncShiftConfirmLabel());
+  $("shift-mode-new")?.addEventListener("change", () => syncShiftConfirmLabel());
   $("shift-dialog")?.addEventListener("cancel", (e) => {
     e.preventDefault();
     closeShiftDialog();
   });
   $("pending-payments-close")?.addEventListener("click", () => setPendingDrawer(false));
   $("pending-search")?.addEventListener("input", () => {
+    if (state.pendingOrders) renderPendingOrders();
+  });
+  $("pending-type-filter-options")?.addEventListener("change", () => {
     if (state.pendingOrders) renderPendingOrders();
   });
   $("pending-backdrop")?.addEventListener("click", () => setPendingDrawer(false));

@@ -618,6 +618,7 @@ export function getShopReports(shopId, query = {}) {
     byStatus: { PAID: 0, CREDIT: 0, PARTIAL: 0, UNPAID: 0 },
   };
   const unpaid = [];
+  const paymentBills = [];
   let goodsCents = 0;
   let taxCents = 0;
   let deliveryCents = 0;
@@ -681,6 +682,27 @@ export function getShopReports(shopId, query = {}) {
     taxCents += Number(order.tax_cents || 0);
     deliveryCents += Number(order.delivery_charge_cents || 0);
     totalCents += Number(order.total_cents || 0);
+
+    paymentBills.push({
+      orderId: order.order_id,
+      orderNumber: order.order_number,
+      tokenNumber:
+        order.token_number == null || order.token_number === ""
+          ? null
+          : Number(order.token_number),
+      businessDate: day,
+      orderType: typeKey,
+      customerName: order.customer_name || "",
+      customerPhone: order.customer_phone || "",
+      totalCents: Number(order.total_cents || 0),
+      cashCents: pay.cashCents,
+      bankCents: pay.bankCents,
+      paidCents: pay.paidCents,
+      creditCents: pay.creditCents,
+      outstandingCents: pay.unallocatedCents,
+      paymentStatus: pay.paymentStatus,
+      createdAt: order.created_at,
+    });
 
     if (pay.unallocatedCents > 0 || pay.creditCents > 0) {
       unpaid.push({
@@ -824,6 +846,16 @@ export function getShopReports(shopId, query = {}) {
       a.businessDate.localeCompare(b.businessDate)
     ),
     payments,
+    paymentBills: paymentBills.sort((a, b) => {
+      const dayCmp = String(b.businessDate || "").localeCompare(String(a.businessDate || ""));
+      if (dayCmp) return dayCmp;
+      const tokenA = Number(a.tokenNumber);
+      const tokenB = Number(b.tokenNumber);
+      const aOk = Number.isFinite(tokenA) && a.tokenNumber != null;
+      const bOk = Number.isFinite(tokenB) && b.tokenNumber != null;
+      if (aOk && bOk && tokenA !== tokenB) return tokenB - tokenA;
+      return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+    }),
     byOrderType: [...typeMap.values()].sort((a, b) => b.totalCents - a.totalCents),
     items: itemRows,
     categories: [...categoryMap.values()].sort(

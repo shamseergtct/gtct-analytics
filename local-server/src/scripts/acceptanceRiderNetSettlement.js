@@ -9,6 +9,7 @@ import { initLogger } from '../util/logger.js';
 import { seedSampleData } from '../seed/sampleData.js';
 import { createServer } from '../http/server.js';
 import { httpJson,openRoleSessions } from './testHttp.js';
+import { readShopPaymentSnapshot } from '../services/cloudDeliveryBridge.js';
 
 let tests=0;function ok(v,msg){if(!v)throw Error(msg);}function pass(n){console.log('PASS',n);tests++;}
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gtct-commission-E3C1-'));
@@ -144,18 +145,10 @@ try {
   ok(r.status===201&&r.json.version===6,'v6 accrual policy');pass('commission-rule-snapshot-ready');
   const closingPath=`/v1/delivery-commissions/${riderId}/closing-preview?businessDate=${date}`;
   let closing=await api('GET',closingPath,admin);
-  ok(closing.status===200&&closing.json.canAccrue===false,'today cannot close');pass('current-business-day-rejected');
+  ok(closing.status===200&&closing.json.canAccrue===true&&closing.json.estimatedCommissionMinor===250,
+    `same-day closing: ${JSON.stringify(closing.json)}`);pass('same-day-commission-eligible');
   const unauthorized=await api('GET',closingPath,cashier);
   ok(unauthorized.status===403,'cashier not allowed');pass('cashier-denied-accrual');
-  const advance=new Date(Date.parse(date+'T00:00:00Z')+86400000).toISOString().slice(0,10);
-  const shift=db.prepare("SELECT shift_id FROM shop_business_shifts WHERE shop_id=? AND status='OPEN'").get(config.testTenantId);
-  if(shift){ db.prepare("UPDATE shop_business_shifts SET business_date=? WHERE shift_id=?").run(advance,shift.shift_id); }
-  else { db.prepare(`INSERT INTO shop_business_shifts
-    (shift_id,shop_id,business_date,status,last_token_number,opened_at)
-    VALUES(?,?,?,'OPEN',0,?)`).run('e3c3_test_open_shift',config.testTenantId,advance,new Date().toISOString()); }
-  closing=await api('GET',closingPath,admin);
-  ok(closing.status===200&&closing.json.canAccrue===true&&closing.json.estimatedCommissionMinor===250,
-    `closing: ${JSON.stringify(closing.json)}`);pass('prior-day-preview-eligible');
   const accrualUrl=`/v1/delivery-commissions/${riderId}/accruals`;
   const request={submissionId:'cacc_acceptance_123',businessDate:date,
     expectedFactsHash:closing.json.factsHash,approved:true};
@@ -253,6 +246,26 @@ try {
       WHERE shop_id=? AND order_id=?`).get(config.testTenantId,id).payment_status==='PAID','invoice paid');
   }
   pass('orders-fully-paid');
+  // Rider Totals must use physical shop cash (net), not gross allocation, so
+  // paid commission does not appear as "shop owes you".
+  {
+    let grossSnap = 0;
+    let shopSnap = 0;
+    let offsetSnap = 0;
+    for (const id of invoices) {
+      const snap = readShopPaymentSnapshot(config.testTenantId, id);
+      grossSnap += Number(snap.riderCashCents || 0);
+      shopSnap += Number(snap.riderShopCashCents || 0);
+      offsetSnap += Number(snap.riderCommissionOffsetCents || 0);
+    }
+    ok(
+      grossSnap === eligibleGross &&
+        shopSnap === eligibleGross - 250 &&
+        offsetSnap === 250,
+      `snapshot net cash vs commission offset gross=${grossSnap} shop=${shopSnap} offset=${offsetSnap}`
+    );
+    pass('shop-payment-snapshot-separates-gross-and-net-cash');
+  }
   rr=await api('POST',riderSettlementUrl,admin,requestNet);
   ok(rr.status===200&&rr.json.replayed===true&&rr.json.settlementId===settleId,'same request replayed');
   pass('exact-retry-idempotent');
@@ -268,6 +281,54 @@ try {
   const acceptedAudit=db.prepare(`SELECT COUNT(*) AS n FROM audit_events
     WHERE action='delivery.rider.net.settlement' AND entity_id=?`).get(settleId).n;
   ok(acceptedAudit===1,'one final settlement audit');pass('one-immutable-settlement-audit');
+
+  // Same-day top-up: more deliveries after a paid accrual still earn deductible commission.
+  {
+    const created=await api('POST','/v1/test-orders',cashier,{orderNumber:`COM-TOP-${randomUUID()}`,
+      orderType:'DELIVERY',fulfillment:{customerId:cid,addressId:aid,blockNumber:'44',roadNumber:'22',buildingNumber:'11',
+      expectedBlockRateCents:unit,deliveryChargeCents:unit},lines:[{itemId:'item_orange_juice',quantity:1}]});
+    ok(created.status===201,`top-up invoice ${created.json?.error}`);
+    const topId=created.json.order.order_id;
+    const topOrder=db.prepare('SELECT total_cents,currency_code,currency_decimals FROM orders WHERE order_id=?').get(topId);
+    const topTotal=Number(topOrder.total_cents);
+    db.prepare(`INSERT INTO order_delivery_claims(shop_id,order_id,driver_user_id,accepted_at,prep_revision)
+      VALUES(?,?,?,?,?)`).run(config.testTenantId,topId,riderId,new Date().toISOString(),'b'.repeat(64));
+    db.prepare(`INSERT INTO delivery_order_lifecycle(shop_id,order_id,status,version,reason,updated_at,updated_by_user_id,updated_by_role)
+      VALUES(?,?,'DELIVERED',1,'',?,?,'delivery')`).run(config.testTenantId,topId,new Date().toISOString(),riderId);
+    db.prepare(`INSERT INTO delivery_order_payment_reports
+      (shop_id,order_id,driver_user_id,report_type,amount_cents,currency_code,
+       currency_decimals,version,reported_at,updated_at)
+      VALUES (?,?,?,'CASH_WITH_BOY',?,?,?,1,?,?)`)
+      .run(config.testTenantId,topId,riderId,topTotal,topOrder.currency_code,topOrder.currency_decimals,at,at);
+    closing=await api('GET',closingPath,admin);
+    ok(closing.status===200&&closing.json.canAccrue===true&&
+      closing.json.remainingCommissionMinor===125&&
+      closing.json.accruedCommissionMinor===250&&
+      closing.json.estimatedCommissionMinor===125,
+      `top-up closing ${JSON.stringify(closing.json)}`);
+    pass('same-day-commission-topup-eligible');
+    settlementPreview=await api('GET',riderSettlementUrl+params,admin);
+    ok(settlementPreview.status===200&&settlementPreview.json.preview.invoiceCount===1&&
+      settlementPreview.json.preview.grossMinor===topTotal&&
+      settlementPreview.json.preview.accrual?.paid===true,
+      `top-up settlement quote ${JSON.stringify(settlementPreview.json)}`);
+    pass('cash-collectable-after-paid-accrual');
+    const topRequest={submissionId:'net_settlement_topup_1',riderUserId:riderId,
+      businessDate:date,expectedGrossMinor:topTotal,
+      expectedSnapshotHash:settlementPreview.json.preview.snapshotHash,
+      expectedCommissionMinor:125,payCommission:true,
+      expectedFactsHash:closing.json.factsHash};
+    rr=await api('POST',riderSettlementUrl,admin,topRequest);
+    ok(rr.status===201&&rr.json.commissionMinor===125&&rr.json.shopCashMinor===topTotal-125,
+      `top-up settlement ${JSON.stringify(rr.json)}`);
+    pass('same-day-commission-topup-settled');
+    const accrualCount=db.prepare(`SELECT COUNT(*) AS n FROM delivery_commission_accruals
+      WHERE shop_id=? AND rider_user_id=? AND business_date=?`)
+      .get(config.testTenantId,riderId,date).n;
+    ok(accrualCount===2,'two accruals for rider/day');
+    pass('multiple-accruals-per-rider-day');
+  }
+
   console.log(`P2-E3C4 UNIFIED RIDER SETTLEMENT ${tests} passed`);
 
 

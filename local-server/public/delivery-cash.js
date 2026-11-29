@@ -744,18 +744,14 @@ function summaryCommissionMinor(entry, riderUserId) {
   const preview = entry?.preview
     || (selectedRiderId === riderUserId ? batchSnapshot?.preview : null);
   if (!preview) return 0;
-  if (preview.accrual?.paid) return 0;
-  if (preview.accrual && Number.isSafeInteger(preview.accrual.amountMinor)) {
+  if (preview.accrual && !preview.accrual.paid && Number.isSafeInteger(preview.accrual.amountMinor)) {
     return Math.max(0, Number(preview.accrual.amountMinor));
   }
   const closing = entry?.closing
     || (selectedRiderId === riderUserId ? batchClosing : null);
-  if (
-    closing?.canAccrue &&
-    Number.isSafeInteger(closing.estimatedCommissionMinor) &&
-    closing.estimatedCommissionMinor > 0
-  ) {
-    return Number(closing.estimatedCommissionMinor);
+  const deductible = batchClosingDeductible(closing);
+  if (closing?.canAccrue && Number.isSafeInteger(deductible) && deductible > 0) {
+    return deductible;
   }
   return 0;
 }
@@ -1407,31 +1403,46 @@ function resetBatchDecision() {
 }
 // P2-E3C8: explain WHY a saved commission is not yet payable.
 // Never turn a provisional estimate into cash deduction without server eligibility.
+function batchClosingDeductible(closing) {
+  if (!closing) return null;
+  // remainingCommissionMinor is preferred after partial same-day payments.
+  if (Number.isSafeInteger(closing.remainingCommissionMinor)) {
+    return Math.max(0, Number(closing.remainingCommissionMinor));
+  }
+  if (Number.isSafeInteger(closing.estimatedCommissionMinor)) {
+    return Math.max(0, Number(closing.estimatedCommissionMinor));
+  }
+  return null;
+}
 function batchUnavailableReason(p, closing) {
   if (closing?.error) return `Commission check failed: ${closing.error}. Nothing is deducted. Refresh before collecting.`;
   if (!closing) return 'Commission eligibility is still loading. Wait for the check before collecting.';
   if (!closing.activePolicy) return `No commission rule is effective for ${p.businessDate}. Review this Delivery Boy in User Management.`;
   if (Number(closing.skippedOrders) > 0) return `${closing.skippedOrders} delivered invoice(s) failed the commission currency/amount checks. Reconcile before collection.`;
-  const estimate = closing.estimatedCommissionMinor;
-  if (!Number.isSafeInteger(estimate) || estimate <= 0) return 'Saved rule calculates no positive commission for this business date.';
-  const formatted = batchMoney(estimate,p);
-  if (closing.currentBusinessDate && p.businessDate >= closing.currentBusinessDate)
-    return `Estimated daily commission: ${formatted}. This business date has not ended in the shop timezone (${closing.currentBusinessDate}); automatic commission deduction is finalized after the calendar day, not by POS shift closure. No second approval is required.`;
-  if (closing.alreadyAccrued)
-    return `Estimated daily commission: ${formatted}, but an accrual is already recorded and no unpaid payable was found. Reconcile the commission ledger before collecting.`;
+  const earned = Number.isSafeInteger(closing.earnedCommissionMinor)
+    ? closing.earnedCommissionMinor
+    : closing.estimatedCommissionMinor;
+  const remaining = batchClosingDeductible(closing);
+  if (!Number.isSafeInteger(earned) || earned <= 0) return 'Saved rule calculates no positive commission for this business date.';
+  const formatted = batchMoney(earned,p);
+  if (closing.alreadyAccrued || (Number.isSafeInteger(remaining) && remaining <= 0))
+    return `Daily commission ${formatted} is already accrued/paid for this date.`;
   if (!closing.eligibleDeliveryCount)
     return 'No eligible delivered bills exist for this commission period.';
-  return `Estimated daily commission: ${formatted}, but it is not eligible for posting yet. Refresh and review the business date, saved rule and invoice currency.`;
+  return `Estimated daily commission: ${formatted}, but it is not eligible for posting yet. Refresh and review the saved rule and invoice currency.`;
 }
 function batchAvailable(p) {
   if (!p) return {amount:0, auto:false, explanation:'Select a rider and date.'};
-  if (p.accrual?.paid) return {amount:0, auto:false, explanation:'Commission was already paid. It cannot be deducted again.'};
-  if (p.accrual) return {amount:p.accrual.amountMinor, auto:false,
+  if (p.accrual && !p.accrual.paid) return {amount:p.accrual.amountMinor, auto:false,
     explanation:`Saved commission ${batchMoney(p.accrual.amountMinor,p)}. This settles payable without creating duplicate expense.`};
+  const deductible = batchClosingDeductible(batchClosing);
   if (batchClosing?.canAccrue && /^[a-f0-9]{64}$/.test(String(batchClosing.factsHash||'')) &&
-      Number.isSafeInteger(batchClosing.estimatedCommissionMinor) && batchClosing.estimatedCommissionMinor > 0)
-    return {amount:batchClosing.estimatedCommissionMinor, auto:true,
-      explanation:`Saved Rider rule: ${batchMoney(batchClosing.estimatedCommissionMinor,p)} daily commission. Expense and payable will be booked once when this collection is confirmed. No second approval.`};
+      Number.isSafeInteger(deductible) && deductible > 0)
+    return {amount:deductible, auto:true,
+      explanation: Number(batchClosing.accruedCommissionMinor) > 0
+        ? `Remaining commission ${batchMoney(deductible,p)} after ${batchMoney(batchClosing.accruedCommissionMinor,p)} already paid. Expense books on confirm.`
+        : `Saved Rider rule: ${batchMoney(deductible,p)} daily commission. Expense and payable will be booked once when this collection is confirmed. No second approval.`};
+  if (p.accrual?.paid) return {amount:0, auto:false, explanation:'Commission was already paid. It cannot be deducted again.'};
   return {amount:0, auto:false, explanation:batchUnavailableReason(p,batchClosing)};
 }
 function correctionMoneyContext(entry = tenderCorrection?.entry) {
@@ -1685,18 +1696,15 @@ function renderBatch() {
   renderPaymentHistory();
   // Keep summary table in sync when preview loads.
   showRiders();
-  // Fail closed when a configured commission is positive but cannot yet be
-  // accrued/paid: accepting gross cash would lose the intended rider offset.
-  // A missing/error commission preview is also not a reason to post zero.
-  const estimate = batchClosing?.estimatedCommissionMinor;
-  const commissionUnknown = Boolean(p?.invoiceCount && !p?.accrual &&
-    (!batchClosing || batchClosing.error));
-  const positiveButBlocked = Boolean(p?.invoiceCount && !p?.accrual?.paid &&
-    ((Number.isSafeInteger(estimate) && estimate > 0 &&
-      (available.amount <= 0 || available.amount > p.grossMinor)) ||
-     (p.accrual && available.amount > p.grossMinor)));
+  // Cash collection is always allowed when invoices are pending (like external bills).
+  // Commission deduct is optional and only when the checkbox is on and eligible.
+  const positiveButBlocked = Boolean(
+    p?.invoiceCount &&
+    opt.checked &&
+    (available.amount <= 0 || available.amount > p.grossMinor)
+  );
   $('batch-confirm').disabled = batchConfirmBusy || !isCommissionAdmin || !selectedRiderId ||
-    !p?.invoiceCount || commissionUnknown || positiveButBlocked || !tenderValid;
+    !p?.invoiceCount || positiveButBlocked || !tenderValid;
 }
 async function loadBatch() {
   if (!isCommissionAdmin) return;
@@ -1733,18 +1741,23 @@ async function loadBatch() {
     if(!batchRetryBody && result.preview && available.amount>0 && available.amount<=result.preview.grossMinor){
       $('batch-pay-commission').checked=true; renderBatch();
     }
-    const commissionBlocked = result.preview && !result.preview.accrual?.paid &&
-      ((Number.isSafeInteger(batchClosing?.estimatedCommissionMinor) &&
-        batchClosing.estimatedCommissionMinor > 0 &&
+    const closingDeductible = batchClosingDeductible(batchClosing);
+    const commissionBlocked = result.preview && !(result.preview.accrual && !result.preview.accrual.paid) &&
+      ((Number.isSafeInteger(closingDeductible) &&
+        closingDeductible > 0 &&
         (available.amount <= 0 || available.amount > result.preview.grossMinor)) ||
        (!result.preview.accrual && (!batchClosing || batchClosing.error)));
-    const oldShiftStillOpen=Boolean(batchClosing?.shopCalendarBusinessDate &&
-      batchClosing?.activeShiftBusinessDate===date &&
-      batchClosing.shopCalendarBusinessDate>date);
-    if (commissionBlocked) {
-      batchNotice(`Collection paused: ${available.explanation}`, 'bad');
-    } else if (oldShiftStillOpen) {
-      batchNotice(`POS shift still on ${date}. Open the correct shift before new sales.`, 'caution');
+    // Collection is always allowed on the open business date (like external bill entry).
+    // Commission can be deducted immediately when eligible; otherwise collect cash only.
+    if (available.amount > 0 && Number(batchClosing?.accruedCommissionMinor) > 0) {
+      batchNotice(
+        `Commission remaining ${batchMoney(available.amount, result.preview)} after ${batchMoney(batchClosing.accruedCommissionMinor, result.preview)} already paid.`,
+        'good'
+      );
+    } else if (commissionBlocked && available.amount <= 0 && result.preview.invoiceCount > 0) {
+      batchNotice('Commission cannot be deducted yet; you can still collect rider cash.', 'caution');
+    } else if (commissionBlocked) {
+      batchNotice(available.explanation, 'caution');
     } else {
       batchNotice('');
     }

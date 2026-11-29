@@ -144,18 +144,10 @@ try {
   ok(r.status===201&&r.json.version===6,'v6 accrual policy');pass('commission-rule-snapshot-ready');
   const closingPath=`/v1/delivery-commissions/${riderId}/closing-preview?businessDate=${date}`;
   let closing=await api('GET',closingPath,admin);
-  ok(closing.status===200&&closing.json.canAccrue===false,'today cannot close');pass('current-business-day-rejected');
+  ok(closing.status===200&&closing.json.canAccrue===true&&closing.json.estimatedCommissionMinor===250,
+    `same-day closing: ${JSON.stringify(closing.json)}`);pass('same-day-commission-eligible');
   const unauthorized=await api('GET',closingPath,cashier);
   ok(unauthorized.status===403,'cashier not allowed');pass('cashier-denied-accrual');
-  const advance=new Date(Date.parse(date+'T00:00:00Z')+86400000).toISOString().slice(0,10);
-  const shift=db.prepare("SELECT shift_id FROM shop_business_shifts WHERE shop_id=? AND status='OPEN'").get(config.testTenantId);
-  if(shift){ db.prepare("UPDATE shop_business_shifts SET business_date=? WHERE shift_id=?").run(advance,shift.shift_id); }
-  else { db.prepare(`INSERT INTO shop_business_shifts
-    (shift_id,shop_id,business_date,status,last_token_number,opened_at)
-    VALUES(?,?,?,'OPEN',0,?)`).run('e3c3_test_open_shift',config.testTenantId,advance,new Date().toISOString()); }
-  closing=await api('GET',closingPath,admin);
-  ok(closing.status===200&&closing.json.canAccrue===true&&closing.json.estimatedCommissionMinor===250,
-    `closing: ${JSON.stringify(closing.json)}`);pass('prior-day-preview-eligible');
   const accrualUrl=`/v1/delivery-commissions/${riderId}/accruals`;
   const request={submissionId:'cacc_acceptance_123',businessDate:date,
     expectedFactsHash:closing.json.factsHash,approved:true};

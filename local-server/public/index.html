@@ -18,6 +18,7 @@
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
+    <link rel="stylesheet" href="/date-picker.css?v=ok-date-1" />
     <link rel="stylesheet" href="/mobile.css" />
   </head>
   <body class="sales-app">
@@ -140,6 +141,7 @@
                   <a id="shop-settings-link" class="nav-dropdown-link" href="/shop-settings.html" hidden>Shop Settings</a>
                   <a id="settings-link" class="nav-dropdown-link" href="/settings.html" hidden>Printer Settings</a>
                   <a id="reports-link" class="nav-dropdown-link" href="/reports.html" hidden>Reports</a>
+                  <a id="customers-link" class="nav-dropdown-link" href="/customers.html" hidden>Customers</a>
                   <a id="users-link" class="nav-dropdown-link" href="/users.html" hidden>User Management</a>
                   <a id="terminals-link" class="nav-dropdown-link" href="/terminals.html" hidden>Terminals</a>
                   <div id="delivery-management" class="nav-dropdown-section" hidden>
@@ -245,6 +247,10 @@
           </div>
           <p class="muted print-jobs-hint">Accepted test orders that are still unpaid. Sending an order to the kitchen does not mark it paid.</p>
           <input id="pending-search" type="search" placeholder="Order number, customer, or phone" aria-label="Find an unpaid order" enterkeyhint="search" />
+          <fieldset id="pending-type-filters" class="pending-type-filters" aria-label="Filter by order type">
+            <legend>Order type</legend>
+            <div id="pending-type-filter-options" class="pending-type-filter-options"></div>
+          </fieldset>
           <div id="pending-payments-list" class="pending-payments-list"></div>
         </aside>
         <div id="print-notices" class="print-notices" aria-live="polite"></div>
@@ -289,6 +295,10 @@
               <input id="cust-building" type="text" maxlength="20" autocomplete="off" placeholder="Optional" />
             </label>
             <label class="field">
+              <span>Flat number</span>
+              <input id="cust-flat" type="text" maxlength="20" autocomplete="off" placeholder="Optional" />
+            </label>
+            <label class="field">
               <span>Road</span>
               <input id="cust-road" type="text" maxlength="20" autocomplete="off" placeholder="Optional" />
             </label>
@@ -300,6 +310,10 @@
           <label class="field">
             <span>Address / landmark</span>
             <input id="cust-note" type="text" maxlength="120" autocomplete="off" placeholder="Optional" />
+          </label>
+          <label class="field">
+            <span>Address contact number</span>
+            <input id="cust-address-phone" type="tel" inputmode="tel" maxlength="30" autocomplete="tel" placeholder="Optional — for this address" />
           </label>
         </div>
         <p id="cust-error" class="error" hidden></p>
@@ -369,7 +383,17 @@
     <dialog id="address-dialog" class="customer-dialog" aria-labelledby="address-dialog-title">
       <div class="hold-form">
         <h3 id="address-dialog-title">Add address</h3>
-        <p class="muted hold-hint">Saves this address on the customer.</p>
+        <p class="muted hold-hint">Saves this address on the customer. You can also update the customer name and main number here.</p>
+        <div class="fee-row">
+          <label class="field">
+            <span>Customer name</span>
+            <input id="addr-customer-name" type="text" maxlength="80" autocomplete="name" />
+          </label>
+          <label class="field">
+            <span>Main contact number</span>
+            <input id="addr-customer-phone" type="tel" inputmode="tel" maxlength="30" autocomplete="tel" />
+          </label>
+        </div>
         <label class="field">
           <span>Address label</span>
           <input id="addr-label" type="text" maxlength="40" autocomplete="off" placeholder="Home" />
@@ -378,6 +402,10 @@
           <label class="field">
             <span>Building</span>
             <input id="addr-building" type="text" maxlength="20" autocomplete="off" placeholder="Optional" />
+          </label>
+          <label class="field">
+            <span>Flat number</span>
+            <input id="addr-flat" type="text" maxlength="20" autocomplete="off" placeholder="Optional" />
           </label>
           <label class="field">
             <span>Road</span>
@@ -391,6 +419,10 @@
         <label class="field">
           <span>Address / landmark</span>
           <input id="addr-note" type="text" maxlength="120" autocomplete="off" placeholder="Optional" />
+        </label>
+        <label class="field">
+          <span>Address contact number</span>
+          <input id="addr-phone" type="tel" inputmode="tel" maxlength="30" autocomplete="tel" placeholder="Optional — for this address only" />
         </label>
         <label class="check-line">
           <input id="addr-default" type="checkbox" />
@@ -458,7 +490,7 @@
           <button type="button" id="shift-dialog-x" class="btn ghost small" aria-label="Close">✕</button>
         </div>
         <p id="shift-dialog-hint" class="muted hold-hint">
-          Sales stay on this business date until you close or change the shift — including after midnight.
+          First choose the business date. If that day already has a closed shift, you can reopen it (tokens continue) or open a new one.
         </p>
         <p id="shift-dialog-current" class="shift-dialog-current" hidden></p>
         <div class="shift-picker-row">
@@ -471,6 +503,23 @@
             <input id="shift-dialog-time" type="time" aria-label="Shift start time" />
           </label>
         </div>
+        <fieldset id="shift-dialog-mode" class="shift-mode-fieldset" hidden>
+          <legend>For this date</legend>
+          <label class="shift-mode-option">
+            <input type="radio" name="shift-open-mode" value="reopen" id="shift-mode-reopen" />
+            <span>
+              <strong>Reopen closed shift</strong>
+              <small id="shift-mode-reopen-detail" class="muted">Continue the same token numbers.</small>
+            </span>
+          </label>
+          <label class="shift-mode-option">
+            <input type="radio" name="shift-open-mode" value="new" id="shift-mode-new" checked />
+            <span>
+              <strong>Open new shift</strong>
+              <small class="muted">Tokens start again at 001.</small>
+            </span>
+          </label>
+        </fieldset>
         <p id="shift-dialog-error" class="error" hidden></p>
         <div class="dialog-actions">
           <button type="button" id="shift-dialog-cancel" class="btn ghost">Cancel</button>
