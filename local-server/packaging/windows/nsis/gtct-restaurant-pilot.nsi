@@ -11,11 +11,12 @@ SetCompressor /SOLID lzma
 !define PRODUCT_NAME "GTCT Restaurant Pilot"
 !define PRODUCT_NAME_FULL "GTCT Restaurant Pilot (TEST)"
 !define PRODUCT_PUBLISHER "GTCT"
-!define PRODUCT_VERSION "0.1.29"
+!define PRODUCT_VERSION "0.1.30"
 !define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\GTCTRestaurantPilot.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\GTCTRestaurantPilot"
 !define HOST_TASK_NAME "GTCT Restaurant Host"
 !define LAN_TASK_NAME "GTCT Restaurant LAN Prepare"
+!define CALLER_ID_TASK_NAME "GTCT Restaurant Caller ID Modem"
 
 !include "MUI2.nsh"
 !include "x64.nsh"
@@ -88,6 +89,9 @@ Section "Install" SecInstall
   File /oname=prepare-lan-access.ps1 "..\scripts\prepare-lan-access.ps1"
   File /oname=Prepare-LAN-Access.cmd "..\scripts\Prepare-LAN-Access.cmd"
   File /oname=Reset-Staff-Password.cmd "..\scripts\Reset-Staff-Password.cmd"
+  File /oname=caller-id-modem.ps1 "..\scripts\caller-id-modem.ps1"
+  File /oname=Start-Caller-ID-Modem.cmd "..\scripts\Start-Caller-ID-Modem.cmd"
+  File /oname=CALLER-ID.md "..\CALLER-ID.md"
 
   ; Create empty data/backup folders outside the install directory (never the DB).
   CreateDirectory "$LOCALAPPDATA\GTCT\RestaurantPilot"
@@ -103,6 +107,7 @@ Section "Install" SecInstall
   CreateShortCut "$SMPROGRAMS\GTCT\Reset Staff Password.lnk" "$INSTDIR\Reset-Staff-Password.cmd" "" "$INSTDIR\gtct-restaurant.ico" 0
   CreateShortCut "$SMPROGRAMS\GTCT\Trust LAN Certificate.lnk" "$INSTDIR\Trust-LAN-Certificate.cmd" "" "$INSTDIR\gtct-restaurant.ico" 0
   CreateShortCut "$SMPROGRAMS\GTCT\Prepare LAN Access.lnk" "$INSTDIR\Prepare-LAN-Access.cmd" "" "$INSTDIR\gtct-restaurant.ico" 0
+  CreateShortCut "$SMPROGRAMS\GTCT\Start Caller ID Modem.lnk" "$INSTDIR\Start-Caller-ID-Modem.cmd" "" "$INSTDIR\gtct-restaurant.ico" 0
   CreateShortCut "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant Pilot.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
   CreateShortCut "$DESKTOP\GTCT Restaurant Pilot.lnk" "$INSTDIR\GTCTRestaurantPilot.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
 
@@ -122,6 +127,13 @@ Section "Install" SecInstall
   ; Start host now so other devices can connect without reboot
   DetailPrint "Starting always-on host..."
   Exec '"$INSTDIR\GTCTRestaurantPilot.exe" --host'
+
+  ; Caller ID USB modem agent at logon (posts ringing numbers to Sales on this PC).
+  DetailPrint "Registering Scheduled Task: ${CALLER_ID_TASK_NAME}"
+  nsExec::ExecToLog 'schtasks /Delete /TN "${CALLER_ID_TASK_NAME}" /F'
+  nsExec::ExecToLog 'schtasks /Create /F /TN "${CALLER_ID_TASK_NAME}" /SC ONLOGON /RL LIMITED /TR "powershell.exe -NoProfile -WindowStyle Minimized -ExecutionPolicy Bypass -File \"$INSTDIR\caller-id-modem.ps1\""'
+  DetailPrint "Starting Caller ID modem agent..."
+  Exec 'powershell.exe -NoProfile -WindowStyle Minimized -ExecutionPolicy Bypass -File "$INSTDIR\caller-id-modem.ps1"'
 
   ; Uninstaller / ARP
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -143,6 +155,7 @@ Section "Install" SecInstall
   DetailPrint "Tablets: https://<this-pc-lan-ip>:8787/pair.html"
   DetailPrint "Persistent database folder: $LOCALAPPDATA\GTCT\RestaurantPilot"
   DetailPrint "If phone cannot connect later: Start Menu → GTCT → Prepare LAN Access"
+  DetailPrint "Caller ID modem agent starts at Windows logon (USB Conexant)."
 SectionEnd
 
 Section "Uninstall"
@@ -151,6 +164,8 @@ Section "Uninstall"
   nsExec::ExecToLog 'schtasks /Delete /TN "${HOST_TASK_NAME}" /F'
   nsExec::ExecToLog 'schtasks /End /TN "${LAN_TASK_NAME}"'
   nsExec::ExecToLog 'schtasks /Delete /TN "${LAN_TASK_NAME}" /F'
+  nsExec::ExecToLog 'schtasks /End /TN "${CALLER_ID_TASK_NAME}"'
+  nsExec::ExecToLog 'schtasks /Delete /TN "${CALLER_ID_TASK_NAME}" /F'
   ExecWait 'taskkill /IM GTCTRestaurantPilot.exe /F'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="GTCT Restaurant Pilot HTTPS"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="GTCT Restaurant Pilot Node x64"'
@@ -163,6 +178,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\GTCT\Reset Staff Password.lnk"
   Delete "$SMPROGRAMS\GTCT\Trust LAN Certificate.lnk"
   Delete "$SMPROGRAMS\GTCT\Prepare LAN Access.lnk"
+  Delete "$SMPROGRAMS\GTCT\Start Caller ID Modem.lnk"
   Delete "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant Pilot.lnk"
   RMDir "$SMPROGRAMS\GTCT"
 

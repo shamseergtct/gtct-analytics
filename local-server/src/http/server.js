@@ -116,6 +116,7 @@ import {
   recordIncomingCaller,
   clearLatestCaller,
 } from "../services/callerId.js";
+import { isLoopbackRemote } from "../netPolicy.js";
 import {
   peekNextOrderNumber,
   createTestOrder,
@@ -1172,13 +1173,22 @@ export function createServer(config) {
       }
 
       if (method === "POST" && path === "/v1/caller-id/incoming") {
-        const auth = requireAuth(req, res, config);
+        // USB modem agent on this PC posts to loopback without a staff session.
+        const loopbackAgent =
+          Boolean(config.loopback) && isLoopbackRemote(req);
+        const auth = loopbackAgent
+          ? {
+              role: "device",
+              userId: "caller-id-modem",
+              via: "loopback-modem",
+            }
+          : requireAuth(req, res, config);
         if (!auth) return;
         try {
           const body = await readBody(req);
           const result = recordIncomingCaller(config.testTenantId, {
             phone: body.phone,
-            source: body.source || "api",
+            source: body.source || (loopbackAgent ? "usb-modem" : "api"),
           });
           recordAudit({
             actorRole: auth.role,
@@ -1190,6 +1200,7 @@ export function createServer(config) {
               phone: result.call.phone,
               matched: Boolean(result.customer),
               customerId: result.customer?.customerId || "",
+              via: auth.via || "session",
             },
           });
           sendJson(res, 200, result);
