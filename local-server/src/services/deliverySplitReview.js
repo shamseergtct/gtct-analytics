@@ -115,6 +115,7 @@ export function confirmSplitShopPaid(shopId, orderId, input, actor) {
   const tender = String(input?.tender || '').toUpperCase();
   if (!['CASH', 'BANK'].includes(tender)) fail(400, 'Choose Cash or Bank.', 'TENDER_REQUIRED');
   const due = review.shopPaid.dueCents;
+  // Rider review confirmations never auto-print; cashier can Reprint from the order if needed.
   return recordPaymentAllocation(shopId, orderId, {
     submissionId: input?.submissionId,
     cashCents: tender === 'CASH' ? due : 0,
@@ -122,7 +123,7 @@ export function confirmSplitShopPaid(shopId, orderId, input, actor) {
     creditCents: 0,
     ...(tender === 'BANK' ? { bankAccountId: input?.bankAccountId } : {}),
     currencyCode: review.currencyCode,
-    printCashier: input?.printCashier,
+    printCashier: input?.printCashier === true,
   }, actor);
 }
 
@@ -137,12 +138,13 @@ export function approveSplitCredit(shopId, orderId, input, actor) {
     .get(orderId, shopId);
   const creditCustomerId = order?.customer_id || String(input?.creditCustomerId || '').trim();
   if (!creditCustomerId) fail(400, 'Select the customer who will pay later.', 'CREDIT_CUSTOMER_REQUIRED');
+  // Rider credit approval is a review action — do not auto-print a receipt.
   return recordPaymentAllocation(shopId, orderId, {
     submissionId: input?.submissionId,
     cashCents: 0, bankCents: 0, creditCents: review.credit.dueCents,
     creditCustomerId,
     currencyCode: review.currencyCode,
-    printCashier: input?.printCashier,
+    printCashier: input?.printCashier === true,
   }, actor);
 }
 

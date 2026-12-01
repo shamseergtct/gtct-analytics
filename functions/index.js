@@ -494,6 +494,12 @@ exports.updateRestaurantDeliveryStatus = onCall(
       if (!snap.exists) throw new HttpsError("not-found", "Order not found.");
       const order = snap.data() || {};
       const actor = await assertDeliveryBoyCaller(request, order.clientId);
+      if (order.status === "AVAILABLE") {
+        throw new HttpsError(
+          "failed-precondition",
+          "ORDER_RELEASED_BY_SHOP: This order was released by the shop. It is back in New orders."
+        );
+      }
       if (order.claimedByDeliveryBoyId !== actor.deliveryBoyId) {
         throw new HttpsError("permission-denied", "Not your delivery.");
       }
@@ -502,6 +508,12 @@ exports.updateRestaurantDeliveryStatus = onCall(
       }
       if (order.releaseRequest?.status === "PENDING") {
         throw new HttpsError("failed-precondition", "Your release request is waiting for the shop.");
+      }
+      if (order.releaseRequest?.status === "APPROVED") {
+        throw new HttpsError(
+          "failed-precondition",
+          "ORDER_RELEASED_BY_SHOP: This order was released by the shop. It is back in New orders."
+        );
       }
       const life = order.deliveryLifecycle || { status: "PENDING", version: 0 };
       if (Number(life.version || 0) !== expectedVersion) {
@@ -773,53 +785,98 @@ exports.restaurantDeliveryBridge = onRequest(
       }
     }
 
-    // POS answers to rider release requests. Applied before publishing so an
+    // POS answers to rider release requests, and shop-initiated releases
+    // (empty cloud doc id + localOrderId). Applied before publishing so an
     // allowed order is offered to all riders again in this same sync.
     const releaseDecided = [];
     for (const d of (Array.isArray(body.releaseDecisions) ? body.releaseDecisions : []).slice(0, 100)) {
-      const id = String(d?.id || "");
       const requestId = String(d?.requestId || "");
       const decision = String(d?.decision || "").toUpperCase();
-      if (!id || !requestId || !id.startsWith(`${clientId}_`) || !ownAckId(id)) continue;
-      if (!["APPROVED", "REJECTED"].includes(decision)) continue;
+      const localOrderId = String(d?.localOrderId || "").trim();
+      let id = String(d?.id || "");
+      if (!requestId || !["APPROVED", "REJECTED"].includes(decision)) continue;
+      // Shop-initiated release rows often have no cloud doc id yet.
+      if (!id && localOrderId) {
+        id = `${clientId}_${localOrderId}`;
+      }
+      if (!id || !id.startsWith(`${clientId}_`) || !ownAckId(id)) continue;
       const ref = db.collection(RESTAURANT_DELIVERY_ORDERS).doc(id);
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists) return;
         const o = snap.data() || {};
         const rr = o.releaseRequest;
-        if (!rr || rr.requestId !== requestId || rr.status !== "PENDING") return;
         const note = String(d.note || "").slice(0, 200);
-        if (decision === "APPROVED" && o.status === "CLAIMED") {
+        // Rider-requested release: must match the pending request id.
+        if (rr && rr.status === "PENDING" && rr.requestId === requestId) {
+          if (decision === "APPROVED" && o.status === "CLAIMED") {
+            tx.update(ref, {
+              status: "AVAILABLE",
+              claimedByDeliveryBoyId: "",
+              claimedByName: "",
+              claimedByUid: "",
+              claimedAt: null,
+              claimRevision: `${String(o.claimRevision || "0")}:released:${now}`,
+              paymentReport: { status: "UNMARKED", version: 0 },
+              deliveryLifecycle: {
+                status: "PENDING",
+                version: Number(o.deliveryLifecycle?.version || 0),
+              },
+              localClaimApplied: true,
+              localStatusApplied: true,
+              localPaymentApplied: true,
+              localReleaseApplied: true,
+              releaseRequest: { ...rr, status: "APPROVED", note, decidedAt: now },
+              lastReleasedByDeliveryBoyId: rr.deliveryBoyId || "",
+              updatedAt: now,
+            });
+          } else {
+            tx.update(ref, {
+              releaseRequest: {
+                ...rr,
+                status: decision === "APPROVED" ? "CLOSED" : "REJECTED",
+                note,
+                decidedAt: now,
+              },
+              localReleaseApplied: true,
+              updatedAt: now,
+            });
+          }
+          return;
+        }
+        // Shop released with no pending rider request — clear CLAIMED → AVAILABLE.
+        if (
+          decision === "APPROVED" &&
+          o.status === "CLAIMED" &&
+          (o.deliveryLifecycle?.status || "PENDING") === "PENDING"
+        ) {
           tx.update(ref, {
             status: "AVAILABLE",
             claimedByDeliveryBoyId: "",
             claimedByName: "",
             claimedByUid: "",
             claimedAt: null,
-            claimRevision: `${String(o.claimRevision || "0")}:released:${now}`,
+            claimRevision: `${String(o.claimRevision || "0")}:shop-released:${now}`,
             paymentReport: { status: "UNMARKED", version: 0 },
             deliveryLifecycle: {
               status: "PENDING",
               version: Number(o.deliveryLifecycle?.version || 0),
             },
-            localClaimApplied: false,
+            localClaimApplied: true,
             localStatusApplied: true,
             localPaymentApplied: true,
             localReleaseApplied: true,
-            releaseRequest: { ...rr, status: "APPROVED", note, decidedAt: now },
-            lastReleasedByDeliveryBoyId: rr.deliveryBoyId || "",
-            updatedAt: now,
-          });
-        } else {
-          tx.update(ref, {
             releaseRequest: {
-              ...rr,
-              status: decision === "APPROVED" ? "CLOSED" : "REJECTED",
-              note,
+              status: "APPROVED",
+              requestId,
+              reason: note || "Shop released rider",
+              deliveryBoyId: o.claimedByDeliveryBoyId || "",
+              deliveryBoyName: o.claimedByName || "",
+              requestedAt: now,
               decidedAt: now,
+              note: note || "Shop released rider",
             },
-            localReleaseApplied: true,
+            lastReleasedByDeliveryBoyId: o.claimedByDeliveryBoyId || "",
             updatedAt: now,
           });
         }
@@ -871,12 +928,61 @@ exports.restaurantDeliveryBridge = onRequest(
       const ref = restaurantOrderRef(clientId, localOrderId);
       const existing = await ref.get();
       const prev = existing.exists ? existing.data() || {} : {};
-      // Never overwrite an active claim with AVAILABLE.
+      const posHasClaim = Boolean(String(order.claimedBy || "").trim());
+      const lifeStatus = String(prev.deliveryLifecycle?.status || "PENDING").toUpperCase();
+      // Shop released locally (ready, no claim) while cloud still CLAIMED → return to pool.
+      const shopClearedClaim =
+        existing.exists &&
+        prev.status === "CLAIMED" &&
+        !posHasClaim &&
+        lifeStatus === "PENDING";
       let next;
-      if (
+      if (shopClearedClaim) {
+        next = {
+          ...order,
+          clientId,
+          localOrderId,
+          status: "AVAILABLE",
+          claimedByDeliveryBoyId: "",
+          claimedByName: "",
+          claimedByUid: "",
+          claimedAt: null,
+          claimRevision: `${String(prev.claimRevision || order.claimRevision || "0")}:shop-released:${now}`,
+          paymentReport: { status: "UNMARKED", version: 0 },
+          shopPayment: order.shopPayment || prev.shopPayment || null,
+          deliveryLifecycle: {
+            status: "PENDING",
+            version: Number(prev.deliveryLifecycle?.version || 0),
+          },
+          localClaimApplied: true,
+          localStatusApplied: true,
+          localPaymentApplied: true,
+          localReleaseApplied: true,
+          lastReleasedByDeliveryBoyId: prev.claimedByDeliveryBoyId || "",
+          releaseRequest: prev.releaseRequest?.status === "PENDING"
+            ? {
+                ...prev.releaseRequest,
+                status: "APPROVED",
+                note: "Shop released rider",
+                decidedAt: now,
+              }
+            : prev.releaseRequest || {
+                status: "APPROVED",
+                requestId: `shop-publish-${now}`,
+                reason: "Shop released rider",
+                deliveryBoyId: prev.claimedByDeliveryBoyId || "",
+                deliveryBoyName: prev.claimedByName || "",
+                requestedAt: now,
+                decidedAt: now,
+                note: "Shop released rider",
+              },
+          publishedAt: prev.publishedAt || now,
+        };
+      } else if (
         existing.exists &&
         ["CLAIMED", "DELIVERED", "CANCEL_REQUESTED", "CANCELLED"].includes(prev.status)
       ) {
+        // Never overwrite an active claim / finished delivery with AVAILABLE.
         next = {
           ...order,
           clientId,

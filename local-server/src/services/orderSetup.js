@@ -336,6 +336,14 @@ function rememberCustomer(shopId, fulfillment, snapshot) {
   return true;
 }
 
+/** Saved customer, or just the caller's number (printed on the bill, shown in Orders). */
+function rememberCallerOrCustomer(shopId, fulfillment, snapshot) {
+  if (rememberCustomer(shopId, fulfillment, snapshot)) return true;
+  const phone = clipText(fulfillment.customerPhone, 30, "Phone");
+  if (phone) snapshot.customerPhone = phone;
+  return false;
+}
+
 function findBlockRateRow(shopId, blockNumber) {
   const blockNorm = normalizeBlockNumber(blockNumber);
   const row = getDb()
@@ -488,14 +496,14 @@ export function resolveSaleFulfillment(shopId, input = {}) {
   if (type.behavior === "TABLE") {
     const table = clipText(fulfillment.tableNumber, 20, "Table number");
     if (!table) fail(400, "Enter a table number.");
-    rememberCustomer(shopId, fulfillment, snapshot);
+    rememberCallerOrCustomer(shopId, fulfillment, snapshot);
     snapshot.tableNumber = table;
     snapshot.destination = `Table ${table}`;
     return snapshot;
   }
 
   if (type.behavior === "CAR_HOP") {
-    rememberCustomer(shopId, fulfillment, snapshot);
+    rememberCallerOrCustomer(shopId, fulfillment, snapshot);
     snapshot.vehicleNumber = clipText(fulfillment.vehicleNumber, 30, "Vehicle number");
     snapshot.parkingLocation = clipText(
       fulfillment.parkingLocation,
@@ -519,7 +527,7 @@ export function resolveSaleFulfillment(shopId, input = {}) {
     return snapshot;
   }
 
-  rememberCustomer(shopId, fulfillment, snapshot);
+  rememberCallerOrCustomer(shopId, fulfillment, snapshot);
   snapshot.destination = clipText(
     fulfillment.counterLabel || legacyDestination,
     160,

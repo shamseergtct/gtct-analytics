@@ -101,6 +101,7 @@ function collectForm() {
     taxMode,
     taxRegistrationNumber: $("f-tax-reg").value,
     timezone: $("f-timezone").value,
+    phoneCountryCode: $("f-phone-cc")?.value || "",
     dateFormat: $("f-date-format").value,
     subcategoryDisplay:
       document.querySelector('input[name="subcategory-display"]:checked')?.value || "cards",
@@ -141,6 +142,7 @@ function fillForm(shop) {
   if ($("f-cloud-client-id")) $("f-cloud-client-id").value = shop.cloudClientId || "";
   if ($("f-cloud-bridge-url")) $("f-cloud-bridge-url").value = shop.cloudBridgeUrl || "";
   $("f-timezone").value = shop.timezone || "UTC";
+  if ($("f-phone-cc")) $("f-phone-cc").value = shop.phoneCountryCode || "";
   $("f-date-format").value = shop.dateFormat || "YYYY-MM-DD";
   const subDisplay = shop.subcategoryDisplay === "pills" ? "pills" : "cards";
   document.querySelectorAll('input[name="subcategory-display"]').forEach((r) => {
@@ -1321,3 +1323,54 @@ async function toggleBankAccount(account) {
 
 bindUi();
 bootstrap();
+
+
+/* ---------- Caller ID device (USB modem listener, Windows) ---------- */
+async function loadCallerIdAgent() {
+  const statusEl = $("cid-status");
+  const logEl = $("cid-log");
+  if (!statusEl) return;
+  const res = await api("/v1/caller-id/agent");
+  if (!res.ok) {
+    statusEl.textContent = res.json?.error || "Caller ID status not available.";
+    return;
+  }
+  const a = res.json || {};
+  let text;
+  if (!a.enabled) {
+    text = `Caller ID listener is off on this computer (${a.reason || "not Windows"}).`;
+  } else if (!a.running) {
+    text = "Caller ID listener is restarting…";
+  } else {
+    text = `Running${a.comPort ? ` on ${a.comPort}` : ""}` +
+      (a.confirmedCountry
+        ? ` · caller ID format found (${a.confirmedCountry})`
+        : " · finding the caller ID format: call the shop a few times");
+  }
+  if (a.status) text += `\nLast: ${a.status.split(/\r?\n/).slice(-1)[0]}`;
+  statusEl.textContent = text;
+  statusEl.style.whiteSpace = "pre-line";
+  if (logEl) logEl.textContent = (a.log || []).join("\n") || "No log yet.";
+}
+
+document.addEventListener("click", async (event) => {
+  const id = event.target?.id;
+  if (id === "cid-refresh") {
+    void loadCallerIdAgent();
+  } else if (id === "cid-restart") {
+    event.target.disabled = true;
+    await api("/v1/caller-id/agent/restart", { method: "POST", body: "{}" });
+    setTimeout(() => {
+      event.target.disabled = false;
+      void loadCallerIdAgent();
+    }, 6000);
+  }
+});
+
+const cidTimer = setInterval(() => {
+  if ($("main-view") && !$("main-view").hidden && $("caller-id-card")?.offsetParent) {
+    void loadCallerIdAgent();
+  }
+}, 5000);
+void cidTimer;
+setTimeout(() => void loadCallerIdAgent(), 1500);

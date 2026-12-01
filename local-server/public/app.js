@@ -102,6 +102,7 @@ const state = {
     addressLabel: "",
     customerName: "",
     customerPhone: "",
+    customerCode: "",
     buildingNumber: "",
     roadNumber: "",
     flatNumber: "",
@@ -490,10 +491,7 @@ function startCallerIdPolling() {
   const btn = $("caller-id-btn");
   if (btn) btn.hidden = !canUseCallerId();
   if (!canUseCallerId()) return;
-  void pollCallerId({ openIfNew: true });
-  state.callerPollTimer = window.setInterval(() => {
-    void pollCallerId({ openIfNew: true });
-  }, 2500);
+  // The caller bar (caller-bar.js) watches for calls; no popup window here.
 }
 
 function formatCallerAddress(customer) {
@@ -508,6 +506,13 @@ function formatCallerAddress(customer) {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** Number for the caller popup; calls from abroad show +country code and a tag. */
+function callerPhoneLabel(number, call) {
+  if (!number) return "—";
+  if (call?.international) return `${call.e164 || number} · International call`;
+  return number;
 }
 
 function renderCallerIdDialog(payload) {
@@ -533,7 +538,7 @@ function renderCallerIdDialog(payload) {
       status.dataset.tone = "known";
     }
     if (name) name.textContent = customer.name || "Saved customer";
-    if (phone) phone.textContent = customer.phone || call?.phone || "—";
+    if (phone) phone.textContent = callerPhoneLabel(customer.phone || call?.phone, call);
     const line = formatCallerAddress(customer);
     if (address) {
       address.hidden = !line;
@@ -546,7 +551,7 @@ function renderCallerIdDialog(payload) {
       status.dataset.tone = "new";
     }
     if (name) name.textContent = call?.phone ? "Unknown caller" : "No caller yet";
-    if (phone) phone.textContent = call?.phone || "—";
+    if (phone) phone.textContent = callerPhoneLabel(call?.phone, call);
     if (address) {
       address.hidden = true;
       address.textContent = "";
@@ -586,7 +591,9 @@ async function pollCallerId({ openIfNew = false } = {}) {
     customer: res.json?.customer || null,
   };
   const receivedAt = payload.call?.receivedAt || "";
-  const isNew = Boolean(receivedAt && receivedAt !== state.callerSeenAt);
+  // Pop only for a call that is ringing now (not an old one when the page opens).
+  const ageMs = receivedAt ? Date.now() - Date.parse(receivedAt) : Infinity;
+  const isNew = Boolean(receivedAt && receivedAt !== state.callerSeenAt && ageMs < 90000);
   state.callerPayload = payload;
   renderCallerIdDialog(payload);
   if (openIfNew && isNew && payload.call?.phone) {
@@ -636,6 +643,75 @@ async function lookupCallerFromInput() {
       : "Number not saved yet — you can still use it on the order."
   );
 }
+
+function findOrderTypeByBehavior(behavior) {
+  return (state.orderTypes || []).find(
+    (row) => row.isActive !== false && String(row.behavior || "").toUpperCase() === behavior
+  );
+}
+
+/**
+ * Caller bar on Sales: Delivery / Takeaway for the ringing caller.
+ * Saved number -> that customer on the order (Delivery uses the saved address).
+ * New number -> Delivery opens Add customer with the number filled in;
+ *               Takeaway keeps just the number on the order (bill + Orders).
+ * cartMode "new" parks the current cart (Hold) and starts a new order first.
+ */
+async function applyCallerToOrder(behavior, payload, cartMode = "current") {
+  const call = payload?.call;
+  const customer = payload?.customer;
+  if (!call?.phone) return false;
+  const type = findOrderTypeByBehavior(behavior);
+  if (!type) {
+    setStatus(`No active ${behavior === "DELIVERY" ? "Delivery" : "Takeaway"} order type.`, false);
+    return false;
+  }
+  if (cartMode === "new" && cartHasItems()) {
+    holdCartAs(autoHoldLabel());
+    state.lastOrderId = null;
+    resetFulfillmentForNewOrder();
+  }
+  const select = $("order-type");
+  if (select && select.value !== type.orderTypeId) {
+    select.value = type.orderTypeId;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const number = call.international && call.e164 ? call.e164 : call.phone;
+  if (customer?.customerId) {
+    selectCustomer(customer);
+    setStatus(`Caller: ${customer.name || "customer"} · ${number}`);
+    return true;
+  }
+  // Number only: drop any earlier customer/address, keep table/car/counter details.
+  const prev = state.fulfillment || {};
+  state.fulfillment = {
+    ...blankFulfillment(),
+    tableNumber: prev.tableNumber || "",
+    vehicleNumber: prev.vehicleNumber || "",
+    parkingLocation: prev.parkingLocation || "",
+    counterLabel: prev.counterLabel || "",
+    customerPhone: number,
+  };
+  state.addressBook = [];
+  normalizeFulfillmentCustomerFields();
+  renderFulfillmentFields();
+  renderCart();
+  persistActiveCart();
+  if (behavior === "DELIVERY") {
+    openCustomerDialog("create", { prefill: number });
+    $("cust-name")?.focus(); // number is already filled in
+    setStatus(`New caller ${number}: add name and address for delivery.`);
+  } else {
+    setStatus(`Caller number on this order: ${number}`);
+  }
+  return true;
+}
+
+window.GTCTCallerHost = {
+  ready: () => Boolean(state.staff) && !$("main-view")?.hidden && (state.orderTypes || []).length > 0,
+  hasCartItems: () => cartHasItems(),
+  apply: (behavior, payload, cartMode) => applyCallerToOrder(behavior, payload, cartMode),
+};
 
 async function useCallerOnOrder() {
   const payload = state.callerPayload;
@@ -701,7 +777,6 @@ async function consumeCallerQueryParam() {
       customer: res.json?.customer || null,
     };
     state.callerSeenAt = state.callerPayload.call?.receivedAt || "";
-    openCallerIdDialog(state.callerPayload);
   } catch {
     /* ignore */
   }
@@ -1391,6 +1466,13 @@ function confirmHoldCart() {
     input?.focus();
     return;
   }
+  closeHoldDialog();
+  holdCartAs(label);
+}
+
+/** Park the current cart under `label` and start an empty draft. */
+function holdCartAs(label) {
+  const list = readHeldCartList();
   const snap = captureCartSnapshot();
   list.unshift({
     ...snap,
@@ -1398,13 +1480,22 @@ function confirmHoldCart() {
     holdLabel: label,
   });
   writeHeldCartList(list);
-  closeHoldDialog();
   state.submissionId = "";
   state.orderNumber = "";
   emptyCart({ status: `Held as “${label}”. Safe to refresh or leave Sales.` });
   void ensureDraftIdentity({ fresh: true });
   showToast(`Held: ${label}`);
   updateHeldCartUi();
+}
+
+/** Unique automatic hold name, e.g. "Before call 14:05" / "Before call 14:05 (2)". */
+function autoHoldLabel() {
+  const now = new Date();
+  const base = `Before call ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const used = new Set(readHeldCartList().map((h) => String(h.holdLabel || "").toLowerCase()));
+  let label = base;
+  for (let n = 2; used.has(label.toLowerCase()) && n < 50; n++) label = `${base} (${n})`;
+  return label;
 }
 
 function holdActiveCart() {
@@ -3520,6 +3611,7 @@ function blankFulfillment() {
     addressLabel: "",
     customerName: "",
     customerPhone: "",
+    customerCode: "",
     buildingNumber: "",
     roadNumber: "",
     flatNumber: "",
@@ -3931,6 +4023,11 @@ function openInstructions(lineId) {
   state.editingLineId = lineId;
   state.selectedMod = null;
   state.selectedTargets = [];
+  state.customTargets = [];
+  for (const id of ["mod-other-row", "target-other-row"]) {
+    const row = document.getElementById(id);
+    if (row) row.hidden = true;
+  }
   state.kitchenStep = 1;
   state.customizeTab = "notes";
   state.priceBreakdownOpen = false;
@@ -4012,7 +4109,7 @@ function openInstructions(lineId) {
   if (applyBtn) {
     applyBtn.textContent = state.customizeDraft.isNew
       ? "Add to cart"
-      : "Apply Customization";
+      : "Save changes";
   }
   // Defer showModal so the opening click cannot immediately dismiss the dialog.
   document.body.classList.add("customize-open");
@@ -4107,23 +4204,59 @@ function kitchenStepTwoHeading(mod) {
 }
 
 function setKitchenStep(step) {
-  state.kitchenStep = step === 2 ? 2 : 1;
+  state.kitchenStep = step === 2 && state.selectedMod ? 2 : 1;
   const s1 = $("kitchen-step-1");
   const s2 = $("kitchen-step-2");
-  if (s1) s1.hidden = state.kitchenStep !== 1;
+  if (s1) s1.hidden = false;
   if (s2) s2.hidden = state.kitchenStep !== 2;
   const label = $("kitchen-target-label");
   if (label) {
-    label.innerHTML =
-      state.kitchenStep === 2
-        ? kitchenStepTwoHeading(state.selectedMod)
-        : `<span class="step-num" aria-hidden="true">2</span> Of what?`;
+    const mod = String(state.selectedMod || "").trim();
+    const lower = mod.toLowerCase();
+    const q = !mod ? "Of what?" : lower === "no" || lower === "without" ? `${mod} what?` : `${mod} of what?`;
+    label.innerHTML = `2 · ${escapeHtml(q)} <span class="cz2-label-hint">pick one or more</span>`;
   }
-  const step1 = $("kitchen-step-label");
-  if (step1 && state.kitchenStep === 1) {
-    step1.innerHTML = `<span class="step-num" aria-hidden="true">1</span> What change?`;
+  if (state.kitchenStep === 1) {
+    const other = $("target-other-row");
+    if (other) other.hidden = true;
   }
   renderInstrChips();
+}
+
+/** Colour family for a change word: no (red), less (amber), more (green), add (blue), other (gray). */
+function modTone(mod) {
+  const w = String(mod || "").trim().split(/\s+/)[0].toLowerCase();
+  if (["no", "without", "remove", "minus"].includes(w)) return "no";
+  if (["less", "light", "little", "half"].includes(w)) return "less";
+  if (["more", "extra", "double", "triple", "large", "plus"].includes(w)) return "more";
+  if (["add", "only", "with", "side", "separate"].includes(w)) return "add";
+  return "other";
+}
+
+/** OK is compulsory: while ingredients are ticked, Add to cart / Save waits for OK. */
+function syncPendingKitchenNote({ flash = false } = {}) {
+  const pending = Boolean(state.selectedMod && (state.selectedTargets || []).length);
+  const warn = $("customize-pending-warn");
+  const apply = $("customize-apply-btn");
+  const text = pending ? `${state.selectedMod} ${joinInstructionTargets(state.selectedTargets)}` : "";
+  if (warn) {
+    warn.hidden = !pending;
+    warn.textContent = pending ? `Tap OK to add “${text}” first` : "";
+    if (pending && flash) {
+      warn.classList.remove("is-flash");
+      void warn.offsetWidth;
+      warn.classList.add("is-flash");
+    }
+  }
+  if (apply) apply.disabled = pending;
+  const bar = $("kitchen-ok-bar");
+  const hint = $("kitchen-ok-hint");
+  if (bar) bar.hidden = !pending;
+  if (hint) hint.hidden = pending;
+  const preview = $("kitchen-ok-preview");
+  if (preview) preview.textContent = text;
+  if (bar) bar.dataset.tone = modTone(state.selectedMod);
+  return pending;
 }
 
 function joinInstructionTargets(targets) {
@@ -4137,12 +4270,14 @@ function syncKitchenTargetsOk() {
   if (!btn) return;
   const count = state.selectedTargets.length;
   btn.disabled = count === 0;
-  btn.textContent = count > 1 ? `Done (${count})` : "Done";
+  btn.textContent = count > 1 ? `OK (${count})` : "OK";
+  syncPendingKitchenNote();
 }
 
 function showInstrFeedback(message, { error = false } = {}) {
   const el = $("instr-preview");
   if (!el) return;
+  if (!error) message = "";
   if (!message) {
     el.hidden = true;
     el.textContent = "";
@@ -4249,12 +4384,14 @@ function syncCustomizeUnitPrice() {
     currencyEl.textContent = state.money?.label || "";
   }
   if (configuredEl) {
-    configuredEl.textContent = `Menu price: ${formatPrice(draft.configuredPriceCents)}`;
+    configuredEl.textContent = `Menu price ${formatPrice(draft.configuredPriceCents)}`;
   }
   if (labelEl) {
-    labelEl.textContent = canEdit ? "Custom price" : "Unit price";
+    labelEl.textContent = canEdit ? "New price" : "Unit price";
   }
   if (locked) locked.hidden = canEdit;
+  const overrideBox = $("customize-price-override");
+  if (overrideBox) overrideBox.hidden = !canEdit;
   if (document.activeElement !== input) {
     input.value =
       draft.priceDraft ??
@@ -4280,10 +4417,14 @@ function updateCustomizeLineTotalPreview() {
     0
   );
   const unit = Number(draft.unitPriceCents || 0) + addons;
-  const lineTotal = unit * Number(draft.quantity || 1);
-  const label = `Line total ${formatPrice(lineTotal)}`;
-  if (footer) footer.textContent = label;
-  if (legacy) legacy.textContent = label;
+  const qty = Number(draft.quantity || 1);
+  const lineTotal = unit * qty;
+  if (footer) footer.textContent = formatPrice(lineTotal);
+  if (legacy) legacy.textContent = `Line total ${formatPrice(lineTotal)}`;
+  const qtyEl = $("customize-footer-qty");
+  if (qtyEl) qtyEl.textContent = `${qty} × ${formatPrice(unit)}`;
+  const each = $("customize-each");
+  if (each) each.textContent = `${formatPrice(unit)} each`;
 }
 
 function onCustomizeUnitPriceInput(e) {
@@ -4374,11 +4515,27 @@ function resetCustomizeUnitPrice() {
   $("customize-unit-price")?.focus();
 }
 
+function syncExtrasTab() {
+  const tab = $("tab-extras");
+  if (!tab) return;
+  const line = getEditingLine();
+  const draft = getDraft();
+  const available = line?.availableAddons || [];
+  tab.hidden = !available.length;
+  // No extras: no tab row at all (Kitchen notes is the only section).
+  const nav = tab.closest(".customize-tabs");
+  if (nav) nav.hidden = !available.length;
+  const n = (draft?.addons || []).length;
+  tab.textContent = n ? `Extras · ${n}` : "Extras";
+  if (!available.length && state.customizeTab === "extras") setCustomizeTab("notes");
+}
+
 function renderAddonPicker() {
   const host = $("addon-pick-list");
   if (!host) return;
   const line = getEditingLine();
   const draft = getDraft();
+  window.setTimeout(syncExtrasTab, 0);
   host.innerHTML = "";
   const available = line?.availableAddons || [];
   if (!available.length) {
@@ -4554,13 +4711,21 @@ function updatePriceSummary() {
   const lineTotal = unit * qty;
   state.priceBreakdownOpen = Boolean(breakdown?.open);
   if (detail) {
+    const line = getEditingLine();
+    const custom = draft.basePriceAdjusted || Number(draft.unitPriceCents) !== Number(draft.configuredPriceCents);
+    const addonRows = draft.addons
+      .map((a) => {
+        const q = Number(a.quantity || 1);
+        const amount = Number(a.unitPriceCents || 0) * q;
+        return `<div><dt>${escapeHtml(`${amount < 0 ? "−" : "+"} ${a.name}${q > 1 ? ` × ${q}` : ""}`)}</dt><dd>${escapeHtml(formatSignedPrice(amount))}</dd></div>`;
+      })
+      .join("");
     detail.innerHTML = `
-      <div><dt>Base selling price</dt><dd>${escapeHtml(formatPrice(base))}</dd></div>
-      <div><dt>Add-on charges</dt><dd>${escapeHtml(formatSignedPrice(charges))}</dd></div>
-      <div><dt>Reductions</dt><dd>${escapeHtml(formatSignedPrice(reductions))}</dd></div>
-      <div><dt>Net adjustment</dt><dd>${escapeHtml(formatSignedPrice(net))}</dd></div>
-      <div><dt>Unit total</dt><dd><strong>${escapeHtml(formatPrice(unit))}</strong></dd></div>
-      <div><dt>Quantity</dt><dd>${qty}</dd></div>
+      <div><dt>${escapeHtml(line?.name || "Item")}${custom ? " (custom price)" : ""}</dt><dd>${escapeHtml(formatPrice(base))}</dd></div>
+      ${addonRows}
+      <div><dt>Each</dt><dd>${escapeHtml(formatPrice(unit))}</dd></div>
+      <div><dt>× Qty</dt><dd>${qty}</dd></div>
+      <div class="is-total"><dt>Total</dt><dd><strong>${escapeHtml(formatPrice(lineTotal))}</strong></dd></div>
     `;
   }
   updateCustomizeLineTotalPreview();
@@ -4577,23 +4742,39 @@ function renderSelectedInstructions() {
   if (!host) return;
   const draft = getDraft();
   host.innerHTML = "";
-  if (!draft?.instructions?.length) {
+  const note = String($("custom-note")?.value ?? draft?.orderNote ?? "").trim();
+  if (!draft || (!draft.instructions?.length && !note)) {
     if (section) section.hidden = true;
     return;
   }
   if (section) section.hidden = false;
   draft.instructions.forEach((text, idx) => {
     const chip = document.createElement("span");
-    chip.className = "tag-chip this-item-chip";
+    const quick = (state.shopStandalone || []).some((q) => String(q).trim().toLowerCase() === text.trim().toLowerCase());
+    chip.className = `tag-chip this-item-chip tone-${quick ? "quick" : modTone(text)}`;
     chip.setAttribute("role", "listitem");
     chip.innerHTML = `<span class="this-item-chip-text">${escapeHtml(text)}</span>
       <button type="button" class="this-item-chip-remove" aria-label="Remove ${escapeHtml(text)}">✕</button>`;
     chip.querySelector("button").addEventListener("click", () => {
       draft.instructions.splice(idx, 1);
       renderSelectedInstructions();
+      renderInstrChips();
     });
     host.appendChild(chip);
   });
+  if (note) {
+    const chip = document.createElement("span");
+    chip.className = "tag-chip this-item-chip tone-note";
+    chip.setAttribute("role", "listitem");
+    chip.innerHTML = `<span class="this-item-chip-text">Note: ${escapeHtml(note)}</span>
+      <button type="button" class="this-item-chip-remove" aria-label="Remove note">✕</button>`;
+    chip.querySelector("button").addEventListener("click", () => {
+      $("custom-note").value = "";
+      draft.orderNote = "";
+      renderSelectedInstructions();
+    });
+    host.appendChild(chip);
+  }
 }
 
 function renderInstrList() {
@@ -4640,81 +4821,141 @@ function renderInstrChips() {
   targetHost.innerHTML = "";
   if (standHost) standHost.innerHTML = "";
 
-  if (state.kitchenStep === 1) {
-    for (const m of modifiers) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "chip kitchen-choice";
-      btn.textContent = m;
-      btn.addEventListener("click", () => {
-        state.selectedMod = m;
-        state.selectedTargets = [];
-        setKitchenStep(2);
-        showInstrFeedback(
-          `Tap one or more for ${String(m).toLowerCase()}, then Done`
-        );
-      });
-      modHost.appendChild(btn);
+  // 1 · What change? — big tiles coloured by meaning; the chosen one is outlined.
+  const current = String(state.selectedMod || "").toLowerCase();
+  const mods = [...modifiers];
+  if (state.selectedMod && !mods.some((m) => String(m).toLowerCase() === current)) mods.push(state.selectedMod);
+  for (const m of mods) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const on = String(m).toLowerCase() === current;
+    btn.className = `cz2-mod tone-${modTone(m)}${on ? " is-on" : ""}`;
+    btn.textContent = m;
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.addEventListener("click", () => {
+      if (on) return;
+      if ((state.selectedTargets || []).length) {
+        syncPendingKitchenNote({ flash: true });
+        return;
+      }
+      $("mod-other-row").hidden = true;
+      state.selectedMod = m;
+      state.selectedTargets = [];
+      setKitchenStep(2);
+    });
+    modHost.appendChild(btn);
+  }
+  const otherMod = document.createElement("button");
+  otherMod.type = "button";
+  otherMod.className = "cz2-mod tone-other";
+  otherMod.textContent = "+ Other";
+  otherMod.addEventListener("click", () => {
+    if ((state.selectedTargets || []).length) {
+      syncPendingKitchenNote({ flash: true });
+      return;
     }
-    if (standBlock) standBlock.hidden = false;
-    const stands = currentLineStandalone();
-    if (standEmpty) standEmpty.hidden = stands.length > 0;
-    for (const s of stands) {
-      if (!standHost) break;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      const already = Boolean(
-        getDraft()?.instructions?.some(
-          (i) => i.trim().toLowerCase() === String(s).trim().toLowerCase()
-        )
-      );
-      btn.className = `chip kitchen-choice${already ? " is-selected" : ""}`;
-      btn.innerHTML = already
-        ? `<span class="kitchen-choice-check" aria-hidden="true">✓</span><span>${escapeHtml(s)}</span>`
-        : escapeHtml(s);
-      btn.setAttribute("aria-pressed", already ? "true" : "false");
-      btn.addEventListener("click", () => {
-        if (already) removeStandaloneInstruction(s);
-        else addStandaloneInstruction(s);
-      });
-      standHost.appendChild(btn);
-    }
+    const row = $("mod-other-row");
+    row.hidden = false;
+    $("mod-other-input").value = "";
+    $("mod-other-input").focus();
+  });
+  modHost.appendChild(otherMod);
+
+  // Quick notes (one tap on / off)
+  if (standBlock) standBlock.hidden = false;
+  const stands = currentLineStandalone();
+  if (standEmpty) standEmpty.hidden = stands.length > 0;
+  for (const s of stands) {
+    if (!standHost) break;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const already = Boolean(
+      getDraft()?.instructions?.some(
+        (i) => i.trim().toLowerCase() === String(s).trim().toLowerCase()
+      )
+    );
+    btn.className = `chip kitchen-choice${already ? " is-selected" : ""}`;
+    btn.innerHTML = already
+      ? `<span class="kitchen-choice-check" aria-hidden="true">✓</span><span>${escapeHtml(s)}</span>`
+      : escapeHtml(s);
+    btn.setAttribute("aria-pressed", already ? "true" : "false");
+    btn.addEventListener("click", () => {
+      if (already) removeStandaloneInstruction(s);
+      else addStandaloneInstruction(s);
+    });
+    standHost.appendChild(btn);
+  }
+
+  if (state.kitchenStep !== 2) {
+    syncPendingKitchenNote();
     return;
   }
 
-  // Step 2: tap several ingredients, then Done → "No Ketchup, Onion and Filfil".
+  // 2 · …of what? — A–Z tiles with a tick box; several can be ticked, then OK.
   const selected = new Set(
     (state.selectedTargets || []).map((x) => String(x).trim().toLowerCase())
   );
-  for (const t of targets) {
+  const seen = new Set();
+  const list = [];
+  for (const t of [...targets, ...(state.customTargets || []), ...(state.selectedTargets || [])]) {
     const key = String(t).trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    list.push(String(t).trim());
+  }
+  list.sort((x, y) => x.localeCompare(y, undefined, { sensitivity: "base" }));
+  const tone = modTone(state.selectedMod);
+  for (const t of list) {
+    const key = t.toLowerCase();
     const on = selected.has(key);
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `chip kitchen-choice${on ? " is-selected" : ""}`;
+    btn.className = `cz2-target tone-${tone}${on ? " is-on" : ""}`;
     btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.innerHTML = on
-      ? `<span class="kitchen-choice-check" aria-hidden="true">✓</span><span>${escapeHtml(t)}</span>`
-      : escapeHtml(t);
+    btn.innerHTML = `<span class="cz2-check" aria-hidden="true">${on ? "✓" : ""}</span><span>${escapeHtml(t)}</span>`;
     btn.addEventListener("click", () => {
       const next = [...(state.selectedTargets || [])];
-      const idx = next.findIndex(
-        (x) => String(x).trim().toLowerCase() === key
-      );
+      const idx = next.findIndex((x) => String(x).trim().toLowerCase() === key);
       if (idx >= 0) next.splice(idx, 1);
       else next.push(t);
       state.selectedTargets = next;
       renderInstrChips();
-      const count = next.length;
-      showInstrFeedback(
-        count
-          ? `${state.selectedMod} ${joinInstructionTargets(next)} — tap more or Done`
-          : `Tap one or more for ${String(state.selectedMod || "").toLowerCase()}`
-      );
     });
     targetHost.appendChild(btn);
   }
+  const otherT = document.createElement("button");
+  otherT.type = "button";
+  otherT.className = "cz2-target cz2-target-other";
+  otherT.textContent = "+ Other";
+  otherT.addEventListener("click", () => {
+    const row = $("target-other-row");
+    row.hidden = false;
+    $("target-other-input").value = "";
+    $("target-other-input").focus();
+  });
+  targetHost.appendChild(otherT);
   syncKitchenTargetsOk();
+}
+
+function addOtherModifier() {
+  const raw = String($("mod-other-input")?.value || "").trim().replace(/\s+/g, " ");
+  if (!raw) return;
+  state.selectedMod = raw.charAt(0).toUpperCase() + raw.slice(1);
+  state.selectedTargets = [];
+  $("mod-other-row").hidden = true;
+  setKitchenStep(2);
+}
+
+function addOtherTarget() {
+  const raw = String($("target-other-input")?.value || "").trim().replace(/\s+/g, " ");
+  if (!raw) return;
+  const name = raw.charAt(0).toUpperCase() + raw.slice(1);
+  state.customTargets = [...(state.customTargets || []), name];
+  if (!(state.selectedTargets || []).some((x) => String(x).toLowerCase() === name.toLowerCase())) {
+    state.selectedTargets = [...(state.selectedTargets || []), name];
+  }
+  $("target-other-row").hidden = true;
+  renderInstrChips();
 }
 
 function addStandaloneInstruction(text) {
@@ -4730,7 +4971,6 @@ function addStandaloneInstruction(text) {
   draft.instructions.push(text);
   renderSelectedInstructions();
   renderInstrChips();
-  showInstrFeedback(`Added ${text}`);
 }
 
 function removeStandaloneInstruction(text) {
@@ -4744,7 +4984,6 @@ function removeStandaloneInstruction(text) {
   if (draft.instructions.length === before) return;
   renderSelectedInstructions();
   renderInstrChips();
-  showInstrFeedback(`Removed ${text}`);
 }
 
 function syncOrderNoteFromInput() {
@@ -4763,10 +5002,12 @@ function addInstruction() {
   );
   if (exists) {
     showInstrFeedback("Already added", { error: true });
+    state.selectedMod = null;
+    state.selectedTargets = [];
+    setKitchenStep(1);
     return;
   }
   draft.instructions.push(text);
-  showInstrFeedback(`Added ${text}`);
   state.selectedMod = null;
   state.selectedTargets = [];
   setKitchenStep(1);
@@ -4848,6 +5089,7 @@ function applyCustomization() {
   const draft = getDraft();
   const line = getEditingLine();
   if (!draft || !line) return;
+  if (syncPendingKitchenNote({ flash: true })) return;
   if ($("customize-apply-btn")?.disabled) return;
   if (!validateDraftPrices()) return;
   syncOrderNoteFromInput();
@@ -4887,7 +5129,7 @@ function applyCustomization() {
     );
   }
   const applyBtn = $("customize-apply-btn");
-  if (applyBtn) applyBtn.textContent = "Apply Customization";
+  if (applyBtn) applyBtn.textContent = "Save changes";
 }
 
 function closeCustomizeDialog() {
@@ -4926,7 +5168,7 @@ function cancelCustomization() {
   closeCustomizeDialog();
   renderCart();
   const applyBtn = $("customize-apply-btn");
-  if (applyBtn) applyBtn.textContent = "Apply Customization";
+  if (applyBtn) applyBtn.textContent = "Save changes";
 }
 
 function setStatus(message, ok = true) {
@@ -5291,7 +5533,7 @@ function deliveryCustomerCardHtml(f) {
     .join("");
   return `<div class="cust-summary wide cust-delivery-card ${toneClass}" data-cust-tone="${blockStatus.ok ? "ok" : "warn"}">
     <div class="cust-delivery-row">
-      <p class="cust-delivery-main"><span class="cust-status-icon" aria-hidden="true">✓</span> ${escapeHtml([name, phone].filter(Boolean).join(" · "))}</p>
+      <p class="cust-delivery-main"><span class="cust-status-icon" aria-hidden="true">✓</span> ${escapeHtml([f.customerCode, name, phone].filter(Boolean).join(" · "))}</p>
       <button type="button" id="cust-change" class="btn ghost delivery-details-toggle" aria-label="Change customer">Change customer</button>
     </div>
     <div class="cust-delivery-row">
@@ -5373,7 +5615,7 @@ function customerSummaryHtml(f, { addresses = false, delivery = false } = {}) {
     (delivery ? hasValidDeliveryCustomer(f) : Boolean(selectedCustomerId(f) && phone)) &&
     !state._customerCardExpanded;
   if (canCompact) {
-    const bits = [name, phone].filter(Boolean);
+    const bits = [f.customerCode, name, phone].filter(Boolean);
     return `<div class="cust-summary wide cust-summary--compact ${toneClass}" data-cust-tone="${escapeHtml(status.tone)}">
       <button type="button" id="cust-compact-toggle" class="cust-compact-row" aria-expanded="false">
         <span class="cust-compact-text"><span class="cust-status-icon" aria-hidden="true">✓</span> ${escapeHtml(bits.join(" · "))}</span>
@@ -5418,6 +5660,7 @@ function customerSummaryHtml(f, { addresses = false, delivery = false } = {}) {
     <div class="cust-summary-top">
       <div class="cust-summary-identity">
         ${readyMark}
+        ${f.customerCode ? `<span class="cust-code">${escapeHtml(f.customerCode)}</span>` : ""}
         <strong class="cust-summary-name">${escapeHtml(name)}</strong>
         ${phoneHtml}
       </div>
@@ -5456,6 +5699,30 @@ function applySavedAddress(address) {
   applyBlockRate(address?.blockNumber || "");
 }
 
+function closeAddressPickerIfOpen() {
+  const dialog = $("address-picker-dialog");
+  if (dialog?.open) dialog.close();
+}
+
+/** After customer select: only ask for address when delivery has none or several to choose. */
+function finishCustomerSelection({ stayInPicker = false } = {}) {
+  const delivery = selectedOrderType()?.behavior === "DELIVERY";
+  const count = (state.addressBook || []).length;
+  // Delivery with 0 addresses (must add) or 2+ (must choose) — keep the address step.
+  if (delivery && count !== 1) {
+    void openAddressPicker("address");
+    return;
+  }
+  // One saved address already applied (or non-delivery) — never ask again.
+  if (state._resumeReviewAfterCustomer) {
+    void maybeResumeReviewAfterCustomerGate();
+    return;
+  }
+  if (stayInPicker || $("address-picker-dialog")?.open) {
+    closeAddressPickerIfOpen();
+  }
+}
+
 function selectCustomer(customer, { stayInPicker = false } = {}) {
   const customerId = selectedCustomerId(customer);
   if (!customerId) return;
@@ -5469,6 +5736,7 @@ function selectCustomer(customer, { stayInPicker = false } = {}) {
   state.fulfillment.customerId = customerId;
   state.fulfillment.customerName = customer.name || "";
   state.fulfillment.customerPhone = phone;
+  state.fulfillment.customerCode = customer.customerCode || "";
   normalizeFulfillmentCustomerFields();
   applySavedAddress(preferredAddress(customer));
   state._customerCardExpanded = false;
@@ -5485,15 +5753,7 @@ function selectCustomer(customer, { stayInPicker = false } = {}) {
   renderFulfillmentFields();
   renderCart();
   persistActiveCart();
-  if (stayInPicker) {
-    openAddressPicker();
-    return;
-  }
-  if (selectedOrderType()?.behavior === "DELIVERY" && state.addressBook.length > 1) {
-    openAddressPicker("address");
-    return;
-  }
-  void maybeResumeReviewAfterCustomerGate();
+  finishCustomerSelection({ stayInPicker });
 }
 
 function clearSelectedCustomer() {
@@ -5503,6 +5763,7 @@ function clearSelectedCustomer() {
   state.fulfillment.addressLabel = "";
   state.fulfillment.customerName = "";
   state.fulfillment.customerPhone = "";
+  state.fulfillment.customerCode = "";
   state.fulfillment.buildingNumber = "";
   state.fulfillment.roadNumber = "";
   state.fulfillment.flatNumber = "";
@@ -5564,6 +5825,7 @@ async function runCustomerSearch(q, { hostId = "cust-results", inputId = "cust-s
       const place = customerHitPlace(row);
       return `<button type="button" class="cust-hit" data-id="${escapeHtml(row.customerId)}">
         <span class="cust-hit-main">
+          ${row.customerCode ? `<span class="cust-code">${escapeHtml(row.customerCode)}</span>` : ""}
           <strong>${escapeHtml(row.name || "")}</strong>
           <span class="cust-hit-phone">${escapeHtml(row.phone || "")}</span>
           ${place ? `<span class="cust-hit-place">${escapeHtml(place)}</span>` : ""}
@@ -5746,6 +6008,7 @@ async function saveNewCustomer({ another = false } = {}) {
       }
       state.fulfillment.customerName = saved.name;
       state.fulfillment.customerPhone = saved.phone;
+      state.fulfillment.customerCode = saved.customerCode || state.fulfillment.customerCode || "";
       closeCustomerDialog();
       renderFulfillmentFields();
       renderCart();
@@ -6040,6 +6303,7 @@ async function saveAddressEditor() {
   const saved = res.json.customer;
   state.fulfillment.customerName = saved.name || state.fulfillment.customerName;
   state.fulfillment.customerPhone = saved.phone || state.fulfillment.customerPhone;
+  state.fulfillment.customerCode = saved.customerCode || state.fulfillment.customerCode || "";
   state.addressBook = activeAddresses(saved);
   const chosen = editing
     ? state.addressBook.find((row) => row.addressId === editing)
@@ -6084,6 +6348,13 @@ function renderFulfillmentFields() {
     : hasCustomer
       ? summary
       : picker;
+  // Caller number without a saved customer (Takeaway etc.): goes on the bill and Orders.
+  if (!hasCustomer && !delivery && f.customerPhone) {
+    html =
+      `<div class="caller-phone-chip">Phone <strong>${escapeHtml(f.customerPhone)}</strong>` +
+      `<button type="button" id="caller-phone-clear" class="btn ghost small" aria-label="Remove number">✕</button></div>` +
+      html;
+  }
   if (type.behavior === "COUNTER") {
     html += fieldHtml("ff-counter", "Counter", f.counterLabel, {
       wide: true,
@@ -6106,6 +6377,12 @@ function renderFulfillmentFields() {
   }
   host.innerHTML = html;
   refreshFulfillmentValidationUi();
+  $("caller-phone-clear")?.addEventListener("click", () => {
+    state.fulfillment.customerPhone = "";
+    renderFulfillmentFields();
+    renderCart();
+    persistActiveCart();
+  });
   $("cust-expand")?.addEventListener("click", () => {
     const picker = host.querySelector(".customer-picker");
     const body = host.querySelector(".customer-picker-body");
@@ -6219,6 +6496,9 @@ function fulfillmentPayload() {
   if (f.customerId) {
     body.customerId = f.customerId;
     body.customerName = f.customerName;
+    body.customerPhone = f.customerPhone;
+  } else if (f.customerPhone && type.behavior !== "DELIVERY") {
+    // Caller number without a saved customer: printed on the bill, shown in Orders.
     body.customerPhone = f.customerPhone;
   }
   if (type.behavior === "COUNTER") body.counterLabel = f.counterLabel;
@@ -6648,8 +6928,14 @@ function syncPaymentPrintChoice() {
   }
   box.disabled = false;
   if (!Object.prototype.hasOwnProperty.call(box.dataset, "userTouched")) {
-    // Paid cashier receipt is opt-in; leave off unless the cashier checks it.
-    box.checked = false;
+    // Paid cashier receipt: remember the cashier's last choice on this terminal (off by default).
+    let remembered = false;
+    try {
+      remembered = localStorage.getItem("gtct.payment.printReceipt") === "1";
+    } catch {
+      remembered = false;
+    }
+    box.checked = remembered;
   }
 }
 
@@ -6681,6 +6967,30 @@ async function openReview() {
   }
   readFulfillmentInputs();
   normalizeFulfillmentCustomerFields();
+  // If the customer already has a default/saved address, apply it instead of prompting again.
+  if (
+    selectedOrderType()?.behavior === "DELIVERY" &&
+    hasValidDeliveryCustomer() &&
+    !state.fulfillment.addressId
+  ) {
+    if (state.fulfillment.customerId && !(state.addressBook || []).length) {
+      const res = await api(`/v1/customers/${encodeURIComponent(state.fulfillment.customerId)}`);
+      if (res.ok && res.json.customer?.customerId === state.fulfillment.customerId) {
+        state.addressBook = activeAddresses(res.json.customer);
+      }
+    }
+    const preferred =
+      preferredAddress({ addresses: state.addressBook }) ||
+      (state.addressBook || []).find((row) => row?.isDefault) ||
+      (state.addressBook || [])[0] ||
+      null;
+    if (preferred) {
+      applySavedAddress(preferred);
+      renderFulfillmentFields();
+      renderCart();
+      persistActiveCart();
+    }
+  }
   refreshFulfillmentValidationUi();
   if (deliveryMissingCustomerContact()) {
     setStatus("Select a customer with a contact number.", false);
@@ -6887,6 +7197,7 @@ async function prepareNextOrderAfterDispatch(sentOrderNumber) {
 
 const PRINT_ATTENTION = new Set(["FAILED", "UNKNOWN", "NEEDS_REVIEW"]);
 const PRINT_CONFIRM = new Set(["DISPATCHED", "UNKNOWN", "NEEDS_REVIEW"]);
+const PRINT_SETTLE = new Set(["FAILED", "UNKNOWN", "NEEDS_REVIEW"]);
 const PRINT_REPRINT = new Set(["FAILED", "UNKNOWN", "NEEDS_REVIEW", "DISPATCHED", "CONFIRMED"]);
 
 async function refreshJobs({ quiet = false, orderId = state.lastOrderId } = {}) {
@@ -6975,6 +7286,7 @@ function updatePrintBadge(jobs) {
   const count = jobs.filter((job) => PRINT_ATTENTION.has(job.status)).length;
   const badge = $("print-jobs-count");
   const button = $("print-jobs-btn");
+  const settleAll = $("settle-failed-jobs-btn");
   if (!badge || !button) return;
   badge.hidden = count === 0;
   badge.textContent = count > 9 ? "9+" : String(count);
@@ -6982,6 +7294,10 @@ function updatePrintBadge(jobs) {
     "aria-label",
     count ? `Print jobs, ${count} need attention` : "Print jobs"
   );
+  if (settleAll) {
+    settleAll.hidden = !(state.role === "admin" && count > 0);
+    settleAll.textContent = count > 1 ? `Ignore failed (${count})` : "Ignore failed";
+  }
 }
 
 function pushPrintNotice({ text, tone = "ok", sticky = false } = {}) {
@@ -7091,7 +7407,16 @@ async function renderTicketCards(jobs) {
       reprint.addEventListener("click", () => reprintJob(job.job_id));
       actions.appendChild(reprint);
     }
-    if (state.role === "admin" && PRINT_CONFIRM.has(job.status)) {
+    if (state.role === "admin" && PRINT_SETTLE.has(job.status)) {
+      const settle = document.createElement("button");
+      settle.type = "button";
+      settle.className = "btn primary small";
+      settle.textContent = job.status === "FAILED" ? "Ignore" : "Settle";
+      settle.title = "Clear this print issue without reprinting";
+      settle.addEventListener("click", () => settlePrintJobUi(job.job_id));
+      actions.appendChild(settle);
+    }
+    if (state.role === "admin" && PRINT_CONFIRM.has(job.status) && job.status === "DISPATCHED") {
       const confirm = document.createElement("button");
       confirm.type = "button";
       confirm.className = "btn ghost small";
@@ -7130,6 +7455,65 @@ async function confirmPrintJob(jobId) {
     text: "Job marked confirmed by the operator. This is not a new physical print.",
   });
   await refreshJobs();
+}
+
+async function settlePrintJobUi(jobId) {
+  const res = await api(`/v1/print-jobs/${encodeURIComponent(jobId)}/settle`, {
+    method: "POST",
+    body: JSON.stringify({
+      note: "Settled from Sales — print issue ignored (not a physical print).",
+    }),
+  });
+  if (!res.ok) {
+    pushPrintNotice({
+      tone: "err",
+      sticky: true,
+      text: res.json?.error || "Could not settle this print job.",
+    });
+    return;
+  }
+  pushPrintNotice({
+    tone: "ok",
+    text: "Print issue ignored. Badge will clear — nothing was reprinted.",
+  });
+  await refreshJobs({ quiet: true });
+}
+
+async function settleAllAttentionJobs() {
+  if (state.role !== "admin") return;
+  const jobs = (await refreshJobs({ quiet: true })) || [];
+  const attention = jobs.filter((job) => PRINT_SETTLE.has(job.status));
+  if (!attention.length) {
+    pushPrintNotice({ tone: "ok", text: "No failed print jobs to ignore." });
+    return;
+  }
+  if (
+    !window.confirm(
+      `Ignore ${attention.length} print issue${attention.length === 1 ? "" : "s"}?\n\nThis clears the red badge. It does not print anything.`
+    )
+  ) {
+    return;
+  }
+  let ok = 0;
+  let fail = 0;
+  for (const job of attention) {
+    const res = await api(`/v1/print-jobs/${encodeURIComponent(job.job_id)}/settle`, {
+      method: "POST",
+      body: JSON.stringify({
+        note: "Bulk settled from Sales — print issue ignored (not a physical print).",
+      }),
+    });
+    if (res.ok) ok += 1;
+    else fail += 1;
+  }
+  pushPrintNotice({
+    tone: fail ? "err" : "ok",
+    sticky: Boolean(fail),
+    text: fail
+      ? `Ignored ${ok}, failed ${fail}.`
+      : `Ignored ${ok} print issue${ok === 1 ? "" : "s"}. Nothing was reprinted.`,
+  });
+  await refreshJobs({ quiet: true });
 }
 
 async function openPreview(jobId) {
@@ -7198,7 +7582,12 @@ async function bootstrapData() {
     state.canAdjustBasePrices = Boolean(state.config?.canAdjustBasePrices);
   }
   if (state.config?.shop) {
-    state.money = createMoneyFormatter(state.config.shop);
+    // Show "BD 1.200" on screen even when the shop label is stored as "BD:".
+    const shopMoney = { ...state.config.shop };
+    for (const k of ["currencyLabel", "currency_label"]) {
+      if (typeof shopMoney[k] === "string") shopMoney[k] = shopMoney[k].trim().replace(/:$/, "");
+    }
+    state.money = createMoneyFormatter(shopMoney);
   } else {
     state.money = createMoneyFormatter({
       currencyLabel: "QR",
@@ -7214,16 +7603,32 @@ async function bootstrapData() {
   let editStarted = false;
   if (editId) editStarted = await beginEdit(editId);
   if (!editStarted) {
-    if (restored && !state.submissionId) state.submissionId = newSubmissionId();
-    if (!restored) await ensureDraftIdentity({ fresh: true });
-    else if (!state.editingOrderId) await syncDraftNumber();
-    renderCart();
-    updateHeldCartUi();
-    const jobs = (await refreshJobs()) || [];
-    if (restored && !state.editingOrderId && jobsIncludeOrderNumber(jobs, state.orderNumber)) {
-      await prepareNextOrderAfterDispatch(state.orderNumber);
-    } else if (restored) {
-      showToast("Cart restored after refresh.", { duration: 3000 });
+    // Failed edit must not look like a brand-new empty order.
+    if (editId) {
+      emptyCart({
+        status: "Could not open that order for edit. Refresh the page after the POS host restarts.",
+        clearPersisted: false,
+      });
+      state.editingOrderId = null;
+      showOrderNumber();
+      renderCart();
+      updateHeldCartUi();
+      showToast(
+        "Could not open that order for edit. Soft-refresh after the POS host restarts.",
+        { duration: 6000 }
+      );
+    } else {
+      if (restored && !state.submissionId) state.submissionId = newSubmissionId();
+      if (!restored) await ensureDraftIdentity({ fresh: true });
+      else if (!state.editingOrderId) await syncDraftNumber();
+      renderCart();
+      updateHeldCartUi();
+      const jobs = (await refreshJobs()) || [];
+      if (restored && !state.editingOrderId && jobsIncludeOrderNumber(jobs, state.orderNumber)) {
+        await prepareNextOrderAfterDispatch(state.orderNumber);
+      } else if (restored) {
+        showToast("Cart restored after refresh.", { duration: 3000 });
+      }
     }
   } else {
     updateHeldCartUi();
@@ -7232,7 +7637,7 @@ async function bootstrapData() {
   const payOrder = new URLSearchParams(location.search).get("payOrder");
   if (payOrder && canReceivePayment() && !editId) {
     history.replaceState(null, "", location.pathname);
-    void openTakePayment(payOrder);
+    void openTakePayment(payOrder, { returnTo: paymentReturnTarget() });
   }
 }
 
@@ -7403,7 +7808,7 @@ function ensurePaymentAttempt(orderId, view) {
 
 function paymentMoney(view) {
   return createMoneyFormatter({
-    currencyLabel: view?.currencyLabel || view?.currencyCode || "",
+    currencyLabel: String(view?.currencyLabel || view?.currencyCode || "").trim().replace(/:$/, ""),
     currencyDecimals: view?.currencyDecimals,
   });
 }
@@ -7488,6 +7893,7 @@ function resetEntryMode(mode = "CASH") {
   const fields = { CASH: "payment-cash-input", BANK: "payment-bank-input", CREDIT: "payment-credit-input" };
   for (const id of Object.values(fields)) $(id).value = paymentInputText(0, decimals);
   if (fields[mode]) $(fields[mode]).value = paymentInputText(remaining, decimals);
+  if ($("payment-cash-given")) $("payment-cash-given").value = "";
   renderPaymentEntry();
 }
 
@@ -7582,6 +7988,9 @@ function renderPaymentEntry() {
   const mode = selectedEntryMode();
   const blocked = state.payment.confirming || state.payment.uncertain;
   $("payment-entry-fields").classList.toggle("is-single", mode !== "SPLIT");
+  // Cash / Bank / Credit pay the full amount; amounts are typed only in Split.
+  $("payment-entry-fields").hidden = mode !== "SPLIT";
+  $("payment-allocation-preview").hidden = mode !== "SPLIT";
   for (const [key, inputId] of [
     ["CASH", "payment-cash-field"], ["BANK", "payment-bank-field"], ["CREDIT", "payment-credit-field"]
   ]) {
@@ -7599,26 +8008,82 @@ function renderPaymentEntry() {
   $("payment-bank-account").disabled = blocked || !hasAccounts;
   const creditRequired = Number(amounts?.creditCents || 0) > 0;
   renderCreditCustomer();
+  // Cash change calculator: display only, the recorded amount is unchanged.
+  const given = paymentGivenState(view, mode, amounts);
   const valid = Boolean(amounts && amounts.total > 0 && amounts.total <= remaining &&
     (!creditRequired || state.payment.creditCustomer?.customerId) &&
-    (!bankRequired || (hasAccounts && $("payment-bank-account").value)));
+    (!bankRequired || (hasAccounts && $("payment-bank-account").value)) && !given.short);
   $("payment-remaining").textContent = amounts && amounts.total <= remaining
     ? money.format(remaining - amounts.total) : "—";
   $("payment-remaining").classList.toggle("payment-invalid", !amounts || amounts.total > remaining);
   const confirm = $("payment-confirm");
   confirm.disabled = blocked || !valid;
   confirm.hidden = remaining <= 0;
-  confirm.textContent = state.payment.confirming ? "Recording…" : "Record Payment";
+  confirm.textContent = state.payment.confirming
+    ? "Recording…"
+    : amounts && amounts.total > 0 && amounts.total <= remaining
+      ? `Pay ${money.format(amounts.total)}`
+      : "Pay";
 }
+
+/** "Customer gave" box (Cash only): shows change or how much is short. */
+function paymentGivenState(view, mode, amounts) {
+  const wrap = $("payment-given-wrap");
+  const box = $("payment-change");
+  const out = { short: false };
+  if (!wrap || !box) return out;
+  wrap.hidden = mode !== "CASH";
+  box.hidden = true;
+  box.classList.remove("is-short");
+  if (mode !== "CASH" || !amounts) return out;
+  const raw = String($("payment-cash-given").value || "").trim();
+  if (!raw) return out;
+  const decimals = Number(view?.currencyDecimals ?? 2);
+  const given = exactPaymentUnits(raw, decimals);
+  const money = paymentMoney(view);
+  if (given === null) {
+    box.hidden = false;
+    box.classList.add("is-short");
+    $("payment-change-label").textContent = "Check the amount";
+    $("payment-change-amount").textContent = "";
+    out.short = true;
+    return out;
+  }
+  const diff = given - amounts.cashCents;
+  if (diff === 0) return out;
+  box.hidden = false;
+  if (diff > 0) {
+    $("payment-change-label").textContent = "Change to give";
+    $("payment-change-amount").textContent = money.format(diff);
+  } else {
+    box.classList.add("is-short");
+    $("payment-change-label").textContent = "Short by";
+    $("payment-change-amount").textContent = money.format(-diff);
+    out.short = true;
+  }
+  return out;
+}
+
+const PAY_TYPE_CLASS = { DELIVERY: "t-delivery", TAKEAWAY: "t-takeaway", TABLE: "t-table", COUNTER: "t-counter", CAR_HOP: "t-carhop" };
 
 function renderPayment(view) {
   state.payment.view = view;
   const money = paymentMoney(view);
   const remaining = Number(view?.unallocatedCents ?? view?.balanceCents ?? 0);
-  $("payment-order-number").textContent = view?.orderNumber ? `Order ${view.orderNumber}` : "";
-  const customer = [view?.customerName || view?.creditCustomerName,
+  const customer = [view?.customerCode || view?.creditCustomerCode, view?.customerName || view?.creditCustomerName,
     view?.customerPhone || view?.creditCustomerPhone].filter(Boolean).join(" · ");
+  $("payment-order-number").textContent = [view?.orderNumber || "", customer || "Walk-in"].filter(Boolean).join(" · ");
   $("payment-customer").textContent = customer || "No customer on this order";
+  const hasToken = view?.tokenNumber != null && Number.isFinite(Number(view.tokenNumber));
+  $("payment-token").textContent = hasToken ? String(view.tokenNumber).padStart(3, "0") : (view?.orderNumber || "Take payment");
+  $("payment-token").classList.toggle("is-token", hasToken);
+  const typeEl = $("payment-type");
+  const behavior = String(view?.fulfillmentBehavior || "").toUpperCase();
+  const typeName = String(view?.orderTypeName || "").trim();
+  typeEl.hidden = !typeName;
+  typeEl.textContent = typeName;
+  typeEl.className = `pay2-type ${PAY_TYPE_CLASS[behavior] || "t-other"}`;
+  $("payment-already").hidden = !(Number(view?.paidCents || 0) > 0 || Number(view?.creditCents || 0) > 0);
   const selectedId = view?.customerId || view?.creditCustomerId;
   if (selectedId && (!state.payment.creditCustomer || state.payment.creditCustomer.customerId !== selectedId)) {
     state.payment.creditCustomer = { customerId: selectedId,
@@ -7674,12 +8139,13 @@ async function openPaymentOffer(orderId) {
   $("payment-offer-take").hidden = allocated;
 }
 
-async function openTakePayment(orderId, { fromPending = false } = {}) {
+async function openTakePayment(orderId, { fromPending = false, returnTo = "" } = {}) {
   if (!canReceivePayment() || !orderId) return;
   const dialog = $("payment-dialog");
   if (!dialog) return;
   state.payment.orderId = orderId;
   state.payment.fromPending = fromPending;
+  state.payment.returnTo = returnTo;
   state.payment.confirming = false;
   state.payment.uncertain = false;
   state.payment.unifiedSubmission = null;
@@ -7723,10 +8189,30 @@ async function openTakePayment(orderId, { fromPending = false } = {}) {
 
 function leavePaymentDialog({ toast = "" } = {}) {
   const fromPending = state.payment.fromPending;
+  const returnTo = state.payment.returnTo || "";
+  state.payment.returnTo = "";
   $("payment-dialog")?.close();
+  if (returnTo) {
+    // Came from Orders: go back there (same tab / filters).
+    location.assign(returnTo);
+    return;
+  }
   void refreshPendingCount();
   if (toast) setStatus(toast, true);
   if (fromPending) void openPendingPayments();
+}
+
+/** Same-site page the payment link was opened from (e.g. Orders board), else "". */
+function paymentReturnTarget() {
+  try {
+    const ref = new URL(document.referrer || "", location.href);
+    if (ref.origin !== location.origin) return "";
+    if (ref.pathname === "/" || ref.pathname === "/index.html") return "";
+    if (!/^\/[a-z0-9_-]+\.html$/i.test(ref.pathname)) return "";
+    return ref.pathname + ref.search;
+  } catch {
+    return "";
+  }
 }
 
 function showPaidPayment(view) {
@@ -7928,11 +8414,8 @@ function pendingQuery() {
 }
 
 function pendingSelectedTypeKeys() {
-  return new Set(
-    Array.from(document.querySelectorAll("#pending-type-filter-options input[type='checkbox']:checked")).map(
-      (el) => el.value
-    )
-  );
+  const key = state.pendingTypeKey || "";
+  return new Set(key ? [key] : []);
 }
 
 function pendingOrderTypeKey(order) {
@@ -7956,9 +8439,8 @@ function pendingOrderTypeLabel(order) {
 
 function renderPendingTypeFilters(orders = state.pendingOrders || []) {
   const host = $("pending-type-filter-options");
-  const fieldset = $("pending-type-filters");
-  if (!host || !fieldset) return;
-  const selected = pendingSelectedTypeKeys();
+  const wrap = $("pending-type-filters");
+  if (!host || !wrap) return;
   const byKey = new Map();
   for (const type of state.orderTypes || []) {
     const key = String(type.orderTypeId || type.code || "").trim();
@@ -7969,17 +8451,23 @@ function renderPendingTypeFilters(orders = state.pendingOrders || []) {
     const key = pendingOrderTypeKey(order);
     if (!byKey.has(key)) byKey.set(key, pendingOrderTypeLabel(order));
   }
-  const options = Array.from(byKey.entries()).sort((a, b) =>
-    String(a[1]).localeCompare(String(b[1]), undefined, { sensitivity: "base" })
-  );
-  fieldset.hidden = options.length === 0;
+  // Counts follow the token box and search, so each chip shows what it would list.
+  const query = pendingQuery();
+  const token = pendingTokenValue();
+  const visible = orders.filter((o) => orderMatchesPendingToken(o, token) && orderMatchesPendingSearch(o, query));
+  const counts = new Map();
+  for (const order of visible) {
+    const key = pendingOrderTypeKey(order);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  if (state.pendingTypeKey && !byKey.has(state.pendingTypeKey)) state.pendingTypeKey = "";
+  const options = [["", "All"], ...Array.from(byKey.entries())];
+  wrap.hidden = byKey.size === 0;
   host.innerHTML = options
     .map(([key, label]) => {
-      const checked = selected.has(key) ? " checked" : "";
-      return `<label class="pending-type-chip">
-        <input type="checkbox" value="${escapeHtml(key)}"${checked} />
-        <span>${escapeHtml(label)}</span>
-      </label>`;
+      const n = key ? counts.get(key) || 0 : visible.length;
+      const on = (state.pendingTypeKey || "") === key;
+      return `<button type="button" class="pending-type-chip${on ? " is-on" : ""}" data-pending-type="${escapeHtml(key)}" aria-pressed="${on}">${escapeHtml(label)} <b>${n}</b></button>`;
     })
     .join("");
 }
@@ -7991,9 +8479,18 @@ function pendingTokenLabel(order) {
   return `Token ${String(n).padStart(3, "0")}`;
 }
 
+function pendingTokenValue() {
+  return String($("pending-token")?.value || "").replace(/\D/g, "");
+}
+/** Token box: exact token only ("6" and "006" both mean token 6). */
+function orderMatchesPendingToken(order, token) {
+  if (!token) return true;
+  return order?.tokenNumber != null && Number(order.tokenNumber) === Number(token);
+}
 function orderMatchesPendingSearch(order, query) {
   if (!query) return true;
   const haystack = [
+    order.customerCode,
     order.orderNumber,
     order.customerName,
     order.customerPhone,
@@ -8013,15 +8510,58 @@ function orderMatchesPendingTypeFilter(order, selected) {
   return selected.has(pendingOrderTypeKey(order));
 }
 
+const PENDING_TYPE_CLASS = { DELIVERY: "t-delivery", TAKEAWAY: "t-takeaway", TABLE: "t-table", COUNTER: "t-counter", CAR_HOP: "t-carhop" };
+
+function pendingDayKey(order) {
+  if (order.businessDate) return String(order.businessDate).slice(0, 10);
+  const d = new Date(order.createdAt || "");
+  if (!Number.isFinite(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function pendingDayLabel(key) {
+  if (!key) return "Earlier";
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  if (key === today) return "Today";
+  const d = new Date(`${key}T12:00:00`);
+  if (!Number.isFinite(d.getTime())) return key;
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+}
+function pendingTime(order) {
+  const d = new Date(order.createdAt || "");
+  if (!Number.isFinite(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
 function renderPendingOrders() {
   const list = $("pending-payments-list");
   if (!list) return;
   const orders = state.pendingOrders || [];
   const query = pendingQuery();
+  const token = pendingTokenValue();
   const selectedTypes = pendingSelectedTypeKeys();
-  const matched = orders.filter(
-    (order) => orderMatchesPendingSearch(order, query) && orderMatchesPendingTypeFilter(order, selectedTypes)
-  );
+  renderPendingTypeFilters(orders);
+  const matched = orders
+    .filter(
+      (order) =>
+        orderMatchesPendingToken(order, token) &&
+        orderMatchesPendingSearch(order, query) &&
+        orderMatchesPendingTypeFilter(order, selectedTypes)
+    )
+    .sort((a, b) => {
+      const day = pendingDayKey(b).localeCompare(pendingDayKey(a));
+      if (day) return day;
+      return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+    });
+  const total = $("pending-total");
+  if (total) {
+    total.hidden = !matched.length;
+    if (matched.length) {
+      const money = paymentMoney(matched[0]);
+      const sum = matched.reduce((n, o) => n + Number(o.balanceCents || 0), 0);
+      total.innerHTML = `<span>${matched.length} unpaid</span><strong>${escapeHtml(money.format(sum))}</strong>`;
+    }
+  }
   if (!orders.length) {
     list.innerHTML = `<p class="muted">No unpaid orders.</p>`;
     return;
@@ -8030,24 +8570,39 @@ function renderPendingOrders() {
     list.innerHTML = `<p class="muted">No unpaid orders match that filter.</p>`;
     return;
   }
+  let lastDay = null;
   list.innerHTML = matched
     .map((order) => {
       const money = paymentMoney(order);
-      const customer = [order.customerName, order.customerPhone].filter(Boolean).join(" · ");
-      const token = pendingTokenLabel(order);
+      const day = pendingDayKey(order);
+      const dayHead = day !== lastDay ? `<p class="pending-day">${escapeHtml(pendingDayLabel(day))}</p>` : "";
+      lastDay = day;
+      const hasToken = order.tokenNumber != null && Number.isFinite(Number(order.tokenNumber));
+      const tokenText = hasToken ? String(order.tokenNumber).padStart(3, "0") : "—";
+      const behavior = String(order.fulfillmentBehavior || "").toUpperCase();
       const typeLabel = pendingOrderTypeLabel(order);
-      const meta = [token, order.businessDate, typeLabel].filter(Boolean).join(" · ");
-      return `<article class="pending-payment-card">
-        <div>
-          <strong>${escapeHtml(order.orderNumber || "")}</strong>
-          <span class="pay-status unpaid">Unpaid</span>
+      const name = String(order.customerName || "").trim();
+      const phone = String(order.customerPhone || "").trim();
+      const hasCustomer = Boolean(order.customerCode || name || phone);
+      const custHtml = hasCustomer
+        ? `<p class="pending-cust">${order.customerCode ? `<span class="pending-code">${escapeHtml(order.customerCode)}</span>` : ""}${escapeHtml([name, phone].filter(Boolean).join(" · "))}</p>`
+        : "";
+      const partial = String(order.paymentStatus || "").toUpperCase() === "PARTIAL" || Number(order.paidCents || 0) > 0;
+      return `${dayHead}<article class="pending-payment-card">
+        <div class="pending-head">
+          <strong class="pending-token">${escapeHtml(tokenText)}</strong>
+          <span class="pending-type ${PENDING_TYPE_CLASS[behavior] || "t-other"}">${escapeHtml(typeLabel)}</span>
+          <span class="pending-time">${escapeHtml(pendingTime(order))}</span>
         </div>
-        ${meta ? `<p class="pending-payment-meta">${escapeHtml(meta)}</p>` : ""}
-        <p>${escapeHtml(customer || "No customer on this order")}</p>
-        <p class="pending-payment-due">${escapeHtml(money.format(order.balanceCents))}</p>
+        <p class="pending-payment-meta">${escapeHtml(order.orderNumber || "")}${hasCustomer ? "" : " · Walk-in"}</p>
+        ${custHtml}
+        <div class="pending-money">
+          <strong class="pending-payment-due">${escapeHtml(money.format(order.balanceCents))}</strong>
+          <span class="pay-status unpaid">${partial ? "Partial" : "Unpaid"}</span>
+        </div>
         <div class="pending-payment-actions">
           <button type="button" class="btn ghost" data-view-bill="${escapeHtml(order.orderId)}">View bill</button>
-          <button type="button" class="btn primary" data-pay-order="${escapeHtml(order.orderId)}">Take Payment</button>
+          <button type="button" class="btn primary" data-pay-order="${escapeHtml(order.orderId)}">Take payment</button>
         </div>
       </article>`;
     })
@@ -8118,7 +8673,7 @@ async function openUnpaidBillDetails(orderId) {
   if (meta) {
     meta.textContent = [
       pay?.orderNumber || order?.order_number || "",
-      [pay?.customerName || order?.customer_name, pay?.customerPhone || order?.customer_phone]
+      [pay?.customerCode || order?.customer_code, pay?.customerName || order?.customer_name, pay?.customerPhone || order?.customer_phone]
         .filter(Boolean)
         .join(" · "),
       order?.order_type_name || "",
@@ -8243,7 +8798,8 @@ function bindUi() {
     renderMenu();
   });
   $("caller-id-btn")?.addEventListener("click", () => {
-    openCallerIdDialog(state.callerPayload);
+    if (window.GTCTCallerBar) window.GTCTCallerBar.openManual();
+    else openCallerIdDialog(state.callerPayload);
   });
   $("caller-id-close")?.addEventListener("click", () => closeCallerIdDialog());
   $("caller-id-dismiss")?.addEventListener("click", () => void dismissCallerId());
@@ -8311,6 +8867,11 @@ function bindUi() {
   });
   $("payment-print-cashier")?.addEventListener("change", () => {
     $("payment-print-cashier").dataset.userTouched = "1";
+    try {
+      localStorage.setItem("gtct.payment.printReceipt", $("payment-print-cashier").checked ? "1" : "0");
+    } catch {
+      /* not remembered */
+    }
   });
   $("review-confirm").addEventListener("click", sendTestOrder);
   $("pending-payments-btn")?.addEventListener("click", () => {
@@ -8344,7 +8905,16 @@ function bindUi() {
   $("pending-search")?.addEventListener("input", () => {
     if (state.pendingOrders) renderPendingOrders();
   });
-  $("pending-type-filter-options")?.addEventListener("change", () => {
+  $("pending-type-filter-options")?.addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-pending-type]");
+    if (!chip) return;
+    state.pendingTypeKey = chip.dataset.pendingType || "";
+    if (state.pendingOrders) renderPendingOrders();
+  });
+  $("pending-token")?.addEventListener("input", () => {
+    const el = $("pending-token");
+    const digits = el.value.replace(/\D/g, "");
+    if (digits !== el.value) el.value = digits;
     if (state.pendingOrders) renderPendingOrders();
   });
   $("pending-backdrop")?.addEventListener("click", () => setPendingDrawer(false));
@@ -8381,6 +8951,18 @@ function bindUi() {
   $("payment-back")?.addEventListener("click", () => {
     leavePaymentDialog();
   });
+  $("payment-x")?.addEventListener("click", () => {
+    if (state.payment.confirming) return;
+    leavePaymentDialog();
+  });
+  $("payment-dialog")?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    if (state.payment.confirming) return;
+    leavePaymentDialog();
+  });
+  $("payment-cash-given")?.addEventListener("input", () => {
+    if (!state.payment.confirming && !state.payment.uncertain) renderPaymentEntry();
+  });
   $("payment-confirm")?.addEventListener("click", () => {
     void confirmUnifiedPayment();
   });
@@ -8415,6 +8997,9 @@ function bindUi() {
     void renewPaymentAttempt();
   });
   $("refresh-jobs-btn").addEventListener("click", refreshJobs);
+  $("settle-failed-jobs-btn")?.addEventListener("click", () => {
+    void settleAllAttentionJobs();
+  });
   $("split-bar")?.addEventListener("click", (e) => {
     const remove = e.target.closest("[data-split-remove]");
     if (remove) {
@@ -8620,6 +9205,23 @@ function bindUi() {
   });
   $("kitchen-targets-ok")?.addEventListener("click", () => {
     addInstruction();
+    syncPendingKitchenNote();
+  });
+  $("mod-other-add")?.addEventListener("click", addOtherModifier);
+  $("mod-other-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); addOtherModifier(); }
+  });
+  $("target-other-add")?.addEventListener("click", addOtherTarget);
+  $("target-other-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); addOtherTarget(); }
+  });
+  $("customize-x")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    cancelCustomization();
+  });
+  $("custom-note")?.addEventListener("input", () => {
+    syncOrderNoteFromInput();
+    renderSelectedInstructions();
   });
   $("tab-notes")?.addEventListener("click", () => setCustomizeTab("notes"));
   $("tab-extras")?.addEventListener("click", () => setCustomizeTab("extras"));

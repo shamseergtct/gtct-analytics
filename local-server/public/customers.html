@@ -83,7 +83,7 @@
 
         <div id="customers-shell" class="users-shell" hidden>
           <div class="users-toolbar customers-toolbar">
-            <input id="customer-search" type="search" placeholder="Search name or phone" autocomplete="off" />
+            <input id="customer-search" type="search" placeholder="Search name, phone or C-number" autocomplete="off" />
             <button type="button" id="customer-refresh" class="btn ghost">Refresh</button>
             <button type="button" id="customer-export" class="btn ghost">Export CSV</button>
             <button type="button" id="customer-import-open" class="btn ghost">Import CSV</button>
@@ -94,6 +94,7 @@
             <table class="user-table customers-table">
               <thead>
                 <tr>
+                  <th>No.</th>
                   <th>Name</th>
                   <th>Phone</th>
                   <th>Default address</th>
@@ -125,6 +126,13 @@
           <span>Main contact number</span>
           <input id="ce-phone" type="tel" inputmode="tel" maxlength="30" required autocomplete="tel" />
         </label>
+        <div id="ce-saved-wrap" class="ce-saved" hidden>
+          <div class="ce-saved-head">
+            <span>Saved addresses</span>
+            <button type="button" id="ce-add-new" class="btn ghost small">+ Add new address</button>
+          </div>
+          <ul id="ce-saved-list" class="ce-saved-list"></ul>
+        </div>
         <div id="ce-address-fields">
           <p id="ce-address-heading" class="muted hold-hint" hidden>Add a new address (optional). Leave blank to only update name and number.</p>
           <label class="field">

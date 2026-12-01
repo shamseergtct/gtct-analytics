@@ -4,7 +4,22 @@
  */
 import { getDb } from "../db/db.js";
 import { nowIso } from "../util/time.js";
-import { findCustomerByPhone, parsePhone } from "./customers.js";
+import {
+  findCustomerByPhone,
+  isInternationalCaller,
+  parsePhone,
+  phoneE164,
+  shopDialCode,
+} from "./customers.js";
+
+/** Extra caller details: is it a call from abroad, and the full +number. */
+function callerExtras(shopId, phone) {
+  const cc = shopDialCode(shopId);
+  return {
+    international: isInternationalCaller(phone, cc),
+    e164: phoneE164(phone, cc),
+  };
+}
 
 const META_KEY = "gtct.caller_id.latest.v1";
 
@@ -47,6 +62,7 @@ export function getLatestCaller(shopId) {
       phoneKey: latest.phoneKey,
       receivedAt: latest.receivedAt,
       source: latest.source || "manual",
+      ...callerExtras(shopId, latest.phone),
     },
     customer,
   };
@@ -73,6 +89,7 @@ export function recordIncomingCaller(shopId, { phone, source = "manual" } = {}) 
       phoneKey: payload.phoneKey,
       receivedAt: payload.receivedAt,
       source: payload.source,
+      ...callerExtras(shopId, payload.phone),
     },
     customer,
   };

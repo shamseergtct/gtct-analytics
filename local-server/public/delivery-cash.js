@@ -6,6 +6,7 @@ import {
   openRiderCashPrint,
   moneyPreview,
   formatPrintToken,
+  groupPrintBillsByDate,
 } from './delivery-cash-print.js';
 
 const $ = (id) => document.getElementById(id);
@@ -84,7 +85,13 @@ function btnRider(rider, title, subtitle, count, initials, active) {
   const meta = element('span', 'cash-rider-meta');
   meta.append(element('span', 'cash-rider-name', title), element('span', 'cash-rider-sub', subtitle));
   btn.append(meta, element('span', `cash-count${count > 0 ? ' has-pending' : ''}`, count));
-  btn.addEventListener('click', () => { selectedRiderId = rider; selectPendingDayForRider(); render(); resetBatchDecision(); void loadBatch(); });
+  btn.addEventListener('click', () => {
+    selectedRiderId = rider;
+    selectPendingDayForRider();
+    render();
+    resetBatchDecision();
+    void Promise.all([loadBatch(), loadRiderDaySummaries()]);
+  });
   if (!active) btn.title = 'Inactive rider; history remains visible';
   return btn;
 }
@@ -94,36 +101,82 @@ function selectRider(riderId) {
   selectPendingDayForRider();
   render();
   resetBatchDecision();
-  void loadBatch();
+  void Promise.all([loadBatch(), loadRiderDaySummaries()]);
 }
-function billsForRider(riderId) {
-  const preview = batchSnapshot?.preview;
-  if (
-    preview?.riderUserId === riderId &&
-    Array.isArray(preview.orders) &&
-    preview.orders.length
-  ) {
-    return preview.orders.map((o) => ({
-      orderNumber: o.orderNumber,
-      tokenNumber: o.tokenNumber,
-      amountMinor: Number(o.amountMinor || 0),
-      commissionMinor: Number.isSafeInteger(o.commissionMinor) ? o.commissionMinor : 0,
-      customerName: o.customerName || '',
-      businessDate: preview.businessDate || '',
+function mapPaymentBill(o, fallback = {}) {
+  const orderTotal = Number(
+    o.orderTotalMinor ?? o.amountMinor ?? o.amountCents ?? fallback.amountMinor ?? 0
+  );
+  const cash = Number(
+    o.cashWithRiderMinor ??
+      (o.riderPartOnly || o.split ? o.amountMinor ?? o.amountCents : null) ??
+      fallback.cashWithRiderMinor ??
+      0
+  );
+  return {
+    orderId: o.orderId || '',
+    orderNumber: o.orderNumber || '',
+    tokenNumber: o.tokenNumber,
+    amountMinor: orderTotal,
+    orderTotalMinor: orderTotal,
+    shopPaidMinor: Number(o.shopPaidMinor ?? fallback.shopPaidMinor ?? 0),
+    creditMinor: Number(o.creditMinor ?? fallback.creditMinor ?? 0),
+    cashWithRiderMinor: Number.isFinite(cash) ? cash : 0,
+    commissionMinor: Number.isSafeInteger(o.commissionMinor) ? o.commissionMinor : 0,
+    settled: Boolean(o.settled ?? fallback.settled),
+    customerName: o.customerName || '',
+    businessDate: o.businessDate || fallback.businessDate || '',
+    currencyCode: o.currencyCode || fallback.currencyCode || 'BHD',
+    currencyDecimals: o.currencyDecimals ?? fallback.currencyDecimals ?? 3,
+  };
+}
+function previewForRider(riderId) {
+  const summary = riderDaySummaries.get(riderId)?.preview;
+  if (summary) return summary;
+  if (batchSnapshot?.preview?.riderUserId === riderId) return batchSnapshot.preview;
+  return null;
+}
+function billsFromPreview(preview) {
+  if (!preview) return [];
+  const source =
+    (Array.isArray(preview.bills) && preview.bills.length && preview.bills) ||
+    (Array.isArray(preview.overview?.bills) &&
+      preview.overview.bills.length &&
+      preview.overview.bills) ||
+    (Array.isArray(preview.orders) && preview.orders.length && preview.orders) ||
+    [];
+  return source.map((o) =>
+    mapPaymentBill(o, {
+      businessDate: o.businessDate || preview.businessDate || '',
       currencyCode: preview.currencyCode || 'BHD',
       currencyDecimals: preview.currencyDecimals ?? 3,
-    }));
-  }
-  return pendingFor(riderId).map((o) => ({
-    orderNumber: o.orderNumber,
-    tokenNumber: o.tokenNumber,
-    amountMinor: Number(o.amountCents || 0),
-    commissionMinor: Number.isSafeInteger(o.commissionMinor) ? o.commissionMinor : 0,
-    customerName: o.customerName || '',
-    businessDate: o.businessDate || '',
-    currencyCode: o.currencyCode || 'BHD',
-    currencyDecimals: o.currencyDecimals ?? 3,
-  }));
+    })
+  );
+}
+function billsForRider(riderId) {
+  const fromPreview = billsFromPreview(previewForRider(riderId));
+  if (fromPreview.length) return fromPreview;
+  return pendingFor(riderId)
+    .filter((o) => dateInBatchRange(o.businessDate))
+    .map((o) =>
+      mapPaymentBill({
+        orderNumber: o.orderNumber,
+        tokenNumber: o.tokenNumber,
+        amountMinor: Number(o.amountCents || 0),
+        orderTotalMinor: Number(o.orderTotalCents || o.amountCents || 0),
+        shopPaidMinor: Number(o.shopPaidMinor || 0),
+        creditMinor: Number(o.creditMinor || 0),
+        cashWithRiderMinor: Number(o.amountCents || 0),
+        commissionMinor: o.commissionMinor,
+        settled: Boolean(o.settled),
+        customerName: o.customerName || '',
+        businessDate: o.businessDate || '',
+        currencyCode: o.currencyCode || 'BHD',
+        currencyDecimals: o.currencyDecimals ?? 3,
+        split: o.split,
+        riderPartOnly: o.split,
+      })
+    );
 }
 function formatBillToken(token) {
   if (token == null || token === '') return '—';
@@ -142,24 +195,261 @@ function buildBillGroups(bills) {
   }
   return [...groups.entries()].sort(([a], [b]) => String(a).localeCompare(String(b)));
 }
+function billStatusLabel(bill) {
+  if (bill?.settled) return 'Settled';
+  const shop = Number(bill?.shopPaidMinor || 0);
+  const credit = Number(bill?.creditMinor || 0);
+  const cash = Number(bill?.cashWithRiderMinor || 0);
+  if (cash > 0 && (shop > 0 || credit > 0)) return 'Partial';
+  if (cash > 0) return 'Cash pending';
+  if (credit > 0 && shop === 0) return 'Credit';
+  if (shop > 0) return 'Shop paid';
+  return 'Open';
+}
+function billTypeTags(bill) {
+  const tags = [];
+  const shop = Number(bill?.shopPaidMinor || 0);
+  const credit = Number(bill?.creditMinor || 0);
+  const cash = Number(bill?.cashWithRiderMinor || 0);
+  if (bill?.settled) tags.push(['Settled', 'settled']);
+  if (shop > 0) tags.push(['Shop paid', 'shop']);
+  if (credit > 0) tags.push(['Credit', 'credit']);
+  if (cash > 0 && !bill?.settled) tags.push(['Cash pending', 'cash']);
+  else if (cash > 0 && bill?.settled) tags.push(['Cash', 'cash']);
+  if (!tags.length) tags.push([billStatusLabel(bill), 'open']);
+  return tags;
+}
+/** Split bills into Paid / Credit / Pending for separate lists + subtotals. */
+function billPaymentBucket(bill) {
+  const shop = Number(bill?.shopPaidMinor || 0);
+  const credit = Number(bill?.creditMinor || 0);
+  const cash = Number(bill?.cashWithRiderMinor || 0);
+  if (bill?.settled || (shop > 0 && cash === 0 && credit === 0)) return 'paid';
+  if (cash > 0) return 'pending';
+  if (credit > 0) return 'credit';
+  if (shop > 0) return 'paid';
+  return 'pending';
+}
+function splitBillsByPayment(bills) {
+  const buckets = {
+    paid: [],
+    credit: [],
+    pending: [],
+  };
+  for (const bill of bills) buckets[billPaymentBucket(bill)].push(bill);
+  return buckets;
+}
+function buildPaymentBillsTable(rows, dec, cc, options = {}) {
+  const subtotalLabel = options.subtotalLabel || 'Total';
+  const table = document.createElement('table');
+  table.className = 'cash-bills-table cash-bills-table--detail';
+  table.innerHTML = `<colgroup>
+      <col class="col-bill">
+      <col class="col-token">
+      <col class="col-amount">
+      <col class="col-shop">
+      <col class="col-credit">
+      <col class="col-cash">
+      <col class="col-status">
+      <col class="col-customer">
+    </colgroup>
+    <thead><tr>
+      <th scope="col" class="col-bill">Bill No.</th>
+      <th scope="col" class="col-token">Token</th>
+      <th scope="col" class="num col-amount">Amount</th>
+      <th scope="col" class="num col-shop">Shop Paid</th>
+      <th scope="col" class="num col-credit">Credit</th>
+      <th scope="col" class="num col-cash">Cash</th>
+      <th scope="col" class="col-status">Tags</th>
+      <th scope="col" class="col-customer">Customer</th>
+    </tr></thead>`;
+  const tbody = document.createElement('tbody');
+  let groupTotal = 0;
+  let groupShop = 0;
+  let groupCredit = 0;
+  let groupCash = 0;
+  for (const bill of rows) {
+    const amount = Number(bill.amountMinor || bill.orderTotalMinor || 0);
+    const shop = Number(bill.shopPaidMinor || 0);
+    const credit = Number(bill.creditMinor || 0);
+    const cash = Number(bill.cashWithRiderMinor || 0);
+    groupTotal += amount;
+    groupShop += shop;
+    groupCredit += credit;
+    groupCash += cash;
+    const tr = document.createElement('tr');
+    if (bill.settled) tr.classList.add('is-settled');
+    tr.innerHTML = `<td class="col-bill"></td><td class="col-token"></td>
+      <td class="num col-amount"></td><td class="num col-shop"></td>
+      <td class="num col-credit"></td><td class="num col-cash"></td>
+      <td class="col-status"></td><td class="col-customer"></td>`;
+    tr.children[0].textContent = bill.orderNumber || '—';
+    tr.children[1].textContent = formatBillToken(bill.tokenNumber);
+    tr.children[2].textContent = moneyLabel(amount, dec, cc);
+    tr.children[3].textContent = moneyLabel(shop, dec, cc);
+    tr.children[4].textContent = moneyLabel(credit, dec, cc);
+    tr.children[5].textContent = moneyLabel(cash, dec, cc);
+    const tagHost = element('div', 'cash-bill-tags');
+    for (const [label, tone] of billTypeTags(bill)) {
+      tagHost.append(element('span', `cash-bill-status is-${tone}`, label));
+    }
+    tr.children[6].replaceChildren(tagHost);
+    const customer = String(bill.customerName ?? '').trim();
+    tr.children[7].textContent = customer && customer !== '—' ? customer : '—';
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  const tfoot = document.createElement('tfoot');
+  tfoot.innerHTML = `<tr>
+      <td class="col-bill"></td>
+      <td class="col-token"></td>
+      <td class="num col-amount"></td>
+      <td class="num col-shop"></td>
+      <td class="num col-credit"></td>
+      <td class="num col-cash"></td>
+      <td class="col-status"></td>
+      <td class="col-customer"></td>
+    </tr>`;
+  const footCells = tfoot.querySelectorAll('td');
+  footCells[0].textContent = subtotalLabel;
+  footCells[2].textContent = moneyLabel(groupTotal, dec, cc);
+  footCells[3].textContent = moneyLabel(groupShop, dec, cc);
+  footCells[4].textContent = moneyLabel(groupCredit, dec, cc);
+  footCells[5].textContent = moneyLabel(groupCash, dec, cc);
+  table.append(tfoot);
+  return {
+    table,
+    totals: {
+      amount: groupTotal,
+      shop: groupShop,
+      credit: groupCredit,
+      cash: groupCash,
+    },
+  };
+}
+function appendPaymentSections(host, bills, dec, cc) {
+  const sections = [
+    { key: 'paid', title: 'Paid', tone: 'paid', subtotalLabel: 'Subtotal · Paid' },
+    { key: 'credit', title: 'Credit', tone: 'credit', subtotalLabel: 'Subtotal · Credit' },
+    { key: 'pending', title: 'Pending', tone: 'pending', subtotalLabel: 'Subtotal · Pending' },
+  ];
+  const buckets = splitBillsByPayment(bills);
+  let rendered = 0;
+  for (const section of sections) {
+    const rows = buckets[section.key];
+    if (!rows.length) continue;
+    rendered += 1;
+    const block = element('div', `cash-bill-section is-${section.tone}`);
+    const amount = rows.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
+    const head = element('div', 'cash-bill-section-head');
+    head.append(
+      element('strong', '', section.title),
+      element(
+        'span',
+        '',
+        `${rows.length} bill${rows.length === 1 ? '' : 's'} · ${moneyLabel(amount, dec, cc)}`
+      )
+    );
+    block.append(head);
+    const scroll = element('div', 'cash-bills-scroll');
+    scroll.append(
+      buildPaymentBillsTable(rows, dec, cc, {
+        subtotalLabel: section.subtotalLabel,
+      }).table
+    );
+    block.append(scroll);
+    host.append(block);
+  }
+  if (!rendered) {
+    host.append(element('p', 'cash-empty', 'No delivery bills for this rider.'));
+  }
+  return buckets;
+}
+function printRiderBills(riderId, bills, { businessDate = '', commissionMinor = 0 } = {}) {
+  const rider = getRiders().find((r) => r.userId === riderId);
+  const list = Array.isArray(bills) ? bills.filter(Boolean) : [];
+  if (!list.length) {
+    notice('No bills to print for this rider.', 'bad');
+    return;
+  }
+  const sample = list[0];
+  const dec = sample?.currencyDecimals ?? 3;
+  const cc = sample?.currencyCode || 'BHD';
+  const buckets = splitBillsByPayment(list);
+  const totalAmountMinor = list.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
+  const paidMinor = buckets.paid.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
+  const creditSectionMinor = buckets.credit.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
+  const creditMinor = list.reduce((s, b) => s + Number(b.creditMinor || 0), 0);
+  const shopPaidMinor = list.reduce((s, b) => s + Number(b.shopPaidMinor || 0), 0);
+  const pendingMinor = buckets.pending.reduce(
+    (s, b) => s + Number(b.cashWithRiderMinor || b.amountMinor || 0),
+    0
+  );
+  const billCommissionMinor = list.reduce(
+    (s, b) => s + (Number.isSafeInteger(Number(b.commissionMinor)) ? Number(b.commissionMinor) : 0),
+    0
+  );
+  openPrintPreview({
+    riderId,
+    boyName: rider?.fullName || 'Delivery Boy',
+    bills: list,
+    businessDate:
+      businessDate ||
+      $('batch-day')?.value ||
+      list[0]?.businessDate ||
+      '',
+    currency: cc,
+    currencyDecimals: dec,
+    summary: {
+      bills: list.length,
+      totalAmountMinor,
+      paidMinor: paidMinor || shopPaidMinor,
+      shopPaidMinor,
+      creditMinor: creditSectionMinor || creditMinor,
+      pendingMinor,
+      payableMinor: pendingMinor,
+      commissionMinor: Number.isSafeInteger(commissionMinor)
+        ? commissionMinor
+        : billCommissionMinor,
+    },
+  });
+}
 function renderBillDetails(riderId) {
   const wrap = element('div', 'cash-bill-groups');
   const bills = billsForRider(riderId);
   const rider = getRiders().find((r) => r.userId === riderId);
-  const pending = pendingFor(riderId);
-  const overview =
-    batchSnapshot?.preview?.riderUserId === riderId
-      ? batchSnapshot.preview.overview
-      : null;
-  const available = batchAvailable(batchSnapshot?.preview);
+  const pending = pendingFor(riderId).filter((o) => dateInBatchRange(o.businessDate));
+  const riderPreview = previewForRider(riderId);
+  const overview = riderPreview?.overview || null;
+  const available = batchAvailable(
+    selectedRiderId === riderId ? batchSnapshot?.preview : riderPreview
+  );
   const sample = bills[0] || pending[0];
-  const dec = sample?.currencyDecimals ?? 3;
-  const cc = sample?.currencyCode || 'BHD';
-  const totalMinor = overview
-    ? Number(overview.totalDeliveredMinor || 0)
-    : pending.reduce((s, o) => s + Number(o.amountCents || 0), 0);
-  const shopPaid = overview ? Number(overview.directShopPaidMinor || 0) : 0;
-  const credit = overview ? Number(overview.customerCreditAllocatedMinor || 0) : 0;
+  const dec = sample?.currencyDecimals ?? overview?.currencyDecimals ?? 3;
+  const cc = sample?.currencyCode || overview?.currencyCode || 'BHD';
+  const buckets = splitBillsByPayment(bills);
+  const billTotalMinor = bills.reduce((s, o) => s + Number(o.amountMinor || 0), 0);
+  const totalMinor = bills.length
+    ? billTotalMinor
+    : overview
+      ? Number(overview.totalDeliveredMinor || 0)
+      : 0;
+  const paidMinor = buckets.paid.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
+  const creditMinor = buckets.credit.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
+  const pendingMinor = buckets.pending.reduce(
+    (s, b) => s + Number(b.cashWithRiderMinor || b.amountMinor || 0),
+    0
+  );
+  const shopPaid = bills.length
+    ? bills.reduce((s, o) => s + Number(o.shopPaidMinor || 0), 0)
+    : overview
+      ? Number(overview.directShopPaidMinor || 0)
+      : 0;
+  const credit = bills.length
+    ? bills.reduce((s, o) => s + Number(o.creditMinor || 0), 0)
+    : overview
+      ? Number(overview.customerCreditAllocatedMinor || 0)
+      : 0;
   const commission =
     Number.isSafeInteger(available?.amount) ? available.amount : 0;
   const balance = pending.reduce((s, o) => s + Number(o.amountCents || 0), 0);
@@ -178,11 +468,10 @@ function renderBillDetails(riderId) {
 
   const groupsHost = element('div', 'cash-bill-groups-inner');
   if (!bills.length) {
-    groupsHost.append(element('p', 'cash-empty', 'No pending bills for this rider.'));
+    groupsHost.append(element('p', 'cash-empty', 'No delivery bills for this rider.'));
   } else {
     for (const [groupName, rows] of buildBillGroups(bills)) {
       const groupTotal = rows.reduce((s, r) => s + Number(r.amountMinor || 0), 0);
-      const groupComm = rows.reduce((s, r) => s + Number(r.commissionMinor || 0), 0);
       const group = element('div', 'cash-bill-group');
       const head = element('div', 'cash-bill-group-head');
       head.append(
@@ -194,53 +483,7 @@ function renderBillDetails(riderId) {
         )
       );
       group.append(head);
-      const scroll = element('div', 'cash-bills-scroll');
-      const table = document.createElement('table');
-      table.className = 'cash-bills-table';
-      table.innerHTML = `<colgroup>
-        <col class="col-bill">
-        <col class="col-token">
-        <col class="col-amount">
-        <col class="col-commission">
-        <col class="col-customer">
-      </colgroup>
-      <thead><tr>
-        <th scope="col" class="col-bill">Bill No.</th>
-        <th scope="col" class="col-token">Token</th>
-        <th scope="col" class="num col-amount">Amount</th>
-        <th scope="col" class="num col-commission">Commission</th>
-        <th scope="col" class="col-customer">Customer</th>
-      </tr></thead>`;
-      const tbody = document.createElement('tbody');
-      for (const bill of rows) {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `<td class="col-bill"></td><td class="col-token"></td><td class="num col-amount"></td><td class="num col-commission"></td><td class="col-customer"></td>`;
-        tr.children[0].textContent = bill.orderNumber || '—';
-        tr.children[1].textContent = formatBillToken(bill.tokenNumber);
-        const commissionMinor = Number.isSafeInteger(Number(bill.commissionMinor))
-          ? Number(bill.commissionMinor)
-          : 0;
-        tr.children[2].textContent = moneyLabel(Number(bill.amountMinor) || 0, dec, cc);
-        tr.children[3].textContent = moneyLabel(commissionMinor, dec, cc);
-        const customer = String(bill.customerName ?? '').trim();
-        tr.children[4].textContent = customer && customer !== '—' ? customer : '—';
-        tbody.append(tr);
-      }
-      table.append(tbody);
-      const tfoot = document.createElement('tfoot');
-      tfoot.innerHTML = `<tr>
-        <td class="col-bill">Total</td>
-        <td class="col-token"></td>
-        <td class="num col-amount"></td>
-        <td class="num col-commission"></td>
-        <td class="col-customer"></td>
-      </tr>`;
-      const footCells = tfoot.querySelectorAll('td');
-      footCells[2].textContent = moneyLabel(groupTotal, dec, cc);
-      footCells[3].textContent = moneyLabel(groupComm, dec, cc);
-      table.append(tfoot);
-      scroll.append(table);
-      group.append(scroll);
+      appendPaymentSections(group, rows, dec, cc);
       groupsHost.append(group);
     }
   }
@@ -250,10 +493,10 @@ function renderBillDetails(riderId) {
   const metrics = [
     ['Bills', String(bills.length || pending.length)],
     ['Total Amount', moneyLabel(totalMinor, dec, cc)],
-    ['Shop Paid', moneyLabel(shopPaid, dec, cc), 'shop'],
-    ['Credit', moneyLabel(credit, dec, cc), 'credit'],
+    ['Paid', moneyLabel(paidMinor || shopPaid, dec, cc), 'shop'],
+    ['Credit', moneyLabel(creditMinor || credit, dec, cc), 'credit'],
+    ['Pending', moneyLabel(pendingMinor || balance, dec, cc), 'pay'],
     ['Commission', moneyLabel(commission, dec, cc), 'comm'],
-    ['Payable', moneyLabel(balance, dec, cc), 'pay'],
   ];
   for (const [label, value, tone] of metrics) {
     const cell = element('div', `cash-expand-metric${tone ? ` is-${tone}` : ''}`);
@@ -269,21 +512,9 @@ function renderBillDetails(riderId) {
   printBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openPrintPreview({
-      riderId,
-      boyName: rider?.fullName || 'Delivery Boy',
-      bills,
+    printRiderBills(riderId, bills, {
       businessDate: $('batch-day')?.value || bills[0]?.businessDate || '',
-      currency: cc,
-      currencyDecimals: dec,
-      summary: {
-        bills: bills.length || pending.length,
-        totalAmountMinor: totalMinor,
-        shopPaidMinor: shopPaid,
-        creditMinor: credit,
-        commissionMinor: commission,
-        payableMinor: balance,
-      },
+      commissionMinor: commission,
     });
   });
   actions.append(printBtn);
@@ -322,19 +553,8 @@ function renderPrintPreview() {
   if (thermalBtn) thermalBtn.classList.toggle('is-active', printMode === 'THERMAL');
   if (a4Btn) a4Btn.classList.toggle('is-active', printMode === 'A4');
 
-  const bills = [...(printPreview.bills || [])].sort((a, b) =>
-    String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''), undefined, {
-      numeric: true,
-      sensitivity: 'base',
-    })
-  );
-  const groups = new Map();
-  for (const bill of bills) {
-    const key = bill.businessDate || 'Bills';
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(bill);
-  }
-  const dateGroups = [...groups.entries()].sort(([a], [b]) => String(a).localeCompare(String(b)));
+  const bills = [...(printPreview.bills || [])];
+  const dateGroups = groupPrintBillsByDate(bills);
   const dec = printPreview.currencyDecimals ?? 3;
   const cc = printPreview.currency || 'BHD';
   const slip = element('div', `cash-print-slip ${printMode === 'THERMAL' ? 'is-thermal' : 'is-a4'}`);
@@ -349,64 +569,73 @@ function renderPrintPreview() {
   if (!dateGroups.length) {
     slip.append(element('p', 'empty', 'No bills to print for this delivery boy.'));
   } else {
-    for (const [date, rows] of dateGroups) {
-      const amountTotal = rows.reduce((s, r) => s + Number(r.amountMinor || 0), 0);
-      const commTotal = rows.reduce(
-        (s, r) => s + (Number.isSafeInteger(Number(r.commissionMinor)) ? Number(r.commissionMinor) : 0),
-        0
-      );
+    for (const group of dateGroups) {
       const head = element('div', 'group-h');
       head.append(
-        element('span', '', date),
-        element('span', '', `${rows.length} · ${moneyPreview(amountTotal, dec, cc)}`)
+        element('span', '', group.date),
+        element('span', '', `${group.bills.length} · ${moneyPreview(group.amountTotal, dec, cc)}`)
       );
       slip.append(head);
-      const table = document.createElement('table');
-      if (printMode === 'THERMAL') {
-        table.innerHTML = `<thead><tr>
-          <th>Bill</th><th class="tok">Token</th><th>Customer</th><th class="num">Amount</th>
-        </tr></thead>`;
-      } else {
-        table.innerHTML = `<thead><tr>
-          <th>Bill No.</th><th>Token</th><th>Customer</th><th class="num">Amount</th><th class="num">Commission</th>
-        </tr></thead>`;
-      }
-      const tbody = document.createElement('tbody');
-      for (const bill of rows) {
-        const tr = document.createElement('tr');
+      for (const section of group.sections || []) {
+        const sectionHead = element('div', `section-h is-${section.key}`);
+        sectionHead.append(
+          element('strong', '', section.title),
+          element(
+            'span',
+            '',
+            `${section.bills.length} · ${moneyPreview(section.amountTotal, dec, cc)}`
+          )
+        );
+        slip.append(sectionHead);
+        const table = document.createElement('table');
         if (printMode === 'THERMAL') {
-          tr.innerHTML = `<td></td><td class="tok"></td><td></td><td class="num"></td>`;
-          tr.children[0].textContent = bill.orderNumber || '—';
-          tr.children[1].textContent = formatPrintToken(bill.tokenNumber);
-          tr.children[2].textContent = String(bill.customerName || '').trim() || '—';
-          tr.children[3].textContent = moneyPreview(bill.amountMinor, dec, cc);
+          table.innerHTML = `<thead><tr>
+            <th>Bill</th><th class="tok">Token</th><th>Customer</th><th class="num">Amount</th>
+          </tr></thead>`;
         } else {
-          tr.innerHTML = `<td></td><td></td><td></td><td class="num"></td><td class="num"></td>`;
-          tr.children[0].textContent = bill.orderNumber || '—';
-          tr.children[1].textContent = formatPrintToken(bill.tokenNumber);
-          tr.children[2].textContent = String(bill.customerName || '').trim() || '—';
-          tr.children[3].textContent = moneyPreview(bill.amountMinor, dec, cc);
-          tr.children[4].textContent = moneyPreview(
-            Number.isSafeInteger(Number(bill.commissionMinor)) ? Number(bill.commissionMinor) : 0,
-            dec,
-            cc
-          );
+          table.innerHTML = `<thead><tr>
+            <th>Bill No.</th><th>Token</th><th>Customer</th><th class="num">Amount</th><th class="num">Commission</th>
+          </tr></thead>`;
         }
-        tbody.append(tr);
+        const tbody = document.createElement('tbody');
+        for (const bill of section.bills) {
+          const tr = document.createElement('tr');
+          if (printMode === 'THERMAL') {
+            tr.innerHTML = `<td></td><td class="tok"></td><td></td><td class="num"></td>`;
+            tr.children[0].textContent = bill.orderNumber || '—';
+            tr.children[1].textContent = formatPrintToken(bill.tokenNumber);
+            tr.children[2].textContent = String(bill.customerName || '').trim() || '—';
+            tr.children[3].textContent = moneyPreview(bill.amountMinor, dec, cc);
+          } else {
+            tr.innerHTML = `<td></td><td></td><td></td><td class="num"></td><td class="num"></td>`;
+            tr.children[0].textContent = bill.orderNumber || '—';
+            tr.children[1].textContent = formatPrintToken(bill.tokenNumber);
+            tr.children[2].textContent = String(bill.customerName || '').trim() || '—';
+            tr.children[3].textContent = moneyPreview(bill.amountMinor, dec, cc);
+            tr.children[4].textContent = moneyPreview(
+              Number.isSafeInteger(Number(bill.commissionMinor)) ? Number(bill.commissionMinor) : 0,
+              dec,
+              cc
+            );
+          }
+          tbody.append(tr);
+        }
+        table.append(tbody);
+        const tfoot = document.createElement('tfoot');
+        if (printMode === 'THERMAL') {
+          tfoot.innerHTML = `<tr><td colspan="3"></td><td class="num"></td></tr>`;
+          tfoot.querySelector('td').textContent = section.subtotalLabel;
+          tfoot.querySelector('.num').textContent = moneyPreview(section.amountTotal, dec, cc);
+        } else {
+          tfoot.innerHTML = `<tr><td colspan="3"></td><td class="num"></td><td class="num"></td></tr>`;
+          tfoot.querySelector('td').textContent = section.subtotalLabel;
+          const nums = tfoot.querySelectorAll('.num');
+          nums[0].textContent = moneyPreview(section.amountTotal, dec, cc);
+          nums[1].textContent = moneyPreview(section.commissionTotal, dec, cc);
+        }
+        table.append(tfoot);
+        slip.append(table);
       }
-      table.append(tbody);
-      const tfoot = document.createElement('tfoot');
-      if (printMode === 'THERMAL') {
-        tfoot.innerHTML = `<tr><td colspan="3"><b>Total</b></td><td class="num"></td></tr>`;
-        tfoot.querySelector('.num').textContent = moneyPreview(amountTotal, dec, cc);
-      } else {
-        tfoot.innerHTML = `<tr><td colspan="3"><b>Total</b></td><td class="num"></td><td class="num"></td></tr>`;
-        const nums = tfoot.querySelectorAll('.num');
-        nums[0].textContent = moneyPreview(amountTotal, dec, cc);
-        nums[1].textContent = moneyPreview(commTotal, dec, cc);
-      }
-      table.append(tfoot);
-      slip.append(table);
     }
   }
 
@@ -416,10 +645,10 @@ function renderPrintPreview() {
   const summaryRows = [
     ['Bills', String(s.bills || 0)],
     ['Total Amount', moneyPreview(s.totalAmountMinor, dec, cc)],
-    ['Shop Paid', moneyPreview(s.shopPaidMinor, dec, cc)],
+    ['Paid', moneyPreview(s.paidMinor ?? s.shopPaidMinor, dec, cc)],
     ['Credit', moneyPreview(s.creditMinor, dec, cc)],
+    ['Pending', moneyPreview(s.pendingMinor ?? s.payableMinor, dec, cc)],
     ['Commission', moneyPreview(s.commissionMinor, dec, cc)],
-    ['Payable', moneyPreview(s.payableMinor, dec, cc)],
   ];
   for (const [label, value] of summaryRows) {
     const cell = document.createElement('div');
@@ -756,6 +985,20 @@ function summaryCommissionMinor(entry, riderUserId) {
   return 0;
 }
 
+function eachDateInclusive(from, to, limit = 62) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return [];
+  const start = from <= to ? from : to;
+  const end = from <= to ? to : from;
+  const out = [];
+  const cursor = new Date(`${start}T00:00:00Z`);
+  const last = new Date(`${end}T00:00:00Z`);
+  while (cursor <= last && out.length < limit) {
+    out.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return out;
+}
+
 function summaryDatesInRange() {
   const from = batchDateFrom() || batchDateTo();
   const to = batchDateTo();
@@ -770,8 +1013,14 @@ function summaryDatesInRange() {
   for (const date of snapshot.deliveredBusinessDates || []) consider(date);
   for (const date of snapshot.settlementDates || []) consider(date);
   for (const order of snapshot.pending || []) consider(order.businessDate);
-  // Always include the settlement "to" day so the selected day still loads.
+  // Always include the selected endpoints so an empty shift/day still loads cleanly.
+  consider(from);
   consider(to);
+  // If the range is short and activity dates are sparse, still walk the calendar
+  // so in-range delivery days are not skipped when snapshot lists lag.
+  if (dateSet.size <= 1) {
+    for (const date of eachDateInclusive(from || to, to, 14)) consider(date);
+  }
   return [...dateSet].sort();
 }
 
@@ -781,6 +1030,9 @@ function emptyRiderOverview(currencyCode = 'BHD', currencyDecimals = 3) {
     totalDeliveredMinor: 0,
     directShopPaidMinor: 0,
     customerCreditAllocatedMinor: 0,
+    cashWithRiderMinor: 0,
+    settledBillCount: 0,
+    bills: [],
     currencyCode,
     currencyDecimals,
   };
@@ -799,12 +1051,17 @@ function mergeRiderDayPreviews(previews) {
   let accrualAmount = 0;
   let accrualPaid = true;
   let hasAccrual = false;
+  const bills = [];
+  const pendingOrders = [];
+  const seenBills = new Set();
   for (const preview of usable) {
     const ov = preview.overview || emptyRiderOverview();
     overview.totalDeliveredBills += Number(ov.totalDeliveredBills || 0);
     overview.totalDeliveredMinor += Number(ov.totalDeliveredMinor || 0);
     overview.directShopPaidMinor += Number(ov.directShopPaidMinor || 0);
     overview.customerCreditAllocatedMinor += Number(ov.customerCreditAllocatedMinor || 0);
+    overview.cashWithRiderMinor += Number(ov.cashWithRiderMinor || 0);
+    overview.settledBillCount += Number(ov.settledBillCount || 0);
     if (ov.currencyCode) overview.currencyCode = ov.currencyCode;
     if (Number.isInteger(ov.currencyDecimals)) overview.currencyDecimals = ov.currencyDecimals;
     grossMinor += Number(preview.grossMinor || 0);
@@ -814,16 +1071,42 @@ function mergeRiderDayPreviews(previews) {
       accrualAmount += Number(preview.accrual.amountMinor || 0);
       if (!preview.accrual.paid) accrualPaid = false;
     }
+    const dayBills =
+      (Array.isArray(preview.bills) && preview.bills) ||
+      (Array.isArray(ov.bills) && ov.bills) ||
+      [];
+    for (const bill of dayBills) {
+      const key = bill.orderId || `${bill.orderNumber}:${bill.businessDate || preview.businessDate}`;
+      if (seenBills.has(key)) continue;
+      seenBills.add(key);
+      bills.push({
+        ...bill,
+        businessDate: bill.businessDate || preview.businessDate || '',
+      });
+    }
+    for (const order of preview.orders || []) {
+      pendingOrders.push({
+        ...order,
+        businessDate: order.businessDate || preview.businessDate || '',
+      });
+    }
   }
+  bills.sort((a, b) => {
+    const dateCmp = String(a.businessDate || '').localeCompare(String(b.businessDate || ''));
+    if (dateCmp) return dateCmp;
+    return String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''));
+  });
+  overview.bills = bills;
   return {
     riderUserId: first.riderUserId,
     businessDate: `${batchDateFrom() || batchDateTo()}…${batchDateTo()}`,
     currencyCode: overview.currencyCode,
     currencyDecimals: overview.currencyDecimals,
     overview,
+    bills,
     invoiceCount,
     grossMinor,
-    orders: [],
+    orders: pendingOrders,
     accrual: hasAccrual
       ? { amountMinor: accrualAmount, paid: accrualPaid }
       : null,
@@ -906,7 +1189,11 @@ void (async () => {
     $('batch-panel').hidden = !isCommissionAdmin;
     $('batch-history-panel').hidden = !isCommissionAdmin;
     $('shift-panel').hidden = !isCommissionAdmin;
-    if (isCommissionAdmin) { batchDayDefault(); await loadTenderBanks(); void loadShiftStatus(); }
+    if (isCommissionAdmin) {
+      batchDayDefault();
+      await loadTenderBanks();
+      await loadShiftStatus();
+    }
     await loadShopName();
     await refresh();
   } catch { notice('Could not verify your session.', 'bad'); }
@@ -943,13 +1230,22 @@ function todayIsoDate() {
     String(local.getDate()).padStart(2,'0')].join('-');
 }
 
-function batchDayDefault() {
-  // Do not assume yesterday is the only date eligible for collection.
-  // Once the selected rider's pending dates load, select their oldest date.
-  const today = todayIsoDate();
-  if ($('batch-day-from')) $('batch-day-from').value = today;
-  $('batch-day').value = today;
+let businessDateRangeTouched = false;
+
+function applyBusinessDateRange(day, { force = false } = {}) {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  if (businessDateRangeTouched && !force) return false;
+  if ($('batch-day-from')) $('batch-day-from').value = day;
+  if ($('batch-day')) $('batch-day').value = day;
   syncHistoryRangeFromBusinessDates();
+  return true;
+}
+
+function batchDayDefault() {
+  // Prefer the open POS shift date; fall back to today until shift status loads.
+  const today = todayIsoDate();
+  applyBusinessDateRange(today, { force: true });
+  businessDateRangeTouched = false;
 }
 
 function syncHistoryRangeFromBusinessDates() {
@@ -1007,6 +1303,24 @@ function renderPaymentHistoryCard(entry) {
     version: 0,
     note: '',
   };
+  const dec = entry.currencyDecimals;
+  const cc = entry.currencyCode;
+  const historyBills = Array.isArray(entry.orders)
+    ? entry.orders.map((inv) =>
+        mapPaymentBill(inv, {
+          businessDate: entry.businessDate || '',
+          currencyCode: cc || 'BHD',
+          currencyDecimals: dec ?? 3,
+          settled: true,
+        })
+      )
+    : [];
+  const shopPaidMinor = Number.isSafeInteger(entry.directShopPaidMinor)
+    ? Number(entry.directShopPaidMinor)
+    : historyBills.reduce((s, b) => s + Number(b.shopPaidMinor || 0), 0);
+  const creditMinor = Number.isSafeInteger(entry.customerCreditAllocatedMinor)
+    ? Number(entry.customerCreditAllocatedMinor)
+    : historyBills.reduce((s, b) => s + Number(b.creditMinor || 0), 0);
   const card = element('article', 'cash-collection-card');
   const head = element('div', 'cash-collection-card-head');
   head.append(
@@ -1014,28 +1328,30 @@ function renderPaymentHistoryCard(entry) {
     element(
       'time',
       '',
-      `${entry.invoiceCount} bill${entry.invoiceCount === 1 ? '' : 's'}${
+      `${entry.invoiceCount} bill${entry.invoiceCount === 1 ? '' : 's'} · Settled${
         entry.confirmedAt ? ` · ${new Date(entry.confirmedAt).toLocaleString()}` : ''
       }`
     )
   );
   card.append(head);
-  const metrics = element('div', 'cash-collection-metrics');
+  const metrics = element('div', 'cash-collection-metrics cash-collection-metrics--history');
   const cells = [
     [
-      'Payable',
-      moneyLabel(entry.grossMinor, entry.currencyDecimals, entry.currencyCode),
+      'Cash settled',
+      moneyLabel(entry.grossMinor, dec, cc),
       Number(entry.commissionMinor) > 0
-        ? `Comm. ${moneyLabel(entry.commissionMinor, entry.currencyDecimals, entry.currencyCode)}`
+        ? `Comm. ${moneyLabel(entry.commissionMinor, dec, cc)}`
         : '',
     ],
-    ['Cash', moneyLabel(tender.cashMinor, entry.currencyDecimals, entry.currencyCode), ''],
+    ['Shop Paid', moneyLabel(shopPaidMinor, dec, cc), ''],
+    ['Credit', moneyLabel(creditMinor, dec, cc), ''],
+    ['Cash tender', moneyLabel(tender.cashMinor, dec, cc), ''],
     [
       'Bank',
-      moneyLabel(tender.bankMinor, entry.currencyDecimals, entry.currencyCode),
+      moneyLabel(tender.bankMinor, dec, cc),
       tender.note || '',
     ],
-    ['Net received', moneyLabel(entry.shopCashMinor, entry.currencyDecimals, entry.currencyCode), 'Settled'],
+    ['Net received', moneyLabel(entry.shopCashMinor, dec, cc), 'Settled'],
   ];
   for (const [label, value, note] of cells) {
     const cell = element('div', 'cash-metric');
@@ -1045,7 +1361,7 @@ function renderPaymentHistoryCard(entry) {
   }
   card.append(metrics);
   const breakdown = element('details', 'cash-history-breakdown');
-  breakdown.append(element('summary', '', `View ${entry.invoiceCount} invoice details`));
+  breakdown.append(element('summary', '', `View ${entry.invoiceCount} settled bill details`));
   breakdown.append(
     element(
       'p',
@@ -1054,20 +1370,16 @@ function renderPaymentHistoryCard(entry) {
         'Commission is recorded at settlement level; no invoice split is assumed.'
     )
   );
-  for (const inv of entry.orders || []) {
-    const invoice = element('div', 'cash-bill-line');
-    const billHead = element('div', 'cash-bill-line-head');
-    billHead.append(
-      element('strong', '', inv.orderNumber),
-      element('strong', '', money(inv.amountMinor, entry.currencyDecimals, entry.currencyCode))
-    );
-    invoice.append(billHead, invoiceDetails(inv, entry.currencyCode, entry.currencyDecimals, true));
-    breakdown.append(invoice);
-  }
-  if (!Array.isArray(entry.orders)) {
+  if (historyBills.length) {
+    const sectionsHost = element('div', 'cash-bill-groups-inner');
+    appendPaymentSections(sectionsHost, historyBills, dec ?? 3, cc || 'BHD');
+    breakdown.append(sectionsHost);
+  } else if (!Array.isArray(entry.orders)) {
     breakdown.append(
       element('p', 'cash-bill-footnote', 'Invoice details unavailable for this older history record.')
     );
+  } else {
+    breakdown.append(element('p', 'cash-bill-footnote', 'No invoice lines on this settlement.'));
   }
   card.append(breakdown);
   if (isCommissionAdmin) {
@@ -1210,17 +1522,24 @@ function renderRiderDates() {
     const b=element('button','cash-day-chip',`${date} · ${count}`);
     b.type='button';b.setAttribute('aria-pressed',String(date===$('batch-day').value));
     b.addEventListener('click',()=>{
+      businessDateRangeTouched = true;
       syncBatchDateRange(date);
       resetBatchDecision();
       renderRiderDates();
-      void loadBatch();
+      void Promise.all([loadBatch(), loadRiderDaySummaries()]);
     });
     host.append(b);
   }
 }
 function selectPendingDayForRider(){
   const days=riderPendingDays(selectedRiderId);
-  if (days.length) syncBatchDateRange(days[0][0]);
+  if (days.length) {
+    // Keep the open shift/range unless the rider has pending cash outside it.
+    const inRange = days.filter(([date]) => dateInBatchRange(date));
+    const pick = (inRange[0] || days[0])[0];
+    if (!dateInBatchRange(pick)) businessDateRangeTouched = true;
+    syncBatchDateRange(pick);
+  }
   renderRiderDates();
 }
 let activeShift=null;
@@ -1236,6 +1555,8 @@ async function loadShiftStatus(){
       $('shift-close').disabled=false; $('shift-open').disabled=true;
       // Suggest the shop-local calendar date for a new shift, never change rider collection date.
       $('shift-next-date').value=suggested;
+      // Delivery boy summary/bills follow the open shift until the user picks another range.
+      applyBusinessDateRange(activeShift.businessDate);
     } else {
       el.textContent='No open POS shift. Admin can open a shift for new Sales orders. Previous rider collections remain accessible.';
       $('shift-close').disabled=true; $('shift-open').disabled=false;
@@ -1729,12 +2050,8 @@ async function loadBatch() {
         batchClosing = {error:error.message};
       }
     }
-    if (rider) {
-      riderDaySummaries.set(rider, {
-        preview: result.preview || null,
-        closing: batchClosing,
-      });
-    }
+    // Keep multi-day rider summaries authoritative for the Delivery Boy table.
+    // Collection preview stays on batchSnapshot for the selected settlement day.
     renderBatch();
     showRiders();
     const available=batchAvailable(result.preview);
@@ -1818,6 +2135,7 @@ async function confirmBatch() {
   }
 }
 function onBatchDateChange() {
+  businessDateRangeTouched = true;
   syncBatchDateRange($('batch-day').value);
   resetBatchDecision();
   renderRiderDates();

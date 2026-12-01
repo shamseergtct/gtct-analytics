@@ -786,27 +786,57 @@ function applyStatus(shopId, row) {
     // Nothing local to apply yet (still claimed/available).
     return true;
   }
+  const db = getDb();
+  // Shop already released the rider — never recreate the claim from a stale cloud deliver.
+  const localClaim = db
+    .prepare(
+      `SELECT driver_user_id FROM order_delivery_claims WHERE shop_id = ? AND order_id = ?`
+    )
+    .get(shopId, orderId);
+  if (!localClaim) {
+    const shopReleased = db
+      .prepare(
+        `SELECT 1 AS ok FROM delivery_release_requests
+         WHERE shop_id = ? AND order_id = ? AND status = 'APPROVED' LIMIT 1`
+      )
+      .get(shopId, orderId);
+    if (shopReleased || String(row.status || "").toUpperCase() === "AVAILABLE") {
+      return true;
+    }
+  }
   const driverUserId = resolveClaimedDriver(shopId, row);
   if (!driverUserId) return false;
-  // Ensure claim exists before lifecycle update.
-  applyClaim(shopId, row);
-  const db = getDb();
+  // Only create a missing claim when the shop still has one / never released.
+  if (!localClaim) applyClaim(shopId, row);
   const local = readDeliveryLifecycle(db, shopId, orderId, true);
   if (local.status === cloudStatus) return true;
   if (local.status !== "PENDING") return true;
+  // Require an active local claim owned by this driver before marking delivered.
+  const owned = db
+    .prepare(
+      `SELECT 1 AS ok FROM order_delivery_claims
+       WHERE shop_id = ? AND order_id = ? AND driver_user_id = ?`
+    )
+    .get(shopId, orderId, driverUserId);
+  if (!owned) return true;
   const action = cloudStatus === "DELIVERED" ? "DELIVERED" : "REQUEST_CANCEL";
   const note =
     cloudStatus === "CANCEL_REQUESTED"
       ? String(life.reason || "Cancelled via cloud delivery app").slice(0, 400)
       : "";
-  markDeliveryLifecycle(
-    shopId,
-    orderId,
-    action,
-    local.version,
-    note,
-    cloudDriverActor(driverUserId)
-  );
+  try {
+    markDeliveryLifecycle(
+      shopId,
+      orderId,
+      action,
+      local.version,
+      note,
+      cloudDriverActor(driverUserId)
+    );
+  } catch (err) {
+    if (err?.code === "ORDER_NOT_OWNED") return true;
+    throw err;
+  }
   return true;
 }
 

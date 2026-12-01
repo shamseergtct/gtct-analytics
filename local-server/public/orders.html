@@ -11,7 +11,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/orders.css" />
-    <link rel="stylesheet" href="/monitor.css?v=board-compact1" />
+    <link rel="stylesheet" href="/monitor.css?v=board-tools2" />
   </head>
   <body>
     <section id="login-view" class="view login-view" hidden>
@@ -82,7 +82,11 @@
           </div>
           <div id="type-tabs" class="chips orders-type-tabs" role="tablist" aria-label="Order types"></div>
           <div class="orders-tools">
-            <input id="order-search" type="search" placeholder="Search invoice, token, customer" aria-label="Search invoice, token or customer" />
+            <label class="orders-token-box" for="order-token">
+              <span>Token</span>
+              <input id="order-token" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="All" aria-label="Exact token number" />
+            </label>
+            <input id="order-search" type="search" placeholder="Search invoice, customer, phone, C-number" aria-label="Search invoice, customer, phone or customer number" />
             <div class="orders-period-tools">
               <label class="orders-sort-label" for="order-period">
                 Period
@@ -124,6 +128,15 @@
             </div>
           </div>
           <div id="orders-board-panel" class="orders-board-panel" hidden>
+            <div id="board-summary" class="board-summary" aria-label="Board summary">
+              <div id="board-lanes" class="board-lanes" role="group" aria-label="Filter by status"></div>
+              <span id="board-unpaid" class="board-unpaid" hidden></span>
+              <label class="board-hide-done" for="board-hide-done">
+                <span>Hide finished</span>
+                <input id="board-hide-done" type="checkbox" role="switch" />
+              </label>
+              <span id="board-updated" class="board-updated"></span>
+            </div>
             <div id="orders-board" class="monitor-list" aria-live="polite"></div>
             <div class="orders-pager">
               <button type="button" id="board-page-prev" class="btn ghost">Previous</button>
@@ -144,7 +157,8 @@
         <div id="detail-body"></div>
       </form>
     </dialog>
-    <script type="module" src="/orders.js"></script>
+    <script defer src="/caller-bar.js?v=1"></script>
+    <script type="module" src="/orders.js?v=board-tools2"></script>
       <script defer src="/scroll-nav.js"></script>
     <script defer src="/page-nav.js"></script>
   </body>

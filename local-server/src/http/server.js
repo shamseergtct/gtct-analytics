@@ -108,6 +108,7 @@ import {
   updateCustomerProfile,
   addCustomerAddress,
   updateCustomerAddressById,
+  removeCustomerAddress,
   exportCustomersCsv,
   importCustomersCsv,
 } from "../services/customers.js";
@@ -116,6 +117,7 @@ import {
   recordIncomingCaller,
   clearLatestCaller,
 } from "../services/callerId.js";
+import { getCallerIdAgentStatus, restartCallerIdAgent } from "../services/callerIdAgent.js";
 import { isLoopbackRemote } from "../netPolicy.js";
 import {
   peekNextOrderNumber,
@@ -129,7 +131,7 @@ import {
   getDataCleaningSummary,
   runDataCleaning,
 } from "../services/dataCleaning.js";
-import { listOrderRegister, getOrderRegisterDetail } from "../services/orderRegister.js";
+import { listOrderRegister, getOrderRegisterDetail, countOrdersByType } from "../services/orderRegister.js";
 import { voidUnpaidTestOrder } from "../services/orderVoid.js";
 import {
   getBusinessShift,
@@ -160,7 +162,10 @@ import {
   approveSplitCredit,
   rejectSplitCredit,
 } from "../services/deliverySplitReview.js";
-import { decideReleaseRequest } from "../services/deliveryReleaseRequests.js";
+import {
+  decideReleaseRequest,
+  shopReleaseDeliveryClaim,
+} from "../services/deliveryReleaseRequests.js";
 import { getDb } from "../db/db.js";
 import { markDeliveryPayment } from '../services/deliveryPaymentReports.js';
 import { listDeliveryCashHandovers, confirmDeliveryCashHandover }
@@ -182,6 +187,7 @@ import {
 import {
   processAllPending,
   confirmJob,
+  settlePrintJob,
   requestReprint,
 } from "../print/dispatcher.js";
 import { renderTicketText } from "../print/ticketFormat.js";
@@ -1210,6 +1216,18 @@ export function createServer(config) {
         return;
       }
 
+      // Caller ID modem listener status / restart (admin, Shop Settings).
+      if (method === "GET" && path === "/v1/caller-id/agent") {
+        if (!requireAuth(req, res, config, ["admin"])) return;
+        sendJson(res, 200, getCallerIdAgentStatus());
+        return;
+      }
+      if (method === "POST" && path === "/v1/caller-id/agent/restart") {
+        if (!requireAuth(req, res, config, ["admin"])) return;
+        sendJson(res, 200, restartCallerIdAgent());
+        return;
+      }
+
       if (method === "POST" && path === "/v1/caller-id/clear") {
         if (!requireAuth(req, res, config)) return;
         sendJson(res, 200, clearLatestCaller(config.testTenantId));
@@ -1324,6 +1342,25 @@ export function createServer(config) {
               detail: { customerId: customer.customerId },
             });
             sendJson(res, 201, { customer });
+          } catch (err) {
+            sendJson(res, err.status || 400, { error: err.message });
+          }
+          return;
+        }
+        if (isAddress && method === "DELETE" && addressId) {
+          const auth = requireAuth(req, res, config);
+          if (!auth || forbidUnless(auth, res, "customers.manage")) return;
+          try {
+            const customer = removeCustomerAddress(config.testTenantId, customerId, addressId);
+            recordAudit({
+              actorRole: auth.role,
+              actorUserId: auth.userId || "",
+              action: "customer.address_remove",
+              entityType: "shop_customer",
+              entityId: customer.customerId,
+              detail: { customerId: customer.customerId, addressId },
+            });
+            sendJson(res, 200, { customer });
           } catch (err) {
             sendJson(res, err.status || 400, { error: err.message });
           }
@@ -2700,7 +2737,12 @@ export function createServer(config) {
         }
         try {
           if (path === "/v1/order-register") {
-            sendJson(res, 200, listOrderRegister(config.testTenantId, url.searchParams));
+            const register = listOrderRegister(config.testTenantId, url.searchParams);
+            // Type tab counts (read-only) when the Orders list asks for them.
+            if (url.searchParams.get("counts") === "1") {
+              register.typeCounts = countOrdersByType(config.testTenantId, url.searchParams);
+            }
+            sendJson(res, 200, register);
             return;
           }
           const orderId = decodeURIComponent(path.slice("/v1/order-register/".length));
@@ -2853,6 +2895,17 @@ export function createServer(config) {
         try {
           const body = await readBody(req);
           const orderId = decodeURIComponent(releaseMatch[1]);
+          // Shop-initiated release (no rider request): body.action === 'SHOP_RELEASE'.
+          if (String(body.action || '').toUpperCase() === 'SHOP_RELEASE') {
+            const result = shopReleaseDeliveryClaim(
+              config.testTenantId,
+              orderId,
+              auth,
+              body.note || ''
+            );
+            sendJson(res, 200, { ok: true, ...result });
+            return;
+          }
           const result = decideReleaseRequest(config.testTenantId, orderId, body, auth);
           sendJson(res,200,{ ok:true, ...result });
         } catch(err) { sendJson(res,err.status || 400,{error:err.message,code:err.code}); }
@@ -3478,6 +3531,48 @@ export function createServer(config) {
             return;
           }
           const job = confirmJob(jobId, body.note);
+          sendJson(res, 200, { job });
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message });
+        }
+        return;
+      }
+
+      // Settle/ignore a failed (or attention) job without reprinting — clears the badge.
+      if (
+        method === "POST" &&
+        path.startsWith("/v1/print-jobs/") &&
+        path.endsWith("/settle")
+      ) {
+        const auth = requireAuth(req, res, config, ["admin"]);
+        if (!auth) return;
+        const jobId = decodeURIComponent(
+          path.slice("/v1/print-jobs/".length, -"/settle".length)
+        );
+        const body = await readBody(req).catch(() => ({}));
+        try {
+          const existing = getPrintJob(jobId);
+          if (!existing || existing.tenant_id !== config.testTenantId) {
+            sendJson(res, 404, { error: "Job not found" });
+            return;
+          }
+          const job = settlePrintJob(
+            jobId,
+            body.note ||
+              "Settled by operator — print issue ignored (not a physical print)."
+          );
+          recordAudit({
+            actorRole: auth.role,
+            actorUserId: auth.userId || "",
+            action: "print.job.settle",
+            entityType: "print_job",
+            entityId: jobId,
+            detail: {
+              fromStatus: existing.status,
+              toStatus: job.status,
+              orderId: existing.order_id,
+            },
+          });
           sendJson(res, 200, { job });
         } catch (err) {
           sendJson(res, err.status || 400, { error: err.message });

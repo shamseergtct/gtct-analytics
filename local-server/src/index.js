@@ -9,6 +9,8 @@ import { repairStations } from "./services/stations.js";
 import { startTestAutoBackups } from "./backup/testBackup.js";
 import { recordTestBackupAttempt } from "./backup/testBackupManagement.js";
 import { startCloudDeliveryBridgeLoop } from "./services/cloudDeliveryBridge.js";
+import { startCallerIdAgent } from "./services/callerIdAgent.js";
+import { assignMissingCustomerNumbers } from "./services/customers.js";
 
 async function boot() {
   const config = loadConfig({ mode: "http" });
@@ -24,6 +26,9 @@ async function boot() {
   await runMigrations(getDb());
   stampMigratedTestDatabase(getDb(), config);
   seedIfEmpty(config);
+  // Customers without a permanent number (C-00001) get one now.
+  const numbered = assignMissingCustomerNumbers();
+  if (numbered) log.info("Customer numbers assigned", { count: numbered });
   const removedBrokenStations = repairStations();
   if (removedBrokenStations) {
     log.warn("Removed preparation stations saved without an id", { count: removedBrokenStations });
@@ -77,6 +82,9 @@ async function boot() {
     });
   }
 
+  // USB caller ID modem listener (Windows): runs hidden, managed by the POS.
+  const callerIdAgent = startCallerIdAgent();
+
   log.info("GTCT local server listening", {
     host: config.host,
     port: config.port,
@@ -94,6 +102,7 @@ async function boot() {
     log.info("Shutting down", { signal });
     dispatcher.stop();
     cloudBridge.stop();
+    callerIdAgent.stop();
     testBackups.stop();
     loopbackServer?.close();
     server.close(() => {

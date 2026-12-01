@@ -24,13 +24,15 @@ function formatTokenLabel(tokenNumber) {
   return String(Math.trunc(n)).padStart(3, "0");
 }
 
-/** Large centered token block for kitchen tickets and cashier invoices. */
+/** Large centered token + order type for kitchen tickets and cashier invoices. */
 function appendTokenBanner(lines, payload, width) {
   const token = formatTokenLabel(payload.tokenNumber);
-  if (!token) return;
+  const type = typeLabel(payload);
+  if (!token && !type) return;
   lines.push(line("=", width));
   lines.push("");
-  lines.push(center(`TOKEN ${token}`, width));
+  if (token) lines.push(center(`TOKEN ${token}`, width));
+  if (type) lines.push(center(type, width));
   lines.push("");
   lines.push(line("=", width));
 }
@@ -88,6 +90,7 @@ function appendServiceLines(lines, payload) {
     if (text) lines.push(`${label}: ${text.toUpperCase()}`);
   };
   push("CUSTOMER", payload.customerName);
+  push("CUSTOMER NO", payload.customerCode);
   push("PHONE", payload.customerPhone);
   push("BLOCK", payload.blockNumber);
   push("BUILDING", payload.buildingNumber);
@@ -171,8 +174,7 @@ function renderStationSlip(payload, width) {
   const fmt = (minor) => formatMoneyMinor(minor, moneyShop(payload));
   const lines = [
     payload.stationName,
-    pairColumns(`Order ${payload.orderNumber}`, typeLabel(payload), width),
-    pairColumns(`Server ${payload.serverName || ""}`, payload.terminalName || "", width),
+    `Order ${payload.orderNumber}`,
     pairColumns(date, time, width),
     payload.customerName,
     payload.customerPhone,
@@ -193,11 +195,7 @@ function renderStationSlip(payload, width) {
   }
   lines.push("");
   appendTokenBanner(lines, payload, width);
-  lines.push(
-    "",
-    center(`Printed On ${date} ${stamp}`, width),
-    center("TEST TICKET", width)
-  );
+  lines.push("", center(`Printed On ${date} ${stamp}`, width));
   return lines.join("\n");
 }
 
@@ -214,14 +212,11 @@ export function renderKitchenTicket(payload, options = {}) {
     payload.orderEdited && payload.updatedAt ? payload.updatedAt : payload.createdAt;
   const whenLabel = formatTicketTime(stampIso);
   const station = String(payload.stationName || "STATION").trim().toUpperCase();
-  const type = typeLabel(payload) || "ORDER";
   const customer = String(payload.customerName || "").trim();
 
   const lines = [];
   lines.push(center(headerName(payload), width));
   lines.push(center(station, width));
-  lines.push(line("=", width));
-  lines.push(center(type, width));
   appendTokenBanner(lines, payload, width);
   lines.push(pairColumns("Invoice", String(payload.orderNumber || ""), width));
   lines.push(pairColumns("Ticket", String(payload.ticketId || ""), width));
@@ -270,13 +265,12 @@ export function renderKitchenTicket(payload, options = {}) {
   }
 
   lines.push(line("-", width));
-  lines.push(center("TEST TICKET — NOT A BILL", width));
   lines.push("");
   return lines.join("\n");
 }
 
 /**
- * Render cashier receipt (complete order, synthetic TEST DATA only).
+ * Render cashier receipt (complete order).
  * Uses order-time billing snapshots when present on the payload.
  */
 function receiptColumns(left, right, width) {
@@ -299,6 +293,7 @@ function appendDeliveryAddress(lines, payload, width) {
     lines.push(text);
   };
   add("Customer: ", payload.customerName);
+  add("Customer No: ", payload.customerCode);
   add("Phone: ", payload.customerPhone);
   add("Building: ", payload.buildingNumber);
   add("Flat: ", payload.flatNumber);
@@ -336,7 +331,7 @@ export function renderCashierReceipt(payload, options = {}) {
   if ((payload.taxEnabled || receipt.showLegalName) && payload.shopLegalName) {
     supplierLine(payload.shopLegalName);
   }
-  lines.push(center(payload.taxEnabled ? "TEST VAT INVOICE" : "CASHIER TEST RECEIPT", width));
+  lines.push(center(payload.taxEnabled ? "VAT INVOICE" : "CASHIER RECEIPT", width));
   if (payload.addressText) supplierLine(payload.addressText);
   if (payload.phone) supplierLine(`Tel: ${payload.phone}`);
   if (receipt.showWhatsapp !== false && payload.whatsapp) {
@@ -351,10 +346,10 @@ export function renderCashierReceipt(payload, options = {}) {
   ) {
     supplierLine(`VAT Account No: ${payload.taxRegistrationNumber}`);
   }
-  lines.push(receiptColumns(`Order ${payload.orderNumber}`, typeLabel(payload), width));
+  lines.push(`Order ${payload.orderNumber}`);
   appendTokenBanner(lines, payload, width);
-  if (payload.serverName || payload.terminalName) {
-    lines.push(receiptColumns(payload.serverName ? `Server ${payload.serverName}` : "", payload.terminalName || "", width));
+  if (payload.terminalName) {
+    lines.push(payload.terminalName);
   }
   const stamp = formatTicketTime(payload.createdAt);
   const [date, time] = stamp.split(" ");
@@ -532,13 +527,10 @@ export function renderCashierReceipt(payload, options = {}) {
   if (payload.receiptFooter) {
     lines.push(center(String(payload.receiptFooter), width));
   }
-  lines.push(center("TEST DATA — NOT A CUSTOMER BILL", width));
   if (payload.paymentConfirmed) {
     lines.push(center("PAYMENT CONFIRMED", width));
   } else if (!payload.taxEnabled) {
     lines.push(center("NO TAXES / PAYMENTS", width));
-  } else {
-    lines.push(center("NO PAYMENTS — TEST ONLY", width));
   }
   lines.push("");
   return lines.join("\n");

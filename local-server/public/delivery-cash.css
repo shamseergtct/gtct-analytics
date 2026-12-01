@@ -86,11 +86,59 @@
   border-collapse:collapse;
   font-size:.82rem;
 }
-.cash-bills-table col.col-bill { width:22%; }
-.cash-bills-table col.col-token { width:10%; }
-.cash-bills-table col.col-amount { width:20%; }
-.cash-bills-table col.col-commission { width:20%; }
-.cash-bills-table col.col-customer { width:28%; }
+.cash-bills-table--detail { min-width:980px; }
+.cash-bills-table col.col-bill { width:18%; }
+.cash-bills-table col.col-token { width:8%; }
+.cash-bills-table col.col-amount { width:12%; }
+.cash-bills-table col.col-shop { width:12%; }
+.cash-bills-table col.col-credit { width:11%; }
+.cash-bills-table col.col-cash { width:11%; }
+.cash-bills-table col.col-status { width:14%; }
+.cash-bills-table col.col-commission { width:12%; }
+.cash-bills-table col.col-customer { width:14%; }
+.cash-bill-section {
+  border:1px solid #e4ebf4;
+  border-radius:10px;
+  overflow:hidden;
+  background:#fff;
+  margin-top:10px;
+}
+.cash-bill-section-head {
+  display:flex;
+  justify-content:space-between;
+  align-items:baseline;
+  gap:10px;
+  padding:10px 14px;
+  border-bottom:1px solid #e4ebf4;
+  background:#f8fafc;
+}
+.cash-bill-section-head strong {
+  font-size:.82rem;
+  letter-spacing:.04em;
+  text-transform:uppercase;
+  color:#17345a;
+}
+.cash-bill-section-head span {
+  font-size:.78rem;
+  font-weight:700;
+  color:#5f738c;
+  font-variant-numeric:tabular-nums;
+}
+.cash-bill-section.is-paid .cash-bill-section-head {
+  background:#eef9f2;
+  border-bottom-color:#d5ecdf;
+}
+.cash-bill-section.is-paid .cash-bill-section-head strong { color:#166534; }
+.cash-bill-section.is-credit .cash-bill-section-head {
+  background:#f4effc;
+  border-bottom-color:#e4dcf5;
+}
+.cash-bill-section.is-credit .cash-bill-section-head strong { color:#6d28d9; }
+.cash-bill-section.is-pending .cash-bill-section-head {
+  background:#fff8ef;
+  border-bottom-color:#f0e0c4;
+}
+.cash-bill-section.is-pending .cash-bill-section-head strong { color:#b45309; }
 .cash-bills-table thead {
   color:#5f738c;
   font-size:.65rem;
@@ -124,10 +172,42 @@
 .cash-bills-table .col-amount {
   text-align:right !important;
   padding-left:10px !important;
-  padding-right:20px !important;
+  padding-right:16px !important;
   font-variant-numeric:tabular-nums;
   white-space:nowrap;
   background:#f3faf6;
+}
+.cash-bills-table .col-shop {
+  text-align:right !important;
+  padding-left:10px !important;
+  padding-right:16px !important;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+  background:#eaf3fc;
+  color:#0b6bcb;
+}
+.cash-bills-table .col-credit {
+  text-align:right !important;
+  padding-left:10px !important;
+  padding-right:16px !important;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+  background:#f4effc;
+  color:#6d28d9;
+}
+.cash-bills-table .col-cash {
+  text-align:right !important;
+  padding-left:10px !important;
+  padding-right:16px !important;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+  background:#eef8f3;
+  color:#047857;
+}
+.cash-bills-table .col-status {
+  text-align:center !important;
+  white-space:nowrap;
+  background:#f7fafc;
 }
 .cash-bills-table .col-commission {
   text-align:right !important;
@@ -145,9 +225,53 @@
   word-break:break-word;
   background:#f7f4ff;
 }
+.cash-bill-tags {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+  justify-content:center;
+}
+.cash-bill-status {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:4.2rem;
+  padding:3px 8px;
+  border-radius:999px;
+  font-size:.66rem;
+  font-weight:750;
+  letter-spacing:.02em;
+  background:#eef2f7;
+  color:#4b6078;
+}
+.cash-bill-status.is-settled {
+  background:#dcfce7;
+  color:#166534;
+}
+.cash-bill-status.is-shop {
+  background:#dbeafe;
+  color:#1d4ed8;
+}
+.cash-bill-status.is-credit {
+  background:#ede9fe;
+  color:#6d28d9;
+}
+.cash-bill-status.is-cash {
+  background:#d1fae5;
+  color:#047857;
+}
+.cash-bill-status.is-open {
+  background:#eef2f7;
+  color:#4b6078;
+}
+.cash-bills-table tr.is-settled .col-status { background:#f0fdf4; }
 .cash-bills-table thead .col-bill { background:#f4f7fb; }
 .cash-bills-table thead .col-token { background:#e4eef8; }
 .cash-bills-table thead .col-amount { background:#e7f5ee; }
+.cash-bills-table thead .col-shop { background:#dceaf8; }
+.cash-bills-table thead .col-credit { background:#ebe4f8; }
+.cash-bills-table thead .col-cash { background:#d9f0e5; }
+.cash-bills-table thead .col-status { background:#e8eef5; }
 .cash-bills-table thead .col-commission { background:#f8eedc; }
 .cash-bills-table thead .col-customer { background:#eee8fa; }
 .cash-bills-table tfoot td {
@@ -161,6 +285,10 @@
 .cash-bills-table tfoot .col-bill { background:#eef2f7; }
 .cash-bills-table tfoot .col-token { background:#e4eef8; }
 .cash-bills-table tfoot .col-amount { background:#dff3e9; }
+.cash-bills-table tfoot .col-shop { background:#d5e7f7; }
+.cash-bills-table tfoot .col-credit { background:#e4dcf5; }
+.cash-bills-table tfoot .col-cash { background:#cfeedf; }
+.cash-bills-table tfoot .col-status { background:#e4ebf3; }
 .cash-bills-table tfoot .col-commission { background:#f3e6d0; }
 .cash-bills-table tfoot .col-customer { background:#e8e2f5; }
 .cash-collection-cards { display:grid; gap:12px; padding:14px 16px 16px; }
@@ -169,6 +297,10 @@
 .cash-collection-card-head strong { font-size:.95rem; color:#17345a; }
 .cash-collection-card-head time { font-size:.75rem; color:var(--muted); }
 .cash-collection-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.cash-collection-metrics--history { grid-template-columns:repeat(6,minmax(0,1fr)); }
+@media (max-width:1100px) {
+  .cash-collection-metrics--history { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
 .cash-metric { min-width:0; }
 .cash-metric span { display:block; font-size:.65rem; font-weight:750; letter-spacing:.04em; text-transform:uppercase; color:#7a8ea3; margin-bottom:4px; }
 .cash-metric strong { display:block; font-size:.95rem; color:#152841; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
@@ -541,6 +673,16 @@
 .cash-print-slip .shop { text-align:center; font-weight:800; font-size:1rem; }
 .cash-print-slip .meta { text-align:center; color:#536f8c; margin:6px 0 10px; line-height:1.35; }
 .cash-print-slip .line { border-top:1px dashed #9eb4cc; margin:10px 0; }
+.cash-print-slip .section-h {
+  display:flex; justify-content:space-between; gap:8px; align-items:baseline;
+  margin:8px 0 2px; font-size:.72rem;
+}
+.cash-print-slip .section-h strong {
+  letter-spacing:.04em; text-transform:uppercase;
+}
+.cash-print-slip .section-h.is-paid strong { color:#166534; }
+.cash-print-slip .section-h.is-credit strong { color:#6d28d9; }
+.cash-print-slip .section-h.is-pending strong { color:#b45309; }
 .cash-print-slip .group-h {
   display:flex; justify-content:space-between; gap:8px;
   font-weight:750; font-size:.78rem; padding-bottom:4px; border-bottom:1px solid #cfdceb; margin-bottom:6px;

@@ -8,7 +8,7 @@ import { getOrderPrepProgress } from './prepBoard.js';
 import { readDeliveryPaymentReport } from './deliveryPaymentReports.js';
 import { readDeliveryLifecycle } from './deliveryLifecycle.js';
 import { readSplitReview } from './deliverySplitReview.js';
-import { readPendingReleaseRequest } from './deliveryReleaseRequests.js';
+import { readPendingReleaseRequest, releaseBlocker } from './deliveryReleaseRequests.js';
 
 /**
  * Stage-1 temporary: prep station screens are not in daily use yet.
@@ -66,6 +66,7 @@ export function readOrderOperationalState(db, shopId, order) {
       kitchenOkForDispatch &&
       isOpenTest
   );
+  const delivered = deliveryLifecycle?.status === 'DELIVERED';
   const dispatchStatus = isHandoff
     ? (ready ? 'COLLECTED' : kitchenOkForDispatch ? 'AWAITING_COLLECTION' : 'WAITING_FOR_KITCHEN')
     : !isDelivery ? 'NOT_APPLICABLE'
@@ -99,9 +100,20 @@ export function readOrderOperationalState(db, shopId, order) {
     dispatch: {
       status: dispatchStatus,
       ready,
-      canMarkReady: (isDelivery || isHandoff) && kitchenOkForDispatch && !ready && isOpenTest,
-      // Shop may reverse packing/collection until a rider claims (delivery only).
-      canUnmarkReady: (isDelivery || isHandoff) && ready && !deliveryClaim && isOpenTest,
+      canMarkReady: (isDelivery || isHandoff) && kitchenOkForDispatch && !ready && isOpenTest && !delivered,
+      // Pending again is allowed while Ready / rider-held; blocked after Delivered.
+      canUnmarkReady:
+        (isDelivery || isHandoff) &&
+        isOpenTest &&
+        !delivered &&
+        (ready || (isDelivery && Boolean(deliveryClaim))),
+      // Shop may release the rider without clearing Ready (order returns to the pool).
+      canReleaseRider:
+        isDelivery &&
+        isOpenTest &&
+        Boolean(deliveryClaim) &&
+        !delivered &&
+        !releaseBlocker(db, shopId, order.order_id),
       confirmedAt: ready ? confirmed.confirmed_at : null,
       revision,
       requirePrepFinished: REQUIRE_PREP_FINISHED_FOR_DISPATCH,
@@ -109,7 +121,11 @@ export function readOrderOperationalState(db, shopId, order) {
   };
 }
 
-/** Throws 409 ORDER_NOT_EDITABLE when record/dispatch state blocks edit. */
+/** Throws 409 ORDER_NOT_EDITABLE when record/dispatch state blocks edit.
+ * Paid / credit / partial allocations do NOT block edit — cashiers may change
+ * lines until Ready / collected / out with rider / delivered. Ready orders must
+ * be moved back to Pending before edit.
+ */
 export function assertOrderEditable(db, shopId, order) {
   if (order.status !== "OPEN") {
     throw Object.assign(new Error("Only open orders can be edited."), {
@@ -119,8 +135,17 @@ export function assertOrderEditable(db, shopId, order) {
   }
   const ops = readOrderOperationalState(db, shopId, order);
   const life = String(ops.deliveryLifecycle?.status || "");
+  const behavior = String(order.fulfillment_behavior || "").toUpperCase();
+  const isHandoff = ["TAKEAWAY", "COUNTER", "CAR_HOP"].includes(behavior);
+  const isDelivery = behavior === "DELIVERY";
   if (life === "DELIVERED" || ops.operationalStatus === "DELIVERY_DELIVERED") {
     throw Object.assign(new Error("Delivered orders cannot be edited."), {
+      status: 409,
+      code: "ORDER_NOT_EDITABLE",
+    });
+  }
+  if (isHandoff && (ops.dispatch?.ready || ops.operationalStatus === "COLLECTED")) {
+    throw Object.assign(new Error("Collected orders cannot be edited."), {
       status: 409,
       code: "ORDER_NOT_EDITABLE",
     });
@@ -142,5 +167,11 @@ export function assertOrderEditable(db, shopId, order) {
       status: 409,
       code: "ORDER_NOT_EDITABLE",
     });
+  }
+  if (isDelivery && ops.dispatch?.ready) {
+    throw Object.assign(
+      new Error("Ready for delivery — move back to Pending before editing."),
+      { status: 409, code: "ORDER_NOT_EDITABLE" }
+    );
   }
 }

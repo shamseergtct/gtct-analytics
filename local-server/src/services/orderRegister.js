@@ -5,6 +5,7 @@ import { getOrder } from "./orders.js";
 import { getOrderPayment } from "./settlements.js";
 import { readOrderOperationalState } from "./orderOperationalState.js";
 import { getBusinessShift } from "./businessShifts.js";
+import { customerCodeFor, parseCustomerCode } from "./customers.js";
 
 const BEHAVIORS = new Set(["COUNTER", "TAKEAWAY", "DELIVERY", "TABLE", "CAR_HOP"]);
 const DEFAULT_PAGE_SIZE = 40;
@@ -106,6 +107,7 @@ function summary(row) {
     fulfillmentBehavior: row.fulfillment_behavior || "",
     fulfillmentStatus: row.status || "",
     customerName: row.customer_name || "",
+    customerCode: customerCodeFor(row.tenant_id, row.customer_id),
     customerPhone: row.customer_phone || "",
     totalCents: Number(row.total_cents || 0),
     currencyCode: row.currency_code || "",
@@ -273,7 +275,19 @@ function filtersFrom(shopId, query) {
   } else if (sortRaw === "block-road") {
     sort = "block-road";
   }
+  // Exact token filter (Token box): "6" and "006" both mean token 6; anything else matches nothing.
+  const tokenRaw = clean(query.get("token"), 12);
+  let token = null;
+  let tokenInvalid = false;
+  if (tokenRaw) {
+    const digits = tokenRaw.replace(/^#/, "");
+    const n = /^\d{1,9}$/.test(digits) ? Number(digits) : NaN;
+    if (Number.isSafeInteger(n) && n > 0) token = n;
+    else tokenInvalid = true;
+  }
   return {
+    token,
+    tokenInvalid,
     behavior,
     orderTypeId: clean(query.get("orderTypeId"), 80),
     q: clean(query.get("q"), 80),
@@ -304,6 +318,12 @@ function whereClause(shopId, filters) {
   if (filters.orderTypeId) {
     clauses.push("o.order_type_id = ?");
     params.push(filters.orderTypeId);
+  }
+  if (filters.tokenInvalid) {
+    clauses.push("1 = 0");
+  } else if (filters.token != null) {
+    clauses.push("o.token_number = ?");
+    params.push(filters.token);
   }
   if (filters.block) {
     clauses.push("o.block_number = ?");
@@ -363,13 +383,19 @@ function whereClause(shopId, filters) {
         o.road_number LIKE ? ESCAPE '\\' OR
         o.building_number LIKE ? ESCAPE '\\'
       )`;
+      // "C-00004" finds that customer's orders by permanent customer number.
+      const customerNo = /^c/i.test(filters.q) ? parseCustomerCode(filters.q) : null;
+      const customerMatch = customerNo
+        ? " OR o.customer_id IN (SELECT customer_id FROM shop_customers WHERE shop_id = o.tenant_id AND customer_no = ?)"
+        : "";
       if (token.number != null) {
-        clauses.push(`(o.token_number = ? OR ${textMatch})`);
+        clauses.push(`(o.token_number = ? OR ${textMatch}${customerMatch})`);
         params.push(token.number);
       } else {
-        clauses.push(textMatch);
+        clauses.push(`(${textMatch}${customerMatch})`);
       }
       params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+      if (customerNo) params.push(customerNo);
     }
   }
   return { sql: clauses.join(" AND "), params };
@@ -511,4 +537,38 @@ export function getOrderRegisterDetail(shopId, orderId) {
       lineTotalCents: Number(line.line_total_cents || 0),
     })),
   };
+}
+
+
+/**
+ * Order counts per order type for the same period / search / token (type tabs).
+ * Read-only; ignores the selected type so every tab can show its own count.
+ */
+export function countOrdersByType(shopId, query) {
+  const q = new URLSearchParams(query);
+  q.delete("behavior");
+  q.delete("orderTypeId");
+  q.delete("block");
+  q.delete("road");
+  q.delete("building");
+  q.delete("addressLabel");
+  const filters = filtersFrom(shopId, q);
+  const where = whereClause(shopId, filters);
+  const rows = getDb()
+    .prepare(
+      `SELECT COALESCE(o.order_type_id, '') AS order_type_id, COALESCE(o.fulfillment_behavior, '') AS behavior,
+              COUNT(*) AS n
+       FROM orders o WHERE ${where.sql} GROUP BY o.order_type_id, o.fulfillment_behavior`
+    )
+    .all(...where.params);
+  let all = 0;
+  const byType = {};
+  const byBehavior = {};
+  for (const row of rows) {
+    const n = Number(row.n || 0);
+    all += n;
+    if (row.order_type_id) byType[row.order_type_id] = (byType[row.order_type_id] || 0) + n;
+    if (row.behavior) byBehavior[row.behavior] = (byBehavior[row.behavior] || 0) + n;
+  }
+  return { all, byType, byBehavior };
 }

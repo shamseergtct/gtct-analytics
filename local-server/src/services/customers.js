@@ -58,12 +58,72 @@ function mapAddress(row) {
   };
 }
 
+/** Permanent customer number as shown to staff: 12 -> "C-00012". */
+export function formatCustomerCode(no) {
+  const n = Number(no);
+  return Number.isInteger(n) && n > 0 ? `C-${String(n).padStart(5, "0")}` : "";
+}
+
+/** "C-00012", "c12", "12" -> 12 (null when the text is not a customer number). */
+export function parseCustomerCode(value) {
+  const m = String(value ?? "").trim().match(/^(?:c\s*-?\s*)?0*(\d{1,9})$/i);
+  return m ? Number(m[1]) : null;
+}
+
+/** Customer number for a saved customer id ("" when none). Numbers never change. */
+export function customerCodeFor(shopId, customerId) {
+  const id = String(customerId || "").trim();
+  if (!id) return "";
+  const row = getDb()
+    .prepare(`SELECT customer_no FROM shop_customers WHERE shop_id = ? AND customer_id = ?`)
+    .get(shopId, id);
+  return formatCustomerCode(row?.customer_no);
+}
+
+function nextCustomerNo(db, shopId) {
+  db.prepare(
+    `INSERT INTO shop_customer_counters (shop_id, last_no)
+     VALUES (?, (SELECT COALESCE(MAX(customer_no), 0) FROM shop_customers WHERE shop_id = ?))
+     ON CONFLICT(shop_id) DO NOTHING`
+  ).run(shopId, shopId);
+  db.prepare(`UPDATE shop_customer_counters SET last_no = last_no + 1 WHERE shop_id = ?`).run(shopId);
+  return db.prepare(`SELECT last_no FROM shop_customer_counters WHERE shop_id = ?`).get(shopId).last_no;
+}
+
+/**
+ * Give a permanent number to every customer that has none yet (oldest first).
+ * Runs at server start: covers customers added while an older version was
+ * running, and restored or imported databases. Existing numbers never change.
+ */
+export function assignMissingCustomerNumbers() {
+  const db = getDb();
+  let assigned = 0;
+  db.transaction(() => {
+    const rows = db
+      .prepare(
+        `SELECT shop_id, customer_id FROM shop_customers
+         WHERE customer_no IS NULL ORDER BY shop_id, created_at, customer_id`
+      )
+      .all();
+    const setNo = db.prepare(
+      `UPDATE shop_customers SET customer_no = ? WHERE shop_id = ? AND customer_id = ? AND customer_no IS NULL`
+    );
+    for (const row of rows) {
+      setNo.run(nextCustomerNo(db, row.shop_id), row.shop_id, row.customer_id);
+      assigned += 1;
+    }
+  })();
+  return assigned;
+}
+
 function mapCustomer(row, addresses = []) {
   if (!row) return null;
   const active = addresses.filter((item) => item.isActive);
   const preferred = active.find((item) => item.isDefault) || active[0] || null;
   return {
     customerId: row.customer_id,
+    customerNo: row.customer_no ?? null,
+    customerCode: formatCustomerCode(row.customer_no),
     name: row.name,
     phone: row.phone,
     buildingNumber: preferred ? preferred.buildingNumber : row.building_number || "",
@@ -139,6 +199,7 @@ export function getCustomerAddress(shopId, customerId, addressId) {
 export function searchCustomers(shopId, query) {
   const q = String(query ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
   if (!q) return [];
+  const codeNo = parseCustomerCode(q) ?? -1;
   const digits = q.replace(/\D/g, "");
   const key = digits.startsWith("00") ? digits.slice(2) : digits;
   const rows = getDb()
@@ -149,11 +210,12 @@ export function searchCustomers(shopId, query) {
            name LIKE ? ESCAPE '\\'
            OR phone LIKE ? ESCAPE '\\'
            OR (? != '' AND phone_key LIKE ? ESCAPE '\\')
+           OR customer_no = ?
          )
-       ORDER BY name COLLATE NOCASE
+       ORDER BY (customer_no = ?) DESC, name COLLATE NOCASE
        LIMIT 15`
     )
-    .all(shopId, likeContains(q), likeContains(q), key, key ? likeContains(key) : "");
+    .all(shopId, likeContains(q), likeContains(q), key, key ? likeContains(key) : "", codeNo, codeNo);
   const grouped = addressesByCustomer(
     shopId,
     rows.map((row) => row.customer_id)
@@ -167,9 +229,79 @@ function normalizePhoneKey(value) {
   return digits.startsWith("00") ? digits.slice(2) : digits;
 }
 
+/** Shop dialling code: the setting, else a guess from the shop currency. */
+const CURRENCY_DIAL_CODE = {
+  BHD: "973", SAR: "966", AED: "971", KWD: "965", OMR: "968", QAR: "974",
+  INR: "91", PKR: "92", LKR: "94", BDT: "880", NPR: "977", PHP: "63",
+  EGP: "20", JOD: "962", LBP: "961", GBP: "44", USD: "1", CAD: "1",
+  AUD: "61", MYR: "60", SGD: "65", IDR: "62", TRY: "90",
+};
+export function shopDialCode(shopId) {
+  try {
+    const row = getDb()
+      .prepare(`SELECT * FROM shop_settings WHERE shop_id = ?`)
+      .get(shopId);
+    const set = String(row?.phone_country_code || "").replace(/\D/g, "");
+    if (set) return set;
+    return CURRENCY_DIAL_CODE[String(row?.currency_code || "").toUpperCase()] || "";
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Exact/suffix phone match for caller ID screen-pop.
- * Tries full key, then last 8 digits (common local mobile length).
+ * Every full international form a written number could mean.
+ *  "+971 50 123 4567" / "00971501234567"  -> 971501234567 (dialled from abroad)
+ *  "050 123 4567" in a 971 shop             -> 971501234567 (local, trunk 0 removed)
+ *  "3612 3456" in a 973 shop                -> 97336123456  (local, no trunk 0)
+ *  "971501234567" (prefix lost by the line) -> kept as-is too
+ */
+export function phoneVariants(value, dialCode = "") {
+  const raw = String(value || "").trim();
+  let digits = raw.replace(/\D/g, "");
+  if (!digits) return [];
+  const out = new Set();
+  if (raw.startsWith("+")) {
+    out.add(digits);
+    return [...out];
+  }
+  if (digits.startsWith("00")) {
+    out.add(digits.slice(2));
+    return [...out];
+  }
+  const cc = String(dialCode || "").replace(/\D/g, "");
+  if (cc) {
+    const national = digits.replace(/^0+/, "");
+    if (national) out.add(cc + national);
+    if (digits.startsWith(cc) && digits.length >= cc.length + 7) out.add(digits);
+  }
+  // Long number without + / 00: may already be international.
+  if (!cc || digits.length >= 10) out.add(digits);
+  if (!cc) out.add(digits.replace(/^0+/, ""));
+  return [...out].filter((v) => v.length >= 5);
+}
+
+/** True when the caller is dialling from another country than the shop. */
+export function isInternationalCaller(value, dialCode = "") {
+  const cc = String(dialCode || "").replace(/\D/g, "");
+  if (!cc) return false;
+  const raw = String(value || "").trim();
+  const digits = raw.replace(/\D/g, "");
+  const intl = raw.startsWith("+") ? digits : digits.startsWith("00") ? digits.slice(2) : "";
+  return Boolean(intl) && !intl.startsWith(cc);
+}
+
+/** "+<digits>" for display when the number is (or becomes) international. */
+export function phoneE164(value, dialCode = "") {
+  const v = phoneVariants(value, dialCode);
+  return v.length ? `+${v[0]}` : "";
+}
+
+/**
+ * Caller ID screen-pop match, for local and international callers.
+ * Two numbers match when one of their full international forms is the same,
+ * so "+973 3612 3456", "0097336123456" and "36123456" (in a 973 shop) all
+ * find one customer, while "+44 20 3612 3456" does not.
  */
 export function findCustomerByPhone(shopId, phone) {
   const key = normalizePhoneKey(phone);
@@ -183,40 +315,37 @@ export function findCustomerByPhone(shopId, phone) {
   if (byExact) {
     return mapCustomer(byExact, listAddressRows(shopId, byExact.customer_id));
   }
-  const candidates = [];
-  if (key.length > 8) candidates.push(key.slice(-8));
-  // Incoming local number may be shorter than a stored international key.
+  const cc = shopDialCode(shopId);
+  const incoming = new Set(phoneVariants(phone, cc));
+  if (!incoming.size) return null;
+  // Narrow by the last 7 digits (every variant shares them), then compare fully.
+  const tail = key.slice(-7);
   const rows = db
     .prepare(
       `SELECT * FROM shop_customers
-       WHERE shop_id = ?
-         AND (
-           phone_key = ?
-           OR (? != '' AND phone_key LIKE ?)
-           OR (? != '' AND ? LIKE '%' || phone_key)
-         )
-       ORDER BY length(phone_key) DESC
-       LIMIT 5`
+       WHERE shop_id = ? AND phone_key LIKE ?
+       ORDER BY updated_at DESC
+       LIMIT 50`
     )
-    .all(
-      shopId,
-      key,
-      candidates[0] || "",
-      candidates[0] ? `%${candidates[0]}` : "",
-      key,
-      key
-    );
-  if (!rows.length) return null;
-  // Prefer unique strong matches only when ambiguous.
-  const strong = rows.filter(
-    (row) =>
-      row.phone_key === key ||
-      row.phone_key.endsWith(key) ||
-      key.endsWith(row.phone_key)
+    .all(shopId, `%${tail}`);
+  const matches = rows.filter((row) =>
+    phoneVariants(row.phone || row.phone_key, cc).some((v) => incoming.has(v))
   );
-  const row = (strong.length === 1 ? strong[0] : rows.length === 1 ? rows[0] : null);
-  if (!row) return null;
-  return mapCustomer(row, listAddressRows(shopId, row.customer_id));
+  if (matches.length >= 1) {
+    // Same person saved twice: the most recently updated customer wins.
+    const row = matches[0];
+    return mapCustomer(row, listAddressRows(shopId, row.customer_id));
+  }
+  if (cc) return null;
+  // No dialling code known: old suffix rule (shorter number of 7+ digits at the end).
+  const loose = rows.filter((row) => {
+    const a = row.phone_key.replace(/^0+/, "");
+    const b = key.replace(/^0+/, "");
+    const shorter = a.length <= b.length ? a : b;
+    return shorter.length >= 7 && (a.endsWith(b) || b.endsWith(a));
+  });
+  if (loose.length !== 1) return null;
+  return mapCustomer(loose[0], listAddressRows(shopId, loose[0].customer_id));
 }
 
 function phoneOwner(shopId, phoneKey, exceptCustomerId = "") {
@@ -364,13 +493,14 @@ export function createCustomer(shopId, input = {}) {
   const tx = db.transaction(() => {
     const raced = phoneOwner(shopId, phoneKey);
     if (raced) duplicatePhone(raced);
+    const customerNo = nextCustomerNo(db, shopId);
     db.prepare(
       `INSERT INTO shop_customers (
         customer_id, shop_id, name, phone, phone_key,
         building_number, road_number, block_number, address_note,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, '', '', '', '', ?, ?)`
-    ).run(customerId, shopId, name, phone, phoneKey, now, now);
+        created_at, updated_at, customer_no
+      ) VALUES (?, ?, ?, ?, ?, '', '', '', '', ?, ?, ?)`
+    ).run(customerId, shopId, name, phone, phoneKey, now, now, customerNo);
     if (fields) {
       insertAddress(shopId, customerId, fields, { isDefault: true });
       mirrorDefaultAddress(shopId, customerId);
@@ -473,6 +603,47 @@ export function updateCustomerAddressById(shopId, customerId, addressId, input =
  * Updates the customer's default saved address. Does not change the phone
  * or any block-rate master, and does not rewrite other addresses.
  */
+/**
+ * Remove a saved address (kept in the database as inactive: past orders keep
+ * their own copy). If it was the default, the next saved address becomes default.
+ */
+export function removeCustomerAddress(shopId, customerId, addressId) {
+  const row = customerRow(shopId, customerId);
+  if (!row) fail(404, "Customer not found.");
+  const current = getCustomerAddress(shopId, row.customer_id, addressId);
+  if (!current) fail(404, "Address not found.");
+  const db = getDb();
+  db.transaction(() => {
+    const ts = nowIso();
+    db.prepare(
+      `UPDATE shop_customer_addresses SET is_active = 0, is_default = 0, updated_at = ?
+       WHERE shop_id = ? AND customer_id = ? AND address_id = ?`
+    ).run(ts, shopId, row.customer_id, current.addressId);
+    const next = db.prepare(
+      `SELECT address_id FROM shop_customer_addresses
+       WHERE shop_id = ? AND customer_id = ? AND is_active = 1
+       ORDER BY is_default DESC, created_at, address_id LIMIT 1`
+    ).get(shopId, row.customer_id);
+    if (next) {
+      if (current.isDefault) {
+        db.prepare(
+          `UPDATE shop_customer_addresses SET is_default = 1, updated_at = ?
+           WHERE shop_id = ? AND customer_id = ? AND address_id = ?`
+        ).run(ts, shopId, row.customer_id, next.address_id);
+      }
+      mirrorDefaultAddress(shopId, row.customer_id);
+    } else {
+      // No saved address left: clear the copy kept on the customer row.
+      db.prepare(
+        `UPDATE shop_customers SET building_number = '', road_number = '', flat_number = '',
+           block_number = '', address_note = '', updated_at = ?
+         WHERE shop_id = ? AND customer_id = ?`
+      ).run(ts, shopId, row.customer_id);
+    }
+  })();
+  return getCustomer(shopId, row.customer_id);
+}
+
 export function updateCustomerAddress(shopId, customerId, input = {}) {
   const customer = getCustomer(shopId, customerId);
   if (!customer) fail(404, "Customer not found.");
@@ -497,6 +668,7 @@ export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) 
   let rows;
   let total;
   if (query) {
+    const codeNo = parseCustomerCode(query) ?? -1;
     const digits = query.replace(/\D/g, "");
     const key = digits.startsWith("00") ? digits.slice(2) : digits;
     total = db
@@ -507,9 +679,10 @@ export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) 
              name LIKE ? ESCAPE '\\'
              OR phone LIKE ? ESCAPE '\\'
              OR (? != '' AND phone_key LIKE ? ESCAPE '\\')
+             OR customer_no = ?
            )`
       )
-      .get(shopId, likeContains(query), likeContains(query), key, key ? likeContains(key) : "").n;
+      .get(shopId, likeContains(query), likeContains(query), key, key ? likeContains(key) : "", codeNo).n;
     rows = db
       .prepare(
         `SELECT * FROM shop_customers
@@ -518,6 +691,7 @@ export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) 
              name LIKE ? ESCAPE '\\'
              OR phone LIKE ? ESCAPE '\\'
              OR (? != '' AND phone_key LIKE ? ESCAPE '\\')
+             OR customer_no = ?
            )
          ORDER BY name COLLATE NOCASE, customer_id
          LIMIT ? OFFSET ?`
@@ -528,6 +702,7 @@ export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) 
         likeContains(query),
         key,
         key ? likeContains(key) : "",
+        codeNo,
         take,
         skip
       );
@@ -563,6 +738,7 @@ function csvEscape(value) {
 export function exportCustomersCsv(shopId) {
   const { customers } = listCustomers(shopId, { limit: 5000, offset: 0 });
   const header = [
+    "customerNo",
     "name",
     "phone",
     "label",
@@ -593,6 +769,7 @@ export function exportCustomersCsv(shopId) {
     for (const addr of addresses) {
       lines.push(
         [
+          customer.customerCode || "",
           customer.name,
           customer.phone,
           addr.label || "",
@@ -675,6 +852,7 @@ export function importCustomersCsv(shopId, csvText) {
     return -1;
   };
   const col = {
+    customerNo: indexOf(["customerNo", "customer_no", "customerCode", "customer_code"]),
     name: indexOf(["name", "customerName", "customer_name"]),
     phone: indexOf(["phone", "customerPhone", "contact", "contactNumber"]),
     label: indexOf(["label", "addressLabel", "address_label"]),
@@ -711,7 +889,14 @@ export function importCustomersCsv(shopId, csvText) {
         isDefault: ["1", "true", "yes", "y"].includes(cell(row, col.isDefault).toLowerCase()),
       };
       const { phoneKey } = parsePhone(phone);
-      const existing = phoneOwner(shopId, phoneKey);
+      // Customer number first (it never changes), then the phone number.
+      const no = parseCustomerCode(cell(row, col.customerNo));
+      const byNo = no
+        ? getDb()
+            .prepare(`SELECT * FROM shop_customers WHERE shop_id = ? AND customer_no = ?`)
+            .get(shopId, no)
+        : null;
+      const existing = byNo || phoneOwner(shopId, phoneKey);
       if (!existing) {
         createCustomer(shopId, {
           name,

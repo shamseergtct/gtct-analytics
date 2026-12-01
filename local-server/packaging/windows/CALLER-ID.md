@@ -1,47 +1,39 @@
 # Caller ID (USB landline modem)
 
-GTCT Sales can screen-pop when a landline rings. Your Conexant USB modem
-(CX930xx) already receives Caller ID from Batelco when enabled on the line.
+GTCT Sales pops the caller's number and saved customer when the landline rings.
+Works with a USB voice/fax modem (Conexant CX930xx) on the shop's phone line.
 
-## Important
+## How it runs
 
-Only **one** Windows program can open the modem COM port.
+- The listener starts **automatically and hidden** with GTCT Restaurant Pilot.
+  No PowerShell / CMD window has to stay open.
+- Only one copy runs. If the listener stops, GTCT restarts it.
+- Only one program can use the modem's COM port: close any other caller ID
+  software (for example Invo) on this PC.
 
-If another system/software already shows Caller ID from this USB modem,
-**close that program**, then start GTCT’s agent. Both cannot listen at once.
+## First setup on a new line
 
-## Setup
+1. Plug the phone line into the modem's LINE socket and the modem's USB into the PC.
+2. Open GTCT. Shop Settings -> **Phone country code** (Bahrain 973).
+3. Call the shop a few times from a mobile and let it ring 4-5 times each.
+   The listener tries one caller ID format per call until the number appears,
+   then remembers it (`confirmedGci` in caller-id.json) and keeps it.
+4. Shop Settings -> **Caller ID device** shows the status and the live log.
 
-After a normal Windows install, the modem agent starts automatically at logon
-(and once at the end of setup). Plug in the Conexant USB modem, open Sales, and
-incoming landline numbers should light the Caller button.
+Start Menu -> **GTCT -> Caller ID status** shows the same log in a window
+(closing that window does not stop caller ID).
 
-Config (created on first run):
+## Files
 
-`%LOCALAPPDATA%\GTCT\RestaurantPilot\caller-id.json`
+- `%LOCALAPPDATA%\GTCT\RestaurantPilot\caller-id.json` (COM port, formats tried, confirmed format)
+- `%LOCALAPPDATA%\GTCT\RestaurantPilot\logs\caller-id-modem.log`
+- `%LOCALAPPDATA%\GTCT\RestaurantPilot\caller-id-status.txt`
 
-Manual start / repair: Start Menu → **GTCT → Start Caller ID Modem**
-
-### Force COM port / Bahrain GCI
-
-Edit `caller-id.json`:
-
-```json
-{
-  "comPort": "COM3",
-  "posUrl": "http://127.0.0.1:8787",
-  "baudRate": 115200,
-  "countryCodes": ["B3", "B5", "98", "B4"]
-}
-```
-
-Bahrain is often missing from Conexant’s default country table; the agent
-tries nearby GCI codes (UAE / regional). Change `countryCodes` if needed.
+To force a format, set `"confirmedGci": "B4"` (for example) in caller-id.json and
+restart caller ID from Shop Settings. Delete the value to search again.
 
 ### Test without a ring
 
 ```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File "...\caller-id-modem.ps1" -TestPost -Phone 3450414
+powershell -NoProfile -ExecutionPolicy Bypass -File "...\caller-id-modem.ps1" -TestPost -Phone 33450414
 ```
-
-Logs: `%LOCALAPPDATA%\GTCT\RestaurantPilot\logs\caller-id-modem.log`

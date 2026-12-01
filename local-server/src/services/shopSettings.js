@@ -87,6 +87,8 @@ function mapRow(row) {
     taxRegistrationNumber: row.tax_registration_number || "",
 
     timezone: row.timezone || "UTC",
+    // International dialling code for caller ID / customer phone matching.
+    phoneCountryCode: row.phone_country_code || "",
     dateFormat: row.date_format || "YYYY-MM-DD",
 
     receipt: {
@@ -482,6 +484,16 @@ export function updateShopSettings(shopId, input = {}, { role = "admin" } = {}) 
     shopId
   );
 
+  if (Object.prototype.hasOwnProperty.call(input, "phoneCountryCode")) {
+    const code = String(input.phoneCountryCode ?? "").replace(/[\s+]/g, "").replace(/^00/, "");
+    if (code && !/^[1-9][0-9]{0,3}$/.test(code)) {
+      throw Object.assign(new Error("Phone country code must be digits only, e.g. 973"), { status: 400 });
+    }
+    db.prepare(
+      `UPDATE shop_settings SET phone_country_code = ?, updated_at = ? WHERE shop_id = ?`
+    ).run(code, ts, shopId);
+  }
+
   if (Object.prototype.hasOwnProperty.call(input, "subcategoryDisplay")) {
     const value = String(input.subcategoryDisplay || "").toLowerCase();
     if (!["cards", "pills"].includes(value)) {
@@ -545,6 +557,7 @@ export function shopSettingsAuditDetail(before, after) {
     "registrationNumber",
     "timezone",
     "dateFormat",
+    "phoneCountryCode",
   ];
   const changed = {};
   for (const k of keys) {

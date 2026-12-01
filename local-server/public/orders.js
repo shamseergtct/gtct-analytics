@@ -24,7 +24,24 @@ const state = {
   expandedOrderIds: new Set(),
   activeShift: null,
   money: createMoneyFormatter({ currencyLabel: "", currencyDecimals: 2 }),
+  /** Board status filter: "" | pending | ready | out | done */
+  lane: "",
+  hideDone: readHideDone(),
+  /** Type tab counts { all, byType, byBehavior } */
+  tabCounts: null,
 };
+
+function readHideDone() {
+  try {
+    return localStorage.getItem("gtct.orders.hideDone") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function tokenFilterValue() {
+  return String(document.getElementById("order-token")?.value || "").replace(/\D/g, "");
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -100,6 +117,9 @@ function applyViewChrome() {
   $("view-board-btn")?.classList.toggle("is-active", isBoard);
   if ($("orders-list-panel")) $("orders-list-panel").hidden = isBoard;
   if ($("orders-board-panel")) $("orders-board-panel").hidden = !isBoard;
+  if (!isBoard) state.lane = "";
+  // Board uses the full screen width so wide screens fit more cards per row.
+  document.querySelector(".orders-page")?.classList.toggle("is-board-view", isBoard);
   syncDeliveryTools();
 }
 
@@ -111,6 +131,19 @@ function syncDeliveryTools() {
   tools.classList.toggle("delivery-tools-board", delivery && state.view === "board");
   const sort = $("delivery-sort");
   if (sort) sort.value = state.deliverySort === "block-road" ? "block-road" : "token";
+  // Board: the Sort box sits in the summary row (beside Hide finished); List: back in the delivery tools.
+  const sortLabel = document.querySelector('label[for="delivery-sort"]');
+  const summaryRow = $("board-summary");
+  if (sortLabel && summaryRow) {
+    if (delivery && state.view === "board") {
+      sortLabel.classList.add("board-sort");
+      if (sortLabel.parentElement !== summaryRow) summaryRow.insertBefore(sortLabel, document.querySelector(".board-hide-done"));
+      tools.hidden = true;
+    } else if (sortLabel.parentElement !== tools) {
+      sortLabel.classList.remove("board-sort");
+      tools.prepend(sortLabel);
+    }
+  }
   // Block/road/building filters are list-oriented; keep them for list view.
   for (const id of ["filter-block", "filter-road", "filter-building", "address-type-tabs"]) {
     const el = $(id);
@@ -167,6 +200,11 @@ function boardQueryString() {
   }
   const q = $("order-search").value.trim();
   if (q) params.set("q", q);
+  const token = tokenFilterValue();
+  if (token) params.set("token", token);
+  params.set("summary", "1");
+  if (state.lane) params.set("lane", state.lane);
+  else if (state.hideDone) params.set("hideDone", "1");
   appendPeriodParams(params);
   return params.toString();
 }
@@ -182,7 +220,9 @@ function boardCtx() {
     api: boardApi,
     onRefresh: loadBoard,
     // Searching: keep Delivered / Collected sections open so hits are visible.
-    expandDoneLanes: Boolean($("order-search")?.value?.trim()),
+    expandDoneLanes: Boolean($("order-search")?.value?.trim() || tokenFilterValue() || state.lane === "done"),
+    // "All orders" tab: one list by token (latest first) instead of type/status groups.
+    flatAll: !state.behavior && !state.orderTypeId,
     sortMode:
       state.behavior === "DELIVERY" && state.deliverySort === "block-road"
         ? "block-road"
@@ -229,6 +269,12 @@ async function loadBoard({ quiet = false, force = false } = {}) {
       };
       renderTabs();
     }
+    if (data.orders?.[0]) state.money = moneyFor(data.orders[0]);
+    if (data.summary?.byType) {
+      state.tabCounts = data.summary.byType;
+      renderTabs();
+    }
+    renderBoardSummary(data.summary);
     renderBoard($("orders-board"), data.orders || [], boardCtx());
     $("board-page-label").textContent = data.total
       ? `Page ${data.page} · ${data.total} orders`
@@ -256,6 +302,22 @@ function canView() {
   return state.staff && state.permissions.includes("sales.orders.view");
 }
 
+/** Edit allowed while OPEN until Ready / delivered / collected / out with rider (paid OK). */
+function canEditOpenOrder(order) {
+  if (!canEditOrders()) return false;
+  if (String(order.fulfillmentStatus || "") !== "OPEN") return false;
+  const ops = String(order.operationalStatus || "").toUpperCase();
+  if (ops === "DELIVERY_DELIVERED" || ops === "COLLECTED" || ops === "READY_FOR_DELIVERY") {
+    return false;
+  }
+  if (ops === "DELIVERY_CANCELLED" || ops === "DELIVERY_CANCEL_REQUESTED") return false;
+  if (order.deliveryBoyName || order.deliveryAcceptedAt) return false;
+  const life = String(order.deliveryLifecycle?.status || "").toUpperCase();
+  if (life === "DELIVERED" || life === "CANCELLED" || life === "CANCEL_REQUESTED") return false;
+  if (order.dispatch?.ready) return false;
+  return true;
+}
+
 function canEditOrders() {
   if (state.role === "admin" || state.role === "device") return true;
   return state.staff && state.permissions.includes("sales.order.create");
@@ -267,7 +329,7 @@ function setStatus(message) {
 
 function moneyFor(order) {
   return createMoneyFormatter({
-    currencyLabel: order.currencyLabel,
+    currencyLabel: String(order.currencyLabel || order.currencyCode || "").trim().replace(/:$/, ""),
     currencyDecimals: order.currencyDecimals,
   });
 }
@@ -344,7 +406,7 @@ function tokenMarkup(order) {
 }
 
 function customerLine(order) {
-  return [order.customerName, order.customerPhone].filter(Boolean).join(" · ");
+  return [order.customerCode, order.customerName, order.customerPhone].filter(Boolean).join(" · ");
 }
 
 function placeLine(order) {
@@ -372,6 +434,9 @@ function queryString() {
   if (state.orderTypeId) params.set("orderTypeId", state.orderTypeId);
   const q = $("order-search").value.trim();
   if (q) params.set("q", q);
+  const token = tokenFilterValue();
+  if (token) params.set("token", token);
+  params.set("counts", "1");
   appendPeriodParams(params);
   if (state.behavior === "DELIVERY") {
     params.set("sort", state.deliverySort === "block-road" ? "block-road" : "token");
@@ -395,7 +460,14 @@ function renderTabs() {
   }))];
   $("type-tabs").innerHTML = tabs.map((tab) => {
     const selected = tab.behavior === state.behavior && tab.orderTypeId === state.orderTypeId;
-    return `<button type="button" class="chip" role="tab" aria-selected="${selected}" data-behavior="${escapeHtml(tab.behavior)}" data-type="${escapeHtml(tab.orderTypeId)}">${escapeHtml(tab.name)}</button>`;
+    const counts = state.tabCounts;
+    const n = !counts
+      ? null
+      : !tab.behavior && !tab.orderTypeId
+        ? counts.all
+        : Number(counts.byType?.[tab.orderTypeId] || 0);
+    const badge = n == null ? "" : ` <span class="chip-count">${n}</span>`;
+    return `<button type="button" class="chip" role="tab" aria-selected="${selected}" data-behavior="${escapeHtml(tab.behavior)}" data-type="${escapeHtml(tab.orderTypeId)}">${escapeHtml(tab.name)}${badge}</button>`;
   }).join("");
   syncDeliveryTools();
   const labels = ["", ...(state.register?.addressLabels || [])];
@@ -412,7 +484,7 @@ function orderCells(order) {
   const money = moneyFor(order);
   return {
     number: `<div class="order-ref"><button type="button" class="linkish" data-order="${escapeHtml(order.orderId)}">${escapeHtml(order.invoiceNumber || order.orderNumber)}</button>${
-      order.fulfillmentStatus === 'OPEN' && canEditOrders() && order.paymentStatus === "UNPAID" && !order.hasAllocations
+      canEditOpenOrder(order)
         ? `<button type="button" class="btn ghost orders-edit" data-edit="${escapeHtml(order.orderId)}">Edit</button>`
         : ""
     }</div><div class="order-subline">${tokenMarkup(order)}<span class="order-secondary">${escapeHtml(shortDate(order.createdAt))}</span></div>`,
@@ -540,6 +612,7 @@ async function loadOrders() {
     return;
   }
   state.register = result.json;
+  if (result.json.typeCounts) state.tabCounts = result.json.typeCounts;
   const first = result.json.orders?.[0];
   if (first) state.money = moneyFor(first);
   renderList();
@@ -612,7 +685,7 @@ async function openOrder(orderId) {
     ${order.fulfillmentStatus !== 'VOID' && state.staff && state.permissions.includes('sales.payment.receive') && Number(order.unallocatedCents ?? order.totalCents) > 0
       ? `<div class="detail-actions"><a class="btn primary" href="/?payOrder=${encodeURIComponent(order.orderId)}">Take Payment</a></div>`
       : ''}
-    ${order.fulfillmentStatus !== 'VOID' && canEditOrders() && order.paymentStatus === "UNPAID" && !order.hasAllocations
+    ${canEditOpenOrder(order)
       ? `<div class="detail-actions"><a class="btn ghost" href="/?editOrder=${encodeURIComponent(order.orderId)}">Edit order</a></div>`
       : ''}
     ${state.role === 'admin' && order.fulfillmentStatus === 'OPEN' && order.paymentStatus === 'UNPAID'
@@ -808,6 +881,8 @@ $("clear-filters").addEventListener("click", () => {
   state.deliverySort = "token";
   state.period = "shift";
   $("order-search").value = "";
+  if ($("order-token")) $("order-token").value = "";
+  state.lane = "";
   if ($("order-date")) $("order-date").value = "";
   if ($("order-date-from")) $("order-date-from").value = "";
   if ($("order-date-to")) $("order-date-to").value = "";
@@ -867,6 +942,82 @@ $("orders-list").addEventListener("keydown", (event) => {
   void openOrder(row.dataset.openOrder);
 });
 
+const LANE_CHIPS = [
+  { key: "pending", label: "Pending" },
+  { key: "ready", label: "Ready" },
+  { key: "out", label: "Out" },
+  { key: "done", label: "Done" },
+];
+
+/** Status strip above the board: counts per status (tap to filter), unpaid total, last update. */
+function renderBoardSummary(summary) {
+  const host = $("board-lanes");
+  if (!host) return;
+  // Older server without board counts: hide the strip instead of showing zeros.
+  host.hidden = !summary;
+  const lanes = summary?.lanes || {};
+  const isDelivery = state.behavior === "DELIVERY";
+  const showOut = isDelivery || !state.behavior;
+  host.innerHTML = LANE_CHIPS.filter((c) => c.key !== "out" || showOut || Number(lanes.out || 0) > 0)
+    .map((c) => {
+      const on = state.lane === c.key;
+      return `<button type="button" class="board-lane-chip lane-${c.key}${on ? " is-on" : ""}" data-lane="${c.key}" aria-pressed="${on}"><strong>${Number(lanes[c.key] || 0)}</strong>${c.label}</button>`;
+    })
+    .join("");
+  const unpaid = $("board-unpaid");
+  const cents = Number(summary?.unpaidCents || 0);
+  unpaid.hidden = !(cents > 0);
+  if (cents > 0) unpaid.innerHTML = `<strong>${escapeHtml(state.money.format(cents))}</strong>Unpaid`;
+  const hide = $("board-hide-done");
+  if (hide) {
+    hide.checked = state.hideDone;
+    hide.disabled = Boolean(state.lane);
+  }
+  const t = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  $("board-updated").textContent = `Updated ${t}`;
+}
+
+$("board-lanes")?.addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-lane]");
+  if (!chip) return;
+  state.lane = state.lane === chip.dataset.lane ? "" : chip.dataset.lane;
+  state.boardPage = 1;
+  void loadBoard({ force: true });
+});
+$("board-hide-done")?.addEventListener("change", () => {
+  state.hideDone = $("board-hide-done").checked;
+  try {
+    localStorage.setItem("gtct.orders.hideDone", state.hideDone ? "1" : "0");
+  } catch {
+    /* not remembered */
+  }
+  state.boardPage = 1;
+  void loadBoard({ force: true });
+});
+let tokenTimer = 0;
+$("order-token")?.addEventListener("input", () => {
+  const el = $("order-token");
+  const digits = el.value.replace(/\D/g, "");
+  if (digits !== el.value) el.value = digits;
+  window.clearTimeout(tokenTimer);
+  tokenTimer = window.setTimeout(onOrderSearchChanged, 250);
+});
+
+function shiftDayLabel(businessDate) {
+  const d = new Date(`${businessDate}T12:00:00`);
+  if (!Number.isFinite(d.getTime())) return businessDate;
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+}
+
+/** Whole days between the shift's business date and today (local). */
+function shiftAgeDays(businessDate) {
+  const start = new Date(`${businessDate}T00:00:00`);
+  if (!Number.isFinite(start.getTime())) return 0;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.max(0, Math.round((today - start) / 86400000));
+}
+
 // Shift UI is intentionally operational only. It NEVER settles Cash/Bank.
 async function loadShift() {
   const result = await api('/v1/business-shift');
@@ -876,9 +1027,14 @@ async function loadShift() {
   }
   const active = result.json.active;
   state.activeShift = active;
-  $('shift-info').textContent = active
-    ? `${active.businessDate} · next ${String(active.nextTokenNumber).padStart(3, '0')}`
-    : `No shift${result.json.requiresManualStart ? ' — open to take orders' : ''}`;
+  if (active) {
+    const age = shiftAgeDays(active.businessDate);
+    $('shift-info').innerHTML =
+      `<strong>Shift: ${escapeHtml(shiftDayLabel(active.businessDate))}</strong> · Next token ${escapeHtml(String(active.nextTokenNumber).padStart(3, '0'))}` +
+      (age >= 1 ? ` <span class="shift-age-warn">Shift open ${age} day${age === 1 ? '' : 's'}</span>` : '');
+  } else {
+    $('shift-info').textContent = `No shift${result.json.requiresManualStart ? ' — open to take orders' : ''}`;
+  }
   const admin = state.role === 'admin';
   $('shift-actions').hidden = !admin;
   $('shift-close').hidden = !admin || !active;

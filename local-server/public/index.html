@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=sales-ui-customize-clear" />
+    <link rel="stylesheet" href="/styles.css?v=cz2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
@@ -245,12 +245,18 @@
             <h2 id="pending-payments-title">Unpaid orders</h2>
             <button type="button" id="pending-payments-close" class="btn ghost small" aria-label="Close unpaid orders">✕</button>
           </div>
-          <p class="muted print-jobs-hint">Accepted test orders that are still unpaid. Sending an order to the kitchen does not mark it paid.</p>
-          <input id="pending-search" type="search" placeholder="Order number, customer, or phone" aria-label="Find an unpaid order" enterkeyhint="search" />
-          <fieldset id="pending-type-filters" class="pending-type-filters" aria-label="Filter by order type">
-            <legend>Order type</legend>
-            <div id="pending-type-filter-options" class="pending-type-filter-options"></div>
-          </fieldset>
+          <p class="muted print-jobs-hint">Orders still waiting for payment</p>
+          <div id="pending-total" class="pending-total" hidden></div>
+          <div class="pending-find">
+            <label class="pending-token-box" for="pending-token">
+              <span>Token</span>
+              <input id="pending-token" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="All" aria-label="Exact token number" />
+            </label>
+            <input id="pending-search" type="search" placeholder="Invoice, customer, phone, C-no." aria-label="Find an unpaid order" enterkeyhint="search" />
+          </div>
+          <div id="pending-type-filters" class="pending-type-filters" aria-label="Filter by order type">
+            <div id="pending-type-filter-options" class="pending-type-filter-options" role="group"></div>
+          </div>
           <div id="pending-payments-list" class="pending-payments-list"></div>
         </aside>
         <div id="print-notices" class="print-notices" aria-live="polite"></div>
@@ -259,9 +265,10 @@
           <div class="print-jobs-head">
             <h2 id="print-jobs-title">Print jobs</h2>
             <button type="button" id="refresh-jobs-btn" class="btn ghost small">Refresh</button>
+            <button type="button" id="settle-failed-jobs-btn" class="btn ghost small" hidden>Ignore failed</button>
             <button type="button" id="print-jobs-close" class="btn ghost small" aria-label="Close print jobs">✕</button>
           </div>
-          <p class="muted print-jobs-hint">A mock ticket is a test file. It is not a physical print. Closing a notice does not change the job.</p>
+          <p class="muted print-jobs-hint">A mock ticket is a test file. It is not a physical print. Use Ignore / Settle when a printer is down — that clears the badge without printing.</p>
           <div id="printer-status" class="printer-status"></div>
           <div id="ticket-cards" class="ticket-cards"></div>
         </aside>
@@ -595,7 +602,7 @@
     </dialog>
 
     <!-- Customize modal -->
-    <dialog id="instr-dialog" class="customize-dialog" aria-labelledby="instr-item-name">
+    <dialog id="instr-dialog" class="customize-dialog cz2" aria-labelledby="instr-item-name">
       <form method="dialog" id="instr-form" class="instr-form customize-form">
         <div class="customize-sheet-handle" aria-hidden="true"></div>
         <div class="customize-scroll">
@@ -604,6 +611,7 @@
             <div class="customize-hero-body">
               <h3 id="instr-item-name">Customize item</h3>
               <p id="customize-variant-label" class="customize-variant muted" hidden></p>
+              <p id="customize-each" class="cz2-each muted"></p>
             </div>
             <div class="qty-controls customize-qty-row" aria-label="Quantity">
               <button type="button" id="customize-qty-dec" aria-label="Decrease quantity">−</button>
@@ -617,9 +625,15 @@
               />
               <button type="button" id="customize-qty-inc" aria-label="Increase quantity">+</button>
             </div>
+            <button type="button" id="customize-x" class="btn ghost cz2-x" aria-label="Close" title="Close">✕</button>
           </header>
 
-          <nav class="customize-tabs" role="tablist" aria-label="Customization sections">
+          <section class="customize-section selected-instr-section cz2-selected" id="selected-instr-section" hidden>
+            <p class="step-heading visually-hidden" id="selected-instr-heading">This item:</p>
+            <div id="instr-chip-list" class="selected-instr-chips" role="list" aria-labelledby="selected-instr-heading"></div>
+          </section>
+
+          <nav class="customize-tabs cz2-tabs" role="tablist" aria-label="Customization sections">
             <button type="button" class="customize-tab active" role="tab" aria-selected="true" data-tab="notes" id="tab-notes">
               Kitchen notes
             </button>
@@ -629,28 +643,36 @@
           </nav>
 
           <section id="panel-notes" class="customize-panel" role="tabpanel" aria-labelledby="tab-notes">
-            <div id="kitchen-step-1" class="kitchen-step">
-              <p class="step-heading" id="kitchen-step-label"><span class="step-num" aria-hidden="true">1</span> What change?</p>
-              <div id="mod-chips" class="chips kitchen-choice-chips" role="group" aria-label="What change"></div>
-              <div id="standalone-block" class="standalone-block">
-                <p class="step-heading" id="standalone-step-label">Quick notes</p>
-                <div id="standalone-chips" class="chips kitchen-choice-chips" role="group" aria-label="Quick notes"></div>
-                <p id="standalone-empty" class="muted standalone-empty" hidden>No standalone notes in the kitchen library yet.</p>
+            <div id="kitchen-step-1" class="kitchen-step cz2-block">
+              <p class="step-heading cz2-label" id="kitchen-step-label">1 · What change?</p>
+              <div id="mod-chips" class="cz2-mods" role="group" aria-label="What change"></div>
+              <div id="mod-other-row" class="cz2-other-row" hidden>
+                <input id="mod-other-input" type="text" maxlength="24" autocomplete="off" placeholder="Type the change, e.g. Separate" aria-label="Other change" />
+                <button type="button" id="mod-other-add" class="btn primary">Next</button>
               </div>
             </div>
-            <div id="kitchen-step-2" class="kitchen-step" hidden>
-              <button type="button" id="kitchen-step-back" class="kitchen-change-action">← Change action</button>
-              <p class="step-heading" id="kitchen-target-label"><span class="step-num" aria-hidden="true">2</span> Of what?</p>
-              <div id="target-chips" class="chips kitchen-choice-chips" role="group" aria-label="Ingredients"></div>
-              <button type="button" id="kitchen-targets-ok" class="btn primary kitchen-targets-ok" disabled>Done</button>
+            <div id="kitchen-step-2" class="kitchen-step cz2-block" hidden>
+              <button type="button" id="kitchen-step-back" class="kitchen-change-action" hidden>← Change action</button>
+              <p class="step-heading cz2-label" id="kitchen-target-label">2 · Of what?</p>
+              <div id="target-chips" class="cz2-targets" role="group" aria-label="Ingredients"></div>
+              <div id="target-other-row" class="cz2-other-row" hidden>
+                <input id="target-other-input" type="text" maxlength="30" autocomplete="off" placeholder="Type the ingredient" aria-label="Other ingredient" />
+                <button type="button" id="target-other-add" class="btn primary">Add</button>
+              </div>
+              <div id="kitchen-ok-bar" class="cz2-okbar" hidden>
+                <span id="kitchen-ok-preview"></span>
+                <button type="button" id="kitchen-targets-ok" class="btn primary kitchen-targets-ok" disabled>OK</button>
+              </div>
+              <p id="kitchen-ok-hint" class="muted cz2-hint">Tick ingredients, then tap OK to add them.</p>
+            </div>
+            <div id="standalone-block" class="standalone-block cz2-block">
+              <p class="step-heading cz2-label" id="standalone-step-label">Quick notes</p>
+              <div id="standalone-chips" class="chips kitchen-choice-chips" role="group" aria-label="Quick notes"></div>
+              <p id="standalone-empty" class="muted standalone-empty" hidden>No standalone notes in the kitchen library yet.</p>
             </div>
             <p id="instr-preview" class="instr-feedback" role="status" aria-live="polite" hidden></p>
-            <section class="customize-section selected-instr-section" id="selected-instr-section" hidden>
-              <p class="step-heading" id="selected-instr-heading">This item:</p>
-              <div id="instr-chip-list" class="selected-instr-chips" role="list" aria-labelledby="selected-instr-heading"></div>
-            </section>
-            <label class="field customize-note-field">
-              <span>Additional order note (optional)</span>
+            <label class="field customize-note-field cz2-block">
+              <span class="cz2-label">Note for the kitchen</span>
               <input id="custom-note" type="text" maxlength="80" placeholder="e.g. cut in half" autocomplete="off" />
             </label>
           </section>
@@ -661,13 +683,13 @@
             <p id="addon-price-error" class="error" hidden></p>
           </section>
 
-          <div class="customize-collapse-row">
+          <div class="customize-collapse-row cz2-collapse">
             <details class="customize-price-override" id="customize-price-override">
-              <summary>Price override</summary>
+              <summary>Change price <span id="customize-price-adjusted" class="price-adjusted-badge" hidden>Custom</span></summary>
               <div class="customize-price-block">
                 <p id="customize-configured-price" class="customize-configured muted"></p>
                 <label class="field customize-price-field" for="customize-unit-price">
-                  <span id="customize-price-label">Custom price</span>
+                  <span id="customize-price-label">New price</span>
                   <div class="customize-price-input-row">
                     <span id="customize-price-currency" class="currency-prefix" aria-hidden="true"></span>
                     <input
@@ -681,7 +703,6 @@
                   </div>
                 </label>
                 <div class="customize-price-meta">
-                  <span id="customize-price-adjusted" class="price-adjusted-badge" hidden>Custom</span>
                   <button type="button" id="customize-price-reset" class="btn ghost small" hidden>
                     Reset
                   </button>
@@ -689,23 +710,29 @@
                 <p id="customize-price-locked" class="muted customize-price-locked" hidden>
                   You do not have permission to change this price.
                 </p>
-                <p id="customize-price-error" class="error" hidden></p>
               </div>
             </details>
 
             <details class="customize-price-breakdown" id="customize-price-breakdown">
-              <summary>View price breakdown</summary>
+              <summary>Price breakdown</summary>
               <dl id="price-summary-detail" class="price-summary"></dl>
             </details>
           </div>
+          <p id="customize-price-error" class="error" hidden></p>
           <dl id="price-summary" class="price-summary price-summary-compact" hidden></dl>
           <p id="customize-line-total" class="customize-line-total" hidden></p>
         </div>
         <div class="customize-footer">
-          <strong id="customize-footer-total" class="customize-footer-total">Line total —</strong>
-          <div class="customize-footer-actions">
-            <button type="button" id="customize-cancel-btn" class="btn ghost">Cancel</button>
-            <button type="button" id="customize-apply-btn" class="btn primary">Apply Customization</button>
+          <p id="customize-pending-warn" class="cz2-warn" role="alert" hidden></p>
+          <div class="cz2-footer-row">
+            <div class="cz2-total">
+              <span id="customize-footer-qty" class="muted"></span>
+              <strong id="customize-footer-total" class="customize-footer-total">Line total —</strong>
+            </div>
+            <div class="customize-footer-actions">
+              <button type="button" id="customize-cancel-btn" class="btn ghost">Cancel</button>
+              <button type="button" id="customize-apply-btn" class="btn primary">Apply Customization</button>
+            </div>
           </div>
         </div>
       </form>
@@ -755,30 +782,32 @@
       </div>
     </dialog>
 
-    <dialog id="payment-dialog" class="review-dialog" aria-labelledby="payment-dialog-title">
+    <dialog id="payment-dialog" class="review-dialog pay2" aria-labelledby="payment-dialog-title">
       <div class="review-dialog-inner">
-        <header class="review-dialog-head">
-          <div class="review-dialog-title">
-            <h3 id="payment-dialog-title">Take Payment</h3>
-            <span class="banner compact test-badge">TEST</span>
+        <header class="review-dialog-head pay2-head">
+          <div class="pay2-head-main">
+            <div class="review-dialog-title pay2-title-row">
+              <h3 id="payment-dialog-title" class="pay2-title"><span id="payment-token" class="pay2-token">Take payment</span><span id="payment-type" class="pay2-type" hidden></span></h3>
+              <span class="banner compact test-badge">TEST</span>
+            </div>
+            <p id="payment-order-number" class="payment-order-number pay2-sub"></p>
+            <p id="payment-customer" class="review-meta pay2-sub" hidden></p>
           </div>
-          <p id="payment-order-number" class="payment-order-number"></p>
-          <p id="payment-customer" class="review-meta"></p>
+          <button type="button" id="payment-x" class="btn ghost pay2-x" aria-label="Close" title="Close">✕</button>
         </header>
         <div class="payment-body">
-          <dl class="payment-facts">
-            <div><dt>Order total</dt><dd id="payment-total">—</dd></div>
-            <div><dt>Received at shop</dt><dd id="payment-paid">—</dd></div>
-            <div><dt>Customer credit</dt><dd id="payment-credit-total">—</dd></div>
-            <div class="payment-facts-balance"><dt>To allocate</dt><dd id="payment-due">—</dd></div>
-            <div><dt>Status</dt><dd id="payment-status" class="pay-status">—</dd></div>
-          </dl>
+          <div class="pay2-hero">
+            <span class="pay2-hero-label">To pay</span>
+            <strong id="payment-due" class="pay2-due">—</strong>
+            <span id="payment-status" class="pay-status">—</span>
+            <p id="payment-already" class="pay2-already" hidden>Order total <span id="payment-total">—</span> · Received <span id="payment-paid">—</span> · Credit <span id="payment-credit-total">—</span></p>
+          </div>
           <div id="payment-choice" class="payment-choice">
             <div id="payment-mode-picker" class="payment-entry-modes" role="radiogroup" aria-label="Payment mode">
-              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="CASH" checked />Cash</label>
-              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="BANK" />Bank</label>
-              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="CREDIT" />Credit</label>
-              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="SPLIT" />Split</label>
+              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="CASH" checked /><i aria-hidden="true">💵</i>Cash</label>
+              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="BANK" /><i aria-hidden="true">🏦</i>Bank</label>
+              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="CREDIT" /><i aria-hidden="true">📒</i>Credit</label>
+              <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="SPLIT" /><i aria-hidden="true">➗</i>Split</label>
             </div>
             <div id="payment-entry-fields" class="payment-entry-fields">
               <label id="payment-cash-field" class="payment-entry-field" for="payment-cash-input">
@@ -790,6 +819,11 @@
               <label id="payment-credit-field" class="payment-entry-field" for="payment-credit-input" hidden>
                 <span>Credit</span><input id="payment-credit-input" inputmode="decimal" autocomplete="off" spellcheck="false" value="0" />
               </label>
+            </div>
+            <div id="payment-given-wrap" class="pay2-given">
+              <label for="payment-cash-given">Customer gave</label>
+              <input id="payment-cash-given" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="Exact amount" />
+              <div id="payment-change" class="pay2-change" hidden><span id="payment-change-label">Change to give</span><strong id="payment-change-amount"></strong></div>
             </div>
             <div id="payment-credit-customer-wrap" class="payment-credit-customer" hidden>
               <label class="payment-credit-label" for="payment-credit-search">Credit customer</label>
@@ -810,25 +844,25 @@
               <p id="payment-credit-customer-error" class="error" hidden></p>
             </div>
             <div id="payment-bank-fields" class="payment-bank-fields" hidden>
-              <label class="payment-bank-label" for="payment-bank-account">Operational bank account</label>
+              <label class="payment-bank-label" for="payment-bank-account">Bank / card account</label>
               <select id="payment-bank-account" class="payment-bank-select"></select>
               <p id="payment-bank-empty" class="error" hidden>No operational bank account available.</p>
             </div>
             <div id="payment-allocation-preview" class="payment-allocation-preview" aria-live="polite">
-              <span>Remaining after entry</span><strong id="payment-remaining">—</strong>
+              <span>Balance left</span><strong id="payment-remaining">—</strong>
             </div>
-            <label id="payment-print-wrap" class="check-row review-print-choice">
-              <input id="payment-print-cashier" type="checkbox" />
-              <span>Print paid cashier receipt</span>
+            <label id="payment-print-wrap" class="pay2-switch">
+              <span>🖨 Print receipt</span>
+              <input id="payment-print-cashier" type="checkbox" role="switch" />
             </label>
           </div>
           <p id="payment-error" class="error" hidden></p>
         </div>
-        <div class="dialog-actions review-footer payment-actions">
-          <button type="button" id="payment-edit" class="btn ghost">Edit order</button>
-          <button type="button" id="payment-back" class="btn ghost">Back to Sales</button>
+        <div class="dialog-actions review-footer payment-actions pay2-actions">
+          <button type="button" id="payment-edit" class="btn ghost pay2-link">Edit order</button>
+          <button type="button" id="payment-back" class="btn ghost" hidden>Back</button>
           <button type="button" id="payment-renew" class="btn ghost" hidden>Prepare a new confirmation</button>
-          <button type="button" id="payment-confirm" class="btn primary payment-confirm">Record Payment</button>
+          <button type="button" id="payment-confirm" class="btn primary payment-confirm">Pay</button>
         </div>
       </div>
     </dialog>
@@ -861,7 +895,8 @@
     </dialog>
 
     <script defer src="/delivery-navigation.js"></script>
-    <script type="module" src="/app.js?v=standalone-always"></script>
+    <script defer src="/caller-bar.js?v=1"></script>
+    <script type="module" src="/app.js?v=cz2"></script>
       <script defer src="/scroll-nav.js"></script>
   </body>
 </html>

@@ -7,6 +7,8 @@ const state = {
   offset: 0,
   q: "",
   editingId: "",
+  editingAddressId: "", // saved address loaded into the form (empty = new address)
+  editingCustomer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -85,7 +87,11 @@ function setStatus(message = "", tone = "") {
 }
 
 function formatAddress(customer) {
-  const addr = customer.addresses?.find((a) => a.isDefault) || customer.addresses?.[0] || customer;
+  const addr = customer.addresses?.length
+    ? customer.addresses.find((a) => a.isDefault) || customer.addresses[0]
+    : customer.blockNumber || customer.buildingNumber || customer.roadNumber
+      ? customer
+      : null;
   if (!addr) return "—";
   return [
     addr.label || "",
@@ -94,7 +100,7 @@ function formatAddress(customer) {
     addr.roadNumber ? `Road ${addr.roadNumber}` : "",
     addr.blockNumber ? `Block ${addr.blockNumber}` : "",
     addr.addressNote || "",
-    addr.phone || customer.addressPhone || "",
+    addr.phone || (addr === customer ? customer.addressPhone : "") || "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -104,12 +110,13 @@ function renderRows() {
   const host = $("customer-rows");
   if (!host) return;
   if (!state.customers.length) {
-    host.innerHTML = `<tr><td colspan="5" class="muted">No customers found.</td></tr>`;
+    host.innerHTML = `<tr><td colspan="6" class="muted">No customers found.</td></tr>`;
   } else {
     host.innerHTML = state.customers
       .map((row) => {
         const count = row.addresses?.length || 0;
         return `<tr data-id="${escapeHtml(row.customerId)}">
+          <td><span class="cust-code">${escapeHtml(row.customerCode || "—")}</span></td>
           <td><strong>${escapeHtml(row.name || "")}</strong></td>
           <td>${escapeHtml(row.phone || "")}</td>
           <td><div class="customers-addr">${escapeHtml(formatAddress(row) || "—")}</div></td>
@@ -187,6 +194,9 @@ function addressFieldsFilled(body = addressFormBody()) {
 
 function openCreate() {
   state.editingId = "";
+  state.editingAddressId = "";
+  state.editingCustomer = null;
+  if ($("ce-saved-wrap")) $("ce-saved-wrap").hidden = true;
   $("customer-edit-title").textContent = "Add customer";
   $("ce-address-fields").hidden = false;
   if ($("ce-address-heading")) $("ce-address-heading").hidden = true;
@@ -198,19 +208,155 @@ function openCreate() {
   $("ce-name")?.focus();
 }
 
-function openEdit(customerId) {
+function addressLine(addr) {
+  return [
+    addr.buildingNumber ? `Bldg ${addr.buildingNumber}` : "",
+    addr.flatNumber ? `Flat ${addr.flatNumber}` : "",
+    addr.roadNumber ? `Road ${addr.roadNumber}` : "",
+    addr.blockNumber ? `Block ${addr.blockNumber}` : "",
+    addr.addressNote || "",
+    addr.phone ? `Tel ${addr.phone}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function escapeText(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/** Address form: a new address, or the saved address being edited. */
+function setAddressFormMode(addr = null) {
+  state.editingAddressId = addr?.addressId || "";
+  clearAddressFields();
+  if (addr) {
+    $("ce-label").value = addr.label || "";
+    $("ce-building").value = addr.buildingNumber || "";
+    $("ce-flat").value = addr.flatNumber || "";
+    $("ce-road").value = addr.roadNumber || "";
+    $("ce-block").value = addr.blockNumber || "";
+    $("ce-note").value = addr.addressNote || "";
+    $("ce-address-phone").value = addr.phone || "";
+  }
+  const heading = $("ce-address-heading");
+  if (heading) {
+    heading.hidden = false;
+    heading.textContent = addr
+      ? `Editing address “${addr.label || "Home"}”. Change the fields and press Save.`
+      : "Add a new address (optional). Leave blank to only update name and number.";
+  }
+  const addNew = $("ce-add-new");
+  if (addNew) addNew.textContent = addr ? "Cancel edit" : "+ Add new address";
+  renderSavedAddresses();
+  if (addr) $("ce-building")?.focus();
+}
+
+function renderSavedAddresses() {
+  const wrap = $("ce-saved-wrap");
+  const list = $("ce-saved-list");
+  const customer = state.editingCustomer;
+  if (!wrap || !list) return;
+  const addresses = (customer?.addresses || []).filter((a) => a.isActive !== false);
+  wrap.hidden = !state.editingId;
+  if (!addresses.length) {
+    list.innerHTML = '<li class="ce-saved-empty muted">No saved address yet.</li>';
+    return;
+  }
+  list.innerHTML = addresses
+    .map((a) => {
+      const editing = a.addressId === state.editingAddressId;
+      return `<li class="ce-saved-item${editing ? " is-editing" : ""}">
+        <div class="ce-saved-text">
+          <strong>${escapeText(a.label || "Home")}</strong>
+          ${a.isDefault ? '<span class="ce-badge">Default</span>' : ""}
+          ${editing ? '<span class="ce-badge ce-badge-edit">Editing</span>' : ""}
+          <div class="muted">${escapeText(addressLine(a)) || "—"}</div>
+        </div>
+        <div class="ce-saved-actions">
+          <button type="button" class="btn ghost small" data-addr-edit="${escapeText(a.addressId)}">Edit</button>
+          ${a.isDefault ? "" : `<button type="button" class="btn ghost small" data-addr-default="${escapeText(a.addressId)}">Make default</button>`}
+          <button type="button" class="btn ghost small danger" data-addr-remove="${escapeText(a.addressId)}">Remove</button>
+        </div>
+      </li>`;
+    })
+    .join("");
+}
+
+async function reloadEditingCustomer() {
+  const res = await api(`/v1/customers/${encodeURIComponent(state.editingId)}`);
+  if (res.ok && res.json?.customer) state.editingCustomer = res.json.customer;
+  renderSavedAddresses();
+}
+
+async function onSavedAddressClick(event) {
+  const btn = event.target?.closest?.("button");
+  if (!btn || !state.editingCustomer) return;
+  const addresses = state.editingCustomer.addresses || [];
+  const err = $("ce-error");
+  err.hidden = true;
+  if (btn.dataset.addrEdit) {
+    setAddressFormMode(addresses.find((a) => a.addressId === btn.dataset.addrEdit) || null);
+    return;
+  }
+  if (btn.dataset.addrDefault) {
+    const addr = addresses.find((a) => a.addressId === btn.dataset.addrDefault);
+    if (!addr) return;
+    btn.disabled = true;
+    const res = await api(
+      `/v1/customers/${encodeURIComponent(state.editingId)}/addresses/${encodeURIComponent(addr.addressId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          label: addr.label || "",
+          buildingNumber: addr.buildingNumber || "",
+          flatNumber: addr.flatNumber || "",
+          roadNumber: addr.roadNumber || "",
+          blockNumber: addr.blockNumber || "",
+          addressNote: addr.addressNote || "",
+          addressPhone: addr.phone || "",
+          isDefault: true,
+        }),
+      }
+    );
+    if (!res.ok) {
+      err.hidden = false;
+      err.textContent = res.json?.error || "Could not change the default address.";
+    }
+    await reloadEditingCustomer();
+    return;
+  }
+  if (btn.dataset.addrRemove) {
+    const addr = addresses.find((a) => a.addressId === btn.dataset.addrRemove);
+    if (!addr) return;
+    if (!window.confirm(`Remove address “${addr.label || "Home"}”? Past orders keep their address.`)) return;
+    btn.disabled = true;
+    const res = await api(
+      `/v1/customers/${encodeURIComponent(state.editingId)}/addresses/${encodeURIComponent(addr.addressId)}`,
+      { method: "DELETE" }
+    );
+    if (!res.ok) {
+      err.hidden = false;
+      err.textContent = res.json?.error || "Could not remove the address.";
+    }
+    if (state.editingAddressId === addr.addressId) setAddressFormMode(null);
+    await reloadEditingCustomer();
+  }
+}
+
+async function openEdit(customerId) {
   const row = state.customers.find((c) => c.customerId === customerId);
   if (!row) return;
   state.editingId = customerId;
-  $("customer-edit-title").textContent = "Edit customer";
+  state.editingCustomer = row;
+  $("customer-edit-title").textContent = row.customerCode ? `Edit customer · ${row.customerCode}` : "Edit customer";
   $("ce-address-fields").hidden = false;
-  if ($("ce-address-heading")) $("ce-address-heading").hidden = false;
   $("ce-name").value = row.name || "";
   $("ce-phone").value = row.phone || "";
-  clearAddressFields();
   $("ce-error").hidden = true;
+  setAddressFormMode(null);
   $("customer-edit-dialog")?.showModal();
   $("ce-name")?.focus();
+  await reloadEditingCustomer();
 }
 
 async function saveCustomer(event) {
@@ -232,7 +378,22 @@ async function saveCustomer(event) {
       err.textContent = res.json?.error || "Could not save.";
       return;
     }
-    if (addingAddress) {
+    if (state.editingAddressId) {
+      if (!String(address.blockNumber || "").trim()) {
+        err.hidden = false;
+        err.textContent = "Enter a block number for this address.";
+        return;
+      }
+      const addrRes = await api(
+        `/v1/customers/${encodeURIComponent(state.editingId)}/addresses/${encodeURIComponent(state.editingAddressId)}`,
+        { method: "PUT", body: JSON.stringify(address) }
+      );
+      if (!addrRes.ok) {
+        err.hidden = false;
+        err.textContent = addrRes.json?.error || "Customer saved, but the address could not be updated.";
+        return;
+      }
+    } else if (addingAddress) {
       if (!String(address.blockNumber || "").trim()) {
         err.hidden = false;
         err.textContent = "Enter a block number for the new address.";
@@ -258,7 +419,10 @@ async function saveCustomer(event) {
     }
   }
   $("customer-edit-dialog")?.close();
-  setStatus(addingAddress && state.editingId ? "Customer and address saved." : "Customer saved.", "good");
+  setStatus(
+    state.editingId && (addingAddress || state.editingAddressId) ? "Customer and address saved." : "Customer saved.",
+    "good"
+  );
   await loadCustomers();
 }
 
@@ -383,6 +547,11 @@ function bind() {
   });
   $("customer-edit-form")?.addEventListener("submit", (e) => void saveCustomer(e));
   $("ce-cancel")?.addEventListener("click", () => $("customer-edit-dialog")?.close());
+  $("ce-saved-list")?.addEventListener("click", (e) => void onSavedAddressClick(e));
+  $("ce-add-new")?.addEventListener("click", () => {
+    setAddressFormMode(null);
+    $("ce-label")?.focus();
+  });
   $("import-cancel")?.addEventListener("click", () => $("customer-import-dialog")?.close());
   $("import-run")?.addEventListener("click", () => void runImport());
   $("import-file")?.addEventListener("change", async (event) => {

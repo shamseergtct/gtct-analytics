@@ -113,7 +113,10 @@ export function boardLane(order) {
   if (type === "DELIVERY") {
     if (life.status === "DELIVERED") return "delivered";
     if (["CANCELLED", "CANCEL_REQUESTED"].includes(life.status)) return "pending";
-    if (claimed) return "out";
+    // Rider holds the order, but packing confirmation was lost (edit / recheck).
+    // Keep it off "Out for delivery" until the shop confirms packing again.
+    if (claimed && dispatch.ready) return "out";
+    if (claimed && !dispatch.ready) return "ready";
     if (dispatch.ready) return "ready";
     return "pending";
   }
@@ -197,64 +200,11 @@ function smallBadge(value, className) {
 
 /** Display API totalCents only — no recalculation. */
 function formatApiTotal(order) {
-  const label = order.currencyLabel || order.currencyCode || "BD";
+  const label = String(order.currencyLabel || order.currencyCode || "BD").trim().replace(/:$/, "");
   const decimals = Number(order.currencyDecimals != null ? order.currencyDecimals : 3);
   const cents = Number(order.totalCents || 0);
   const factor = 10 ** decimals;
   return `${label} ${(cents / factor).toFixed(decimals)}`;
-}
-
-function timeAgo(iso) {
-  const t = new Date(iso).getTime();
-  if (!Number.isFinite(t)) return "";
-  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins} min ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 48) return `${hrs} h ago`;
-  return `${Math.floor(hrs / 24)} d ago`;
-}
-
-function shortAddress(order) {
-  return [
-    order.blockNumber && `Blk ${order.blockNumber}`,
-    order.roadNumber && `Rd ${order.roadNumber}`,
-    order.buildingNumber && `Bldg ${order.buildingNumber}`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-function appendFullDeliveryAddress(host, order) {
-  const chunks = [];
-  if (order.blockNumber) {
-    const part = node("span", "monitor-addr-part");
-    part.append(document.createTextNode("Block "));
-    part.append(node("strong", "monitor-block-num", String(order.blockNumber)));
-    chunks.push(part);
-  }
-  if (order.roadNumber) {
-    chunks.push(node("span", "monitor-addr-part", `Road ${order.roadNumber}`));
-  }
-  if (order.buildingNumber) {
-    chunks.push(node("span", "monitor-addr-part", `Building ${order.buildingNumber}`));
-  }
-  if (order.addressNote) {
-    chunks.push(node("span", "monitor-addr-part", String(order.addressNote)));
-  }
-  if (!chunks.length) return false;
-  // Separator lives inside each following part so it never dangles alone on a line.
-  chunks.forEach((part, i) => {
-    if (i) {
-      const wrapped = node("span", "monitor-addr-part");
-      wrapped.append(node("span", "monitor-addr-sep", " · "));
-      while (part.firstChild) wrapped.append(part.firstChild);
-      host.append(wrapped);
-    } else {
-      host.append(part);
-    }
-  });
-  return true;
 }
 
 function ensureBoardDetailDialog() {
@@ -266,11 +216,16 @@ function ensureBoardDetailDialog() {
   dlg.setAttribute("aria-labelledby", "board-detail-title");
   const panel = node("div", "board-detail-panel");
   const head = node("header", "board-detail-head");
+  const headMain = node("div", "board-detail-headmain");
   const title = node("h2", "board-detail-title", "Details");
   title.id = "board-detail-title";
-  const closeBtn = node("button", "btn ghost board-detail-close", "Close");
+  const sub = node("p", "board-detail-sub", "");
+  headMain.append(title, sub);
+  const closeBtn = node("button", "btn ghost board-detail-close", "✕");
   closeBtn.type = "button";
-  head.append(title, closeBtn);
+  closeBtn.setAttribute("aria-label", "Close");
+  closeBtn.title = "Close";
+  head.append(headMain, closeBtn);
   const body = node("div", "board-detail-body");
   const foot = node("footer", "board-detail-footer");
   panel.append(head, body, foot);
@@ -295,13 +250,16 @@ function canEditLikeOrdersList(session) {
 
 function editBlockReason(order, session) {
   const lane = boardLane(order);
+  const type = orderTypeKey(order);
   if (!canEditLikeOrdersList(session)) return "No permission to edit orders.";
   if (order.fulfillmentStatus === "VOID") return "Voided — cannot edit.";
-  if (String(order.paymentStatus || "").toUpperCase() !== "UNPAID" || order.hasAllocations) {
-    return "Paid or settled — cannot edit.";
+  // Ready / out / delivered must go back to Pending (when allowed) before edit.
+  if (type === "DELIVERY" && lane === "ready") {
+    return "Ready for delivery — move to Pending to edit.";
   }
-  if (lane === "out") return "Out for delivery — cannot edit.";
-  if (lane === "delivered") return "Completed / delivered — cannot edit.";
+  if (lane === "out") return "Out for delivery — move to Pending to edit.";
+  if (type === "DELIVERY" && lane === "delivered") return "Delivered — cannot edit.";
+  if (HANDOFF_TYPES.has(type) && lane === "delivered") return "Collected — cannot edit.";
   return "";
 }
 
@@ -314,76 +272,132 @@ function moneyLabel(order, cents) {
   return `${label} ${(Number(cents || 0) / factor).toFixed(decimals)}`;
 }
 
+/** Header: big token, type chip, status chip, time · invoice (+ table / car) underneath. */
+function fillDetailHead(dlg, order) {
+  const title = dlg.querySelector("#board-detail-title");
+  const sub = dlg.querySelector(".board-detail-sub");
+  const type = orderTypeKey(order);
+  const lane = boardLane(order);
+  const status = cardStatus(order, lane);
+  if (title) {
+    title.replaceChildren();
+    const hasToken =
+      Number.isFinite(Number(order.tokenNumber)) && order.tokenNumber != null && String(order.tokenNumber) !== "";
+    title.append(node("span", "oc-token bd-token", hasToken ? String(order.tokenNumber).padStart(3, "0") : "—"));
+    title.append(node("span", `oc-type ${TYPE_CHIP[type] || "type-other"}`, typeLabel(order)));
+    title.append(cardChip(status.text, `is-${status.state}`));
+    title.append(node("span", "oc-time bd-time", clockLabel(order.createdAt)));
+  }
+  if (sub) {
+    const ref = [order.orderNumber || ""];
+    if (type === "TABLE" && order.tableNumber) ref.push(`Table ${order.tableNumber}`);
+    if (type === "CAR_HOP" && order.vehicleNumber) ref.push(`Car ${order.vehicleNumber}`);
+    if (type === "CAR_HOP" && order.parkingLocation) ref.push(String(order.parkingLocation));
+    sub.textContent = ref.filter(Boolean).join(" · ");
+  }
+}
+
+/** "Paid · Cash", "Paid · Card", "Credit", "Partial", "Unpaid". */
+function detailPaymentChip(order) {
+  const payment = String(order.paymentStatus || "UNPAID").toUpperCase();
+  const riderPay = order.deliveryPaymentReport || {};
+  const credit = order.shopCreditAuthorization?.state === "APPROVED" || riderPay.shopAuthorized;
+  const ways = [];
+  if (Number(order.cashCents || 0) > 0) ways.push("Cash");
+  if (Number(order.bankCents || 0) > 0) ways.push(String(order.bankAccountLabel || "").trim() || "Card / bank");
+  if (Number(order.creditCents || 0) > 0) ways.push("Credit");
+  if (order.fulfillmentStatus === "VOID") return cardChip("Void", "is-void");
+  if (payment === "PAID") return cardChip(ways.length ? `Paid · ${ways.join(" + ")}` : "Paid", "is-paid");
+  if (payment === "CREDIT" || credit) return cardChip("Credit", "is-credit");
+  if (payment === "PARTIAL") return cardChip("Partial", "is-unpaid");
+  return cardChip("Unpaid", "is-unpaid");
+}
+
+/** Progress steps with the times the system recorded (missing time = done without time). */
+function detailProgressSteps(order) {
+  const type = orderTypeKey(order);
+  const lane = boardLane(order);
+  const readyAt = order.dispatch?.confirmedAt || null;
+  const life = order.deliveryLifecycle || {};
+  if (type === "DELIVERY") {
+    const rank = { pending: 0, ready: 1, out: 2, delivered: 3 }[lane] ?? 0;
+    return [
+      { label: "Ordered", at: order.createdAt, done: true },
+      { label: "Ready", at: readyAt, done: rank >= 1 },
+      { label: "Out", at: order.deliveryAcceptedAt || null, done: rank >= 2 },
+      { label: "Delivered", at: life.status === "DELIVERED" ? life.updatedAt : null, done: rank >= 3 },
+    ];
+  }
+  if (HANDOFF_TYPES.has(type)) {
+    return [
+      { label: "Ordered", at: order.createdAt, done: true },
+      { label: "Collected", at: readyAt, done: lane === "delivered" },
+    ];
+  }
+  const rank = { pending: 0, ready: 1, out: 1, delivered: 2 }[lane] ?? 0;
+  return [
+    { label: "Ordered", at: order.createdAt, done: true },
+    { label: "Ready", at: null, done: rank >= 1 },
+    { label: "Completed", at: null, done: rank >= 2 },
+  ];
+}
+
+function stepTime(iso, orderedIso) {
+  const d = new Date(iso || "");
+  if (!Number.isFinite(d.getTime())) return "";
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const base = new Date(orderedIso || iso);
+  if (Number.isFinite(base.getTime()) && base.toDateString() === d.toDateString()) return time;
+  // Different day from the order: show the day too, so times never look out of order.
+  return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}
+
+const STATION_STATUS_WORDS = {
+  NEW: "waiting",
+  ACCEPTED: "preparing",
+  PREPARING: "preparing",
+  PROCESSING: "preparing",
+  FINISHED: "done",
+  RECHECK: "recheck",
+};
+
 function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
   const order = { ...listOrder, ...detail };
   const body = dlg.querySelector(".board-detail-body");
   const foot = dlg.querySelector(".board-detail-footer");
   body.replaceChildren();
   foot.replaceChildren();
+  fillDetailHead(dlg, order);
 
-  const isDelivery = orderTypeKey(order) === "DELIVERY";
-  if (isDelivery) {
-    const contact = node("section", "board-detail-section board-detail-contact");
-    const name = String(order.customerName || "").trim();
-    const phone = String(order.customerPhone || "").trim();
-    if (name) contact.append(node("strong", "board-detail-customer", name));
+  const type = orderTypeKey(order);
+  const isDelivery = type === "DELIVERY";
+
+  // Customer — C-number, name, call button, address, rider
+  const name = String(order.customerName || "").trim();
+  const phone = String(order.customerPhone || "").trim();
+  const addrText = isDelivery ? deliveryAddressPlain(order) : "";
+  if (order.customerCode || name || phone || addrText || order.deliveryBoyName) {
+    const contact = node("section", "bd-section bd-contact");
+    const top = node("div", "bd-row");
+    const who = node("div", "bd-who");
+    if (order.customerCode) who.append(node("span", "oc-code", order.customerCode));
+    who.append(node("strong", "bd-name", name || (phone ? "Customer" : "")));
+    top.append(who);
     if (phone) {
-      const tel = node("a", "board-detail-phone", phone);
+      const tel = node("a", "btn ghost bd-call", `📞 ${phone}`);
       tel.href = `tel:${phone.replace(/[^\d+]/g, "")}`;
-      contact.append(tel);
+      top.append(tel);
     }
-    const addr = deliveryAddressPlain(order);
-    if (addr) contact.append(node("p", "board-detail-address", addr));
-    if (contact.childNodes.length) body.append(contact);
+    contact.append(top);
+    if (addrText) contact.append(node("p", "bd-muted", `📍 ${addrText}`));
+    if (order.deliveryBoyName) contact.append(node("p", "bd-muted", `🛵 Rider: ${order.deliveryBoyName}`));
+    body.append(contact);
   }
 
-  const pay = String(order.paymentStatus || "UNPAID").toUpperCase();
-  const payChip = () =>
-    smallBadge(
-      pay === "PAID" ? "PAID" : pay === "CREDIT" ? "CREDIT" : pay === "PARTIAL" ? "PARTIAL" : "UNPAID",
-      pay === "PAID" ? "is-success" : pay === "CREDIT" ? "is-credit" : "is-neutral"
-    );
-
-  const sums = node("section", "board-detail-section board-detail-sums board-detail-sums-sticky");
+  // Items
   const grouped = groupLinesBySplit(order.lines || []);
-  const addMutedRow = (label, cents) => {
-    const row = node("div", "board-detail-sum-row board-detail-sum-muted");
-    row.append(node("span", "", label));
-    row.append(node("span", "", moneyLabel(order, cents)));
-    sums.append(row);
-  };
-
-  if (grouped.isSplit) {
-    const top = node("div", "board-detail-split-top");
-    top.append(
-      node("strong", "board-detail-split-banner", `Split into ${grouped.splitCount} bills`)
-    );
-    const totalRight = node("span", "board-detail-total-wrap");
-    totalRight.append(node("strong", "board-detail-grand-total", moneyLabel(order, order.totalCents)));
-    totalRight.append(payChip());
-    top.append(totalRight);
-    sums.append(top);
-    addMutedRow("Subtotal", order.goodsCents);
-    if (Number(order.deliveryChargeCents || 0) !== 0) {
-      addMutedRow("Delivery charge", order.deliveryChargeCents);
-    }
-  } else {
-    addMutedRow("Subtotal", order.goodsCents);
-    if (Number(order.deliveryChargeCents || 0) !== 0) {
-      addMutedRow("Delivery charge", order.deliveryChargeCents);
-    }
-    const totalRow = node("div", "board-detail-sum-row is-total");
-    totalRow.append(node("span", "", "Total"));
-    const totalRight = node("span", "board-detail-total-wrap");
-    totalRight.append(node("strong", "", moneyLabel(order, order.totalCents)));
-    totalRight.append(payChip());
-    totalRow.append(totalRight);
-    sums.append(totalRow);
-  }
-  body.append(sums);
-
-  const items = node("section", "board-detail-section");
-  if (!grouped.isSplit) items.append(node("h3", "board-detail-h", "Items"));
+  const items = node("section", "bd-section");
+  items.append(node("h3", "bd-label", grouped.isSplit ? `Items · split into ${grouped.splitCount} bills` : "Items"));
   const decimals = Number(order.currencyDecimals != null ? order.currencyDecimals : 3);
   const bareAmount = (cents) => {
     const factor = 10 ** decimals;
@@ -396,30 +410,20 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
       if (n === 0) return moneyLabel(order, 0);
       return `${n > 0 ? "+" : ""}${moneyLabel(order, n)}`;
     },
+    formatLineMoney: bareAmount,
   };
-  const splitLineOpts = { ...lineOpts, formatLineMoney: bareAmount };
   if (!(order.lines || []).length) {
-    items.append(node("p", "board-detail-line", "No line items."));
+    items.append(node("p", "bd-muted", "No line items."));
   } else if (grouped.isSplit) {
     for (const g of grouped.groups) {
       if (!g.lines.length) continue;
       const block = node("section", "board-detail-split");
       const head = node("header", "board-detail-split-head");
-      const title =
-        g.splitNo != null ? `Order ${g.splitNo}` : "Other items";
-      head.append(node("strong", "board-detail-split-title", title));
-      const right = node("span", "board-detail-split-right");
-      right.append(
-        node(
-          "strong",
-          "board-detail-split-total",
-          formatSplitGroupTotalLabel(moneyLabel(order, g.totalCents))
-        )
-      );
-      head.append(right);
+      head.append(node("strong", "board-detail-split-title", g.splitNo != null ? `Bill ${g.splitNo}` : "Other items"));
+      head.append(node("strong", "board-detail-split-total", formatSplitGroupTotalLabel(moneyLabel(order, g.totalCents))));
       block.append(head);
       const list = node("div", "oli-lines board-detail-lines");
-      for (const line of g.lines) appendOrderLineItem(list, line, splitLineOpts);
+      for (const line of g.lines) appendOrderLineItem(list, line, lineOpts);
       block.append(list);
       items.append(block);
     }
@@ -429,6 +433,68 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     items.append(list);
   }
   body.append(items);
+
+  // Totals
+  const sums = node("section", "bd-section bd-sums");
+  const addRow = (label, cents) => {
+    const row = node("div", "bd-row bd-muted");
+    row.append(node("span", "", label), node("span", "bd-num", bareAmount(cents)));
+    sums.append(row);
+  };
+  addRow("Subtotal", order.goodsCents);
+  const taxCents = Number(order.taxCents || 0);
+  const added =
+    Number(order.goodsCents || 0) + taxCents + Number(order.deliveryChargeCents || 0) ===
+    Number(order.totalCents || 0);
+  if (taxCents !== 0 && added) addRow(order.taxName || "Tax", taxCents);
+  if (Number(order.deliveryChargeCents || 0) !== 0) addRow("Delivery charge", order.deliveryChargeCents);
+  if (taxCents !== 0 && !added) addRow(`${order.taxName || "Tax"} (included)`, taxCents);
+  const totalRow = node("div", "bd-row bd-total");
+  totalRow.append(node("span", "", "Total"));
+  const right = node("span", "bd-total-right");
+  right.append(detailPaymentChip(order));
+  right.append(node("strong", "", moneyLabel(order, order.totalCents)));
+  totalRow.append(right);
+  sums.append(totalRow);
+  const pay = String(order.paymentStatus || "").toUpperCase();
+  if (pay === "PARTIAL" && Number(order.balanceCents || 0) > 0) {
+    const bal = node("div", "bd-row bd-muted");
+    bal.append(node("span", "", "Balance to pay"), node("span", "bd-num", bareAmount(order.balanceCents)));
+    sums.append(bal);
+  }
+  body.append(sums);
+
+  // Progress
+  if (order.fulfillmentStatus !== "VOID") {
+    const prog = node("section", "bd-section");
+    prog.append(node("h3", "bd-label", "Progress"));
+    const line = node("ol", "bd-steps");
+    for (const step of detailProgressSteps(order)) {
+      const li = node("li", step.done ? "bd-step is-done" : "bd-step");
+      li.append(node("i", "bd-dot", ""));
+      li.append(node("strong", "", step.label));
+      li.append(node("span", "", step.done ? stepTime(step.at, order.createdAt) || " " : " "));
+      line.append(li);
+    }
+    prog.append(line);
+    // Kitchen — only while the order is still being made
+    const prep = order.preparation || {};
+    const stations = prep.stations || [];
+    if (stations.length && !prep.allFinished && ["pending", "ready"].includes(boardLane(order))) {
+      const chips = node("div", "bd-kitchen");
+      for (const st of stations) {
+        const word = STATION_STATUS_WORDS[String(st.status || "").toUpperCase()] || titleCase(st.status).toLowerCase();
+        const nm = String(st.stationName || "Kitchen");
+        chips.append(cardChip(`${nm.charAt(0).toUpperCase()}${nm.slice(1).toLowerCase()} · ${word}`, word === "done" ? "is-paid" : "is-pending"));
+      }
+      prog.append(chips);
+    }
+    if (prep.unassignedLineCount) {
+      const n = Number(prep.unassignedLineCount);
+      prog.append(node("p", "bd-muted bd-small", n === 1 ? "1 item has no kitchen station" : `${n} items have no kitchen station`));
+    }
+    body.append(prog);
+  }
 
   const modalCtx = {
     ...ctx,
@@ -454,7 +520,22 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     edit.href = `/?editOrder=${encodeURIComponent(order.orderId)}`;
     foot.append(edit);
   } else {
-    foot.append(node("p", "board-detail-edit-reason", reason));
+    foot.append(node("p", "board-detail-edit-reason", `🔒 ${reason.replace(/\s*—\s*cannot edit\.?$/i, " — can't edit")}`));
+  }
+
+  const canRelease =
+    order.fulfillmentStatus !== "VOID" &&
+    order.dispatch?.canReleaseRider &&
+    order.deliveryBoyName &&
+    ["admin", "cashier"].includes(ctx.session.role) &&
+    (ctx.session.permissions || []).includes("sales.orders.view");
+  if (canRelease) {
+    const releaseBtn = node("button", "btn ghost board-detail-release", "Release rider");
+    releaseBtn.type = "button";
+    releaseBtn.addEventListener("click", () => {
+      void releaseRiderFromOrder(order, ctx.api, ctx.onRefresh, releaseBtn);
+    });
+    foot.append(releaseBtn);
   }
 
   const canPay =
@@ -466,13 +547,110 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     payBtn.href = `/?payOrder=${encodeURIComponent(order.orderId)}`;
     foot.append(payBtn);
   }
+  // Reprint uses the existing print-job reprint (admin only, same rule as the print queue).
+  if (ctx.session.role === "admin" && order.fulfillmentStatus !== "VOID") {
+    appendReprintButton(foot, order, ctx);
+  }
+}
+
+const REPRINTABLE_JOB_STATUSES = new Set(["FAILED", "UNKNOWN", "NEEDS_REVIEW", "DISPATCHED", "CONFIRMED"]);
+
+/** Latest original ticket per kind: the bill / receipt, and one kitchen ticket per station. */
+function reprintChoices(jobs) {
+  const latest = new Map();
+  for (const job of jobs || []) {
+    if (Number(job.is_reprint || 0) === 1) continue;
+    const key = `${job.job_type}|${job.job_type === "CASHIER" ? "" : job.station_id || ""}`;
+    const prev = latest.get(key);
+    if (!prev || String(job.created_at) >= String(prev.created_at)) latest.set(key, job);
+  }
+  const out = [];
+  for (const job of latest.values()) {
+    let payload = {};
+    try {
+      payload = JSON.parse(job.payload_snapshot || "{}");
+    } catch {
+      payload = {};
+    }
+    const station = String(payload.stationName || job.station_id || "").trim();
+    const nice = station ? station.charAt(0).toUpperCase() + station.slice(1).toLowerCase() : "";
+    const label =
+      job.job_type === "CASHIER"
+        ? (payload.paymentConfirmed ? "Receipt (paid)" : "Bill")
+        : `Kitchen · ${nice || "ticket"}`;
+    out.push({ job, label, ok: REPRINTABLE_JOB_STATUSES.has(job.status) });
+  }
+  return out.sort((a, b) => (a.job.job_type === "CASHIER" ? -1 : 0) - (b.job.job_type === "CASHIER" ? -1 : 0));
+}
+
+function appendReprintButton(foot, order, ctx) {
+  const wrap = node("div", "bd-reprint");
+  const btn = node("button", "btn ghost bd-reprint-btn", "🖨 Reprint");
+  btn.type = "button";
+  const menu = node("div", "bd-reprint-menu");
+  menu.hidden = true;
+  wrap.append(menu, btn);
+  foot.append(wrap);
+  const closeMenu = () => {
+    menu.hidden = true;
+    document.removeEventListener("pointerdown", onOutside, true);
+  };
+  const onOutside = (e) => {
+    if (!wrap.contains(e.target)) closeMenu();
+  };
+  btn.addEventListener("click", async () => {
+    if (!menu.hidden) {
+      closeMenu();
+      return;
+    }
+    menu.replaceChildren(node("p", "bd-reprint-note", "Loading…"));
+    menu.hidden = false;
+    document.addEventListener("pointerdown", onOutside, true);
+    const res = await ctx.api(`/v1/print-jobs?orderId=${encodeURIComponent(order.orderId)}`, "GET");
+    if (!res.ok) {
+      menu.replaceChildren(node("p", "bd-reprint-note", res.json?.error || "Could not load printed tickets."));
+      return;
+    }
+    const choices = reprintChoices(res.json?.jobs);
+    menu.replaceChildren();
+    if (!choices.length) {
+      menu.append(node("p", "bd-reprint-note", "Nothing has been printed for this order yet."));
+      return;
+    }
+    for (const choice of choices) {
+      const item = node("button", "bd-reprint-item", choice.label);
+      item.type = "button";
+      if (!choice.ok) {
+        item.disabled = true;
+        item.title = "Still printing — try again in a moment.";
+        item.append(node("span", "bd-reprint-state", "printing…"));
+      }
+      item.addEventListener("click", async () => {
+        item.disabled = true;
+        const r = await ctx.api(
+          `/v1/print-jobs/${encodeURIComponent(choice.job.job_id)}/reprint`,
+          "POST",
+          {}
+        );
+        closeMenu();
+        flashFootNote(foot, r.ok ? `${choice.label} sent to the printer (marked REPRINT).` : r.json?.error || "Reprint was not started.", r.ok);
+      });
+      menu.append(item);
+    }
+  });
+}
+
+function flashFootNote(foot, text, ok) {
+  foot.querySelector(".bd-flash")?.remove();
+  const note = node("p", ok ? "bd-flash is-ok" : "bd-flash is-err", text);
+  foot.prepend(note);
+  setTimeout(() => note.remove(), 4000);
 }
 
 async function openBoardDetailModal(order, ctx, triggerBtn) {
   const dlg = ensureBoardDetailDialog();
   dlg._returnFocus = triggerBtn;
-  const title = dlg.querySelector("#board-detail-title");
-  if (title) title.textContent = `Details · ${order.orderNumber || "Order"}`;
+  fillDetailHead(dlg, order);
   const body = dlg.querySelector(".board-detail-body");
   const foot = dlg.querySelector(".board-detail-footer");
   body.replaceChildren(node("p", "board-detail-loading", "Loading order…"));
@@ -532,28 +710,70 @@ function ageMinutes(iso) {
   return Math.max(0, Math.round((Date.now() - t) / 60000));
 }
 
+async function releaseRiderFromOrder(order, api, onRefresh, triggerBtn) {
+  const who = order.deliveryBoyName || "the rider";
+  const ok = await confirmNear(
+    triggerBtn,
+    `Release ${order.orderNumber} from ${who}? The order stays Ready for other riders.`,
+    { confirmLabel: "Release", cancelLabel: "Cancel" }
+  );
+  if (!ok) return;
+  triggerBtn.disabled = true;
+  const result = await api(
+    `/v1/delivery-review/${encodeURIComponent(order.orderId)}/release`,
+    "POST",
+    { action: "SHOP_RELEASE", note: "Shop released rider" }
+  );
+  if (!result.ok) {
+    window.alert(result.json?.error || "Could not release rider.");
+    triggerBtn.disabled = false;
+    return;
+  }
+  await onRefresh();
+}
+
 function appendActionsRow(article, order, ctx) {
   const { api, onRefresh } = ctx;
   const dispatch = order.dispatch || {};
   const row4 = node("div", "monitor-card-row monitor-card-actions");
   const canDispatch = (ctx.session.permissions || []).includes("sales.orders.dispatch");
+  const canReview =
+    ["admin", "cashier"].includes(ctx.session.role) &&
+    (ctx.session.permissions || []).includes("sales.orders.view");
   const handoff = isHandoffType(order);
   let actionBtn = null;
-  if (order.fulfillmentStatus !== "VOID" && dispatch.canMarkReady && canDispatch) {
-    actionBtn = node(
-      "button",
-      "btn primary monitor-ready",
-      handoff ? "Mark collected" : "Ready for delivery"
-    );
+  if (
+    order.fulfillmentStatus !== "VOID" &&
+    dispatch.canReleaseRider &&
+    canReview &&
+    order.deliveryBoyName
+  ) {
+    actionBtn = node("button", "btn ghost monitor-ready monitor-release-rider", "Release rider");
+    actionBtn.title = "Remove rider — order stays Ready for others";
+    actionBtn.type = "button";
+    actionBtn.addEventListener("click", () => {
+      void releaseRiderFromOrder(order, api, onRefresh, actionBtn);
+    });
+  } else if (order.fulfillmentStatus !== "VOID" && dispatch.canMarkReady && canDispatch) {
+    const riderHolding = Boolean(order.deliveryBoyName) && !handoff;
+    const readyLabel = handoff ? "Collected" : riderHolding ? "Confirm packing" : "Ready";
+    actionBtn = node("button", "btn primary monitor-ready", readyLabel);
+    actionBtn.title = handoff
+      ? "Mark collected"
+      : riderHolding
+        ? "Rider already assigned — confirm packing again"
+        : "Ready for delivery";
     actionBtn.type = "button";
     actionBtn.addEventListener("click", async () => {
       const ok = await confirmNear(
         actionBtn,
         handoff
           ? `Confirm ${order.orderNumber} was handed to the customer?`
-          : `Confirm all items packed for ${order.orderNumber}?`,
+          : riderHolding
+            ? `${order.deliveryBoyName} already accepted ${order.orderNumber}. Confirm packing is still complete?`
+            : `Confirm all items packed for ${order.orderNumber}?`,
         {
-          confirmLabel: handoff ? "Collected" : "Ready",
+          confirmLabel: readyLabel,
           cancelLabel: "Cancel",
         }
       );
@@ -568,14 +788,20 @@ function appendActionsRow(article, order, ctx) {
       await onRefresh();
     });
   } else if (order.fulfillmentStatus !== "VOID" && dispatch.canUnmarkReady && canDispatch) {
-    actionBtn = node("button", "btn ghost monitor-ready monitor-unready", "Back to pending");
+    const riderHolding = Boolean(order.deliveryBoyName) && !handoff;
+    actionBtn = node("button", "btn ghost monitor-ready monitor-unready", "To pending");
+    actionBtn.title = riderHolding
+      ? "Back to pending — releases the rider"
+      : "Back to pending";
     actionBtn.type = "button";
     actionBtn.addEventListener("click", async () => {
       const ok = await confirmNear(
         actionBtn,
         handoff
           ? `Move ${order.orderNumber} back to Pending (not collected yet)?`
-          : `Move ${order.orderNumber} back to Pending?`,
+          : riderHolding
+            ? `Move ${order.orderNumber} back to Pending? This releases ${order.deliveryBoyName} from the order.`
+            : `Move ${order.orderNumber} back to Pending?`,
         { confirmLabel: "Move back", cancelLabel: "Cancel" }
       );
       if (!ok) return;
@@ -613,110 +839,160 @@ function deliveryAddressPlain(order) {
     .join(" · ");
 }
 
-function renderDeliveryCard(order, ctx) {
-  const article = node("article", "monitor-order monitor-order--compact monitor-order--delivery");
-  const lane = boardLane(order);
+const TYPE_CHIP = {
+  DELIVERY: "type-delivery",
+  TAKEAWAY: "type-takeaway",
+  COUNTER: "type-counter",
+  TABLE: "type-table",
+  CAR_HOP: "type-carhop",
+};
+
+function typeLabel(order) {
+  const raw = String(order.orderTypeName || "").trim();
+  if (raw && raw.toUpperCase() !== orderTypeKey(order)) return raw;
+  const key = orderTypeKey(order);
+  if (key === "TABLE") return "Dine in";
+  if (key === "CAR_HOP") return "Car hop";
+  const text = titleCase(key).toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Clock time instead of "47 h ago": "12:20" today, "Tue 12:20" this week, else "12 Nov 12:20". */
+function clockLabel(iso) {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return time;
+  const days = (now.getTime() - d.getTime()) / 86400000;
+  if (days < 6.5) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+}
+
+function cardChip(text, cls) {
+  return node("span", `oc-chip ${cls || ""}`, text);
+}
+
+function paymentChip(order) {
   const riderPay = order.deliveryPaymentReport || {};
-  const life = order.deliveryLifecycle || {};
-  const mins = ageMinutes(order.createdAt);
-  const ago = timeAgo(order.createdAt);
-  const late = lane === "pending" && mins != null && mins > DELIVERY_LATE_AFTER_MINUTES;
-
-  // Slot 1 — token + age
-  const tokenRow = node("div", "monitor-card-row monitor-delivery-slot monitor-delivery-head");
-  const tokenText =
-    Number.isFinite(Number(order.tokenNumber)) && order.tokenNumber != null
-      ? `TOKEN ${String(order.tokenNumber).padStart(3, "0")}`
-      : "TOKEN —";
-  tokenRow.append(node("h2", "monitor-token-hero", tokenText));
-  const ageEl = node(
-    "span",
-    late ? "monitor-ago monitor-ago--late monitor-delivery-age" : "monitor-ago monitor-delivery-age",
-    ago || "\u00a0"
-  );
-  if (late) {
-    ageEl.append(document.createTextNode(" "));
-    ageEl.append(node("span", "monitor-late-label", "late"));
-  }
-  tokenRow.append(ageEl);
-  article.append(tokenRow);
-
-  // Slot 2 — invoice
-  const invoiceRow = node("div", "monitor-card-row monitor-delivery-slot monitor-delivery-invoice");
-  invoiceRow.append(node("span", "monitor-invoice-muted", order.orderNumber || "\u00a0"));
-  article.append(invoiceRow);
-
-  // Slot 3 — name + phone (always)
-  const customer = String(order.customerName || "").trim();
-  const phone = String(order.customerPhone || "").trim();
-  const custRow = node("div", "monitor-card-row monitor-delivery-slot monitor-delivery-customer");
-  custRow.append(node("strong", "monitor-customer-name", customer || "\u00a0"));
-  if (phone) {
-    const tel = node("a", "monitor-customer-phone", phone);
-    tel.href = `tel:${phone.replace(/[^\d+]/g, "")}`;
-    custRow.append(tel);
-  } else {
-    custRow.append(node("span", "monitor-customer-phone monitor-slot-empty", "\u00a0"));
-  }
-  article.append(custRow);
-
-  // Slot 4 — address (always 2-line slot)
-  const addrPlain = deliveryAddressPlain(order);
-  const addrRow = node("div", "monitor-card-row monitor-delivery-slot monitor-delivery-address");
-  addrRow.append(node("span", "monitor-pin", "📍"));
-  const addr = node("span", "monitor-address-full");
-  if (addrPlain) {
-    addr.title = addrPlain;
-    appendFullDeliveryAddress(addr, order);
-  } else {
-    addr.append(document.createTextNode("\u00a0"));
-  }
-  addrRow.append(addr);
-  article.append(addrRow);
-
-  // Slot 5 — rider (always)
-  const riderRow = node("div", "monitor-card-row monitor-delivery-slot monitor-rider-prominent");
-  riderRow.textContent = order.deliveryBoyName ? `Rider: ${order.deliveryBoyName}` : "\u00a0";
-  article.append(riderRow);
-
-  // Slot 6 — collect / paid
-  const rowPay = node("div", "monitor-card-row monitor-delivery-slot monitor-delivery-pay");
-  const credit =
-    order.shopCreditAuthorization?.state === "APPROVED" || riderPay.shopAuthorized;
+  const credit = order.shopCreditAuthorization?.state === "APPROVED" || riderPay.shopAuthorized;
   const payment = String(order.paymentStatus || "UNPAID").toUpperCase();
-  if (order.fulfillmentStatus === "VOID") {
-    rowPay.append(smallBadge("VOID", "is-danger"));
-  } else if (payment === "PAID") {
-    rowPay.append(node("strong", "monitor-paid-ok", "Paid ✓"));
-  } else if (credit || payment === "CREDIT") {
-    rowPay.append(node("strong", "monitor-collect", `Collect ${formatApiTotal(order)}`));
-    rowPay.append(smallBadge("CREDIT", "is-credit"));
-  } else if (payment === "PARTIAL") {
-    rowPay.append(node("strong", "monitor-collect", `Collect ${formatApiTotal(order)}`));
-    rowPay.append(smallBadge("PARTIAL", "is-progress"));
-  } else {
-    rowPay.append(node("strong", "monitor-collect", `Collect ${formatApiTotal(order)}`));
-    rowPay.append(smallBadge("UNPAID", "is-neutral"));
-  }
-  const review = order.deliverySplitReview;
-  if (review && (review.shopPaid.state === "PENDING" || review.credit.state === "PENDING")) {
-    // Delivery boy reported shop-paid / credit: the cashier must approve it.
-    rowPay.append(smallBadge("NEEDS APPROVAL", "is-danger"));
-  } else if (review?.credit.state === "REJECTED") {
-    rowPay.append(smallBadge("CREDIT REJECTED", "is-danger"));
-  }
-  if (order.deliveryReleaseRequest) {
-    // Delivery boy wants to give the order back: the cashier must allow or refuse.
-    rowPay.append(smallBadge("RELEASE REQUEST", "is-danger"));
-  }
-  if (life.status === "CANCEL_REQUESTED") {
-    rowPay.append(smallBadge("CANCEL REQUESTED", "is-danger"));
-  } else if (life.status === "CANCELLED") {
-    rowPay.append(smallBadge("CANCELLED", "is-danger"));
-  }
-  article.append(rowPay);
+  if (payment === "PAID") return cardChip("Paid", "is-paid");
+  if (credit || payment === "CREDIT") return cardChip("Credit", "is-credit");
+  if (payment === "PARTIAL") return cardChip("Partial", "is-unpaid");
+  return cardChip("Unpaid", "is-unpaid");
+}
 
-  // Slot 7 — actions (pinned to bottom via CSS)
+/** Status chip text + card state (edge colour): pending | ready | done | void. */
+function cardStatus(order, lane) {
+  if (order.fulfillmentStatus === "VOID") return { text: "Void", state: "void" };
+  const type = orderTypeKey(order);
+  const prep = order.preparation?.stage || "NEW";
+  const preparing = ["PREPARING", "ACCEPTED"].includes(prep);
+  if (lane === "delivered") {
+    if (type === "DELIVERY") return { text: "Delivered", state: "done" };
+    if (HANDOFF_TYPES.has(type)) return { text: "Collected", state: "done" };
+    return { text: "Completed", state: "done" };
+  }
+  if (lane === "out") return { text: "Out for delivery", state: "ready" };
+  if (lane === "ready") {
+    // Claimed but packing no longer confirmed — do not look like a fresh Ready pool order.
+    if (type === "DELIVERY" && order.deliveryBoyName && !order.dispatch?.ready) {
+      return { text: "Packing recheck", state: "ready" };
+    }
+    return { text: "Ready", state: "ready" };
+  }
+  return { text: preparing ? "Preparing" : "Pending", state: "pending" };
+}
+
+/** One card layout for every order type (token · type · time / invoice / customer / address / amount / actions). */
+function renderUnifiedCard(order, ctx) {
+  const type = orderTypeKey(order);
+  const isDelivery = type === "DELIVERY";
+  const lane = boardLane(order);
+  const status = cardStatus(order, lane);
+  const article = node(
+    "article",
+    `monitor-order monitor-order--compact oc-card oc-${status.state}${isDelivery ? " monitor-order--delivery" : ""}`
+  );
+  const body = node("div", "oc-body");
+
+  // Line 1 — big token, type chip, clock time
+  const head = node("div", "oc-head");
+  const hasToken =
+    Number.isFinite(Number(order.tokenNumber)) && order.tokenNumber != null && String(order.tokenNumber) !== "";
+  const token = node("h2", "oc-token", hasToken ? String(order.tokenNumber).padStart(3, "0") : "—");
+  token.title = hasToken ? `Token ${String(order.tokenNumber).padStart(3, "0")}` : "No token";
+  head.append(token);
+  head.append(node("span", `oc-type ${TYPE_CHIP[type] || "type-other"}`, typeLabel(order)));
+  const mins = ageMinutes(order.createdAt);
+  const late = isDelivery && lane === "pending" && mins != null && mins > DELIVERY_LATE_AFTER_MINUTES;
+  const time = node("span", late ? "oc-time is-late" : "oc-time", clockLabel(order.createdAt) || " ");
+  if (order.createdAt) time.title = new Date(order.createdAt).toLocaleString();
+  if (late) time.append(node("span", "monitor-late-label", "late"));
+  head.append(time);
+  body.append(head);
+
+  // Line 2 — invoice (+ table / car)
+  const ref = [order.orderNumber || ""];
+  if (type === "TABLE" && order.tableNumber) ref.push(`Table ${order.tableNumber}`);
+  if (type === "CAR_HOP" && order.vehicleNumber) ref.push(`Car ${order.vehicleNumber}`);
+  if (type === "CAR_HOP" && order.parkingLocation) ref.push(String(order.parkingLocation));
+  body.append(node("div", "oc-ref", ref.filter(Boolean).join(" · ") || " "));
+
+  // Customer — C-number, name, phone
+  const name = String(order.customerName || "").trim();
+  const phone = String(order.customerPhone || "").trim();
+  if (order.customerCode || name || phone) {
+    const cust = node("div", "oc-cust");
+    if (order.customerCode) cust.append(node("span", "oc-code", order.customerCode));
+    if (name) cust.append(node("span", "oc-name", name));
+    if (phone) {
+      if (name) cust.append(node("span", "oc-sep", "·"));
+      const tel = node("a", "oc-phone", phone);
+      tel.href = `tel:${phone.replace(/[^\d+]/g, "")}`;
+      cust.append(tel);
+    }
+    body.append(cust);
+  }
+
+  // Delivery — address (one line) and rider
+  if (isDelivery) {
+    const addrText = deliveryAddressPlain(order);
+    if (addrText) {
+      const addr = node("div", "oc-line oc-addr");
+      addr.append(node("i", "oc-ico", "📍"));
+      addr.append(node("span", "oc-ellipsis", addrText));
+      addr.title = addrText;
+      body.append(addr);
+    }
+    if (order.deliveryBoyName) {
+      const rider = node("div", "oc-line oc-rider");
+      rider.append(node("i", "oc-ico", "🛵"));
+      rider.append(node("span", "oc-ellipsis", `Rider: ${order.deliveryBoyName}`));
+      body.append(rider);
+    }
+  }
+
+  // Amount — payment chip, status chip, alerts
+  const money = node("div", "oc-money");
+  money.append(node("strong", "oc-amount", formatApiTotal(order)));
+  if (order.fulfillmentStatus !== "VOID") money.append(paymentChip(order));
+  money.append(cardChip(status.text, `is-${status.state}`));
+  const life = order.deliveryLifecycle || {};
+  const review = order.deliverySplitReview;
+  if (review && (review.shopPaid?.state === "PENDING" || review.credit?.state === "PENDING")) {
+    money.append(cardChip("Needs approval", "is-alert"));
+  } else if (review?.credit?.state === "REJECTED") {
+    money.append(cardChip("Credit rejected", "is-alert"));
+  }
+  if (order.deliveryReleaseRequest) money.append(cardChip("Release request", "is-alert"));
+  if (life.status === "CANCEL_REQUESTED") money.append(cardChip("Cancel requested", "is-alert"));
+  else if (life.status === "CANCELLED") money.append(cardChip("Cancelled", "is-alert"));
+  body.append(money);
+
+  article.append(body);
   appendActionsRow(article, order, ctx);
   return article;
 }
@@ -809,7 +1085,8 @@ function appendSplitReviewPanel(detailBody, order, ctx) {
     const res = await api(
       `/v1/delivery-review/${encodeURIComponent(order.orderId)}/split`,
       "POST",
-      { reportVersion: r.reportVersion, ...body }
+      // Confirming rider shop-paid / credit must not queue a cashier print.
+      { reportVersion: r.reportVersion, printCashier: false, ...body }
     );
     if (!res.ok) {
       alert(res.json?.error || "Could not save.");
@@ -954,34 +1231,8 @@ function appendSplitReviewPanel(detailBody, order, ctx) {
 
 function appendDetailBody(detailBody, order, ctx) {
   const { session, api, onRefresh } = ctx;
-  const prep = order.preparation || {};
-  const dispatch = order.dispatch || {};
   const life = order.deliveryLifecycle || {};
   const riderPay = order.deliveryPaymentReport || {};
-  const stations = node("ul", "monitor-station-list");
-  for (const station of prep.stations || []) {
-    stations.append(node("li", "", `${station.stationName}: ${station.status}`));
-  }
-  if (prep.unassignedLineCount) {
-    const n = Number(prep.unassignedLineCount);
-    stations.append(
-      node(
-        "li",
-        "",
-        n === 1
-          ? "1 item not assigned to a kitchen station"
-          : `${n} items not assigned to a kitchen station`
-      )
-    );
-  }
-  if (stations.childElementCount) detailBody.append(stations);
-  if (dispatch.status)
-    detailBody.append(node("p", "monitor-meta", `Dispatch: ${titleCase(dispatch.status)}`));
-  if (riderPay.status && order.deliveryBoyName) {
-    detailBody.append(
-      node("p", "monitor-meta", `Rider payment: ${titleCase(riderPay.status)}`)
-    );
-  }
   if (
     order.fulfillmentBehavior !== "DELIVERY" ||
     !(session.permissions || []).includes("sales.orders.view") ||
@@ -1040,16 +1291,16 @@ function appendDetailBody(detailBody, order, ctx) {
   }
   const alreadyShopApproved =
     p.shopAuthorized || order.shopCreditAuthorization?.state === "APPROVED";
-  if (alreadyShopApproved) {
+  if (alreadyShopApproved && String(order.paymentStatus || "").toUpperCase() !== "PAID") {
     const info = node("div", "monitor-review-actions");
     info.append(
       node(
         "p",
         "monitor-meta",
-        `Customer Credit approved by ${p.reviewedBy || order.shopCreditAuthorization?.approved_by || "shop"} — visible to Delivery Boy. Receivable ledger posting pending.`
+        `Customer credit approved by ${p.reviewedBy || order.shopCreditAuthorization?.approved_by || "the shop"}. The rider can see it.`
       )
     );
-    const revoke = node("button", "btn ghost", "Revoke shop credit authorization");
+    const revoke = node("button", "btn ghost", "Revoke credit");
     revoke.type = "button";
     revoke.addEventListener("click", async () => {
       const note = prompt(`Reason to revoke credit authorization for ${order.orderNumber}?`);
@@ -1111,71 +1362,17 @@ function appendDetailBody(detailBody, order, ctx) {
  * @param {{ session: object, expandedOrderIds: Set, api: Function, onRefresh: Function }} ctx
  */
 export function renderOrderCard(order, ctx) {
-  if (orderTypeKey(order) === "DELIVERY") return renderDeliveryCard(order, ctx);
+  return renderUnifiedCard(order, ctx);
+}
 
-  const article = node("article", "monitor-order monitor-order--compact");
-  const prep = order.preparation || {};
-  const prepRaw = prep.stage || "NEW";
-  const processing = ["PREPARING", "ACCEPTED"].includes(prepRaw);
-  const life = order.deliveryLifecycle || {};
-  const riderPay = order.deliveryPaymentReport || {};
+/** Delivered / Collected sections the staff opened (kept open across refreshes). */
+const OPEN_DONE_LANES = new Set();
 
-  const row1 = node("div", "monitor-card-row monitor-card-head");
-  const identity = node("div", "monitor-card-identity");
-  identity.append(node("h2", "monitor-number", order.orderNumber || "Order"));
-  if (
-    Number.isFinite(Number(order.tokenNumber)) &&
-    order.tokenNumber != null &&
-    String(order.tokenNumber) !== ""
-  ) {
-    identity.append(
-      node("span", "monitor-token", `TOKEN ${String(order.tokenNumber).padStart(3, "0")}`)
-    );
-  }
-  row1.append(identity);
-  row1.append(
-    node(
-      "span",
-      "monitor-type",
-      titleCase(order.fulfillmentBehavior || order.orderTypeName || "ORDER")
-    )
-  );
-  article.append(row1);
-
-  const customer = String(order.customerName || "").trim();
-  const address = shortAddress(order);
-  if (customer || address) {
-    const row2 = node("div", "monitor-card-row monitor-card-meta");
-    row2.append(
-      node("span", "monitor-customer-line", [customer, address].filter(Boolean).join(" · "))
-    );
-    article.append(row2);
-  }
-
-  const row3 = node("div", "monitor-card-row monitor-card-money");
-  row3.append(node("strong", "monitor-total", formatApiTotal(order)));
-  const credit =
-    order.shopCreditAuthorization?.state === "APPROVED" || riderPay.shopAuthorized;
-  const payment = String(order.paymentStatus || "UNPAID").toUpperCase();
-  if (order.fulfillmentStatus === "VOID") row3.append(smallBadge("VOID", "is-danger"));
-  else if (payment === "PAID") row3.append(smallBadge("PAID", "is-success"));
-  else if (credit || payment === "CREDIT") row3.append(smallBadge("CREDIT", "is-credit"));
-  else if (payment === "PARTIAL") row3.append(smallBadge("PARTIAL", "is-progress"));
-  else row3.append(smallBadge("UNPAID", "is-neutral"));
-  if (processing && order.fulfillmentStatus !== "VOID") {
-    row3.append(smallBadge("PROCESSING", "is-progress"));
-  }
-  if (life.status === "CANCEL_REQUESTED") {
-    row3.append(smallBadge("CANCEL REQUESTED", "is-danger"));
-  } else if (life.status === "CANCELLED") {
-    row3.append(smallBadge("CANCELLED", "is-danger"));
-  }
-  const ago = timeAgo(order.createdAt);
-  if (ago) row3.append(node("span", "monitor-ago", ago));
-  article.append(row3);
-
-  appendActionsRow(article, order, ctx);
-  return article;
+function typeHeading(type) {
+  if (type === "TABLE") return "Dine in";
+  if (type === "CAR_HOP") return "Car-Hop";
+  const text = titleCase(type).toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function laneHeading(label, count) {
@@ -1215,16 +1412,39 @@ export function boardFingerprint(orders) {
  * @param {object[]} orders
  * @param {{ session: object, expandedOrderIds: Set, api: Function, onRefresh: Function }} ctx
  */
+/** "All orders": one list, newest business day first, then highest token first. */
+function compareAllOrders(a, b) {
+  const dayA = String(a.businessDate || a.createdAt || "").slice(0, 10);
+  const dayB = String(b.businessDate || b.createdAt || "").slice(0, 10);
+  if (dayA !== dayB) return dayB.localeCompare(dayA);
+  return compareOrders(a, b);
+}
+
 export function renderBoard(host, orders, ctx) {
   const sortMode = ctx?.sortMode === "block-road" ? "block-road" : "token";
   // When searching, always open Delivered / Collected so matches are visible.
   const expandDoneLanes = Boolean(ctx?.expandDoneLanes);
-  const nextFp = `${boardFingerprint(orders)}|${sortMode}|${expandDoneLanes ? "1" : "0"}`;
+  const flatAll = Boolean(ctx?.flatAll);
+  const nextFp = `${boardFingerprint(orders)}|${sortMode}|${expandDoneLanes ? "1" : "0"}|${flatAll ? "all" : "lanes"}`;
   if (host.dataset.boardFp === nextFp && host.childElementCount > 0) {
     return false;
   }
   host.dataset.boardFp = nextFp;
   host.replaceChildren();
+  if (flatAll) {
+    // All orders: every order one after another, latest token first (no type/status groups).
+    if (!(orders || []).length) {
+      host.append(node("p", "monitor-empty", "No orders for this filter."));
+      return true;
+    }
+    const section = node("section", "monitor-type-section");
+    section.append(node("h2", "monitor-type-heading", `All orders · ${orders.length}`));
+    const grid = node("div", "monitor-lane-grid monitor-lane-grid--uniform");
+    for (const order of [...orders].sort(compareAllOrders)) grid.append(renderOrderCard(order, ctx));
+    section.append(grid);
+    host.append(section);
+    return true;
+  }
   const byType = new Map();
   for (const order of orders || []) {
     const type = orderTypeKey(order);
@@ -1249,7 +1469,7 @@ export function renderBoard(host, orders, ctx) {
     const buckets = byType.get(type);
     const typeCount = LANE_ORDER.reduce((n, lane) => n + buckets[lane.key].length, 0);
     const section = node("section", "monitor-type-section");
-    section.append(node("h2", "monitor-type-heading", `${titleCase(type)} · ${typeCount}`));
+    section.append(node("h2", "monitor-type-heading", `${typeHeading(type)} · ${typeCount}`));
     // Delivery + block/road sort: use route order inside each lane.
     // All other types (and Delivery by token): latest token first.
     const laneSort =
@@ -1265,11 +1485,22 @@ export function renderBoard(host, orders, ctx) {
       );
       if (isDone) {
         const wrap = node("details", "monitor-lane-collapse");
-        if (expandDoneLanes) wrap.open = true;
+        // Starts closed; stays open across refreshes once staff open it (per type).
+        if (expandDoneLanes || OPEN_DONE_LANES.has(type)) wrap.open = true;
         const sum = node("summary", "monitor-lane-collapse-summary");
-        sum.textContent = expandDoneLanes
-          ? `${label} (${rows.length})`
-          : `${label} (${rows.length}) – Show`;
+        const syncLabel = () => {
+          sum.replaceChildren(
+            document.createTextNode(`${label} `),
+            node("span", "monitor-lane-count", String(rows.length)),
+            node("span", "monitor-lane-toggle", wrap.open ? "Hide" : "Show")
+          );
+        };
+        syncLabel();
+        wrap.addEventListener("toggle", () => {
+          if (wrap.open) OPEN_DONE_LANES.add(type);
+          else OPEN_DONE_LANES.delete(type);
+          syncLabel();
+        });
         wrap.append(sum);
         const grid = node("div", "monitor-lane-grid");
         appendSortedCards(grid, rows, ctx, laneSort);

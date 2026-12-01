@@ -11,7 +11,7 @@ import {
   REQUIRE_PREP_FINISHED_FOR_DISPATCH,
   readOrderOperationalState,
 } from './orderOperationalState.js';
-import { getOrderRegisterDetail, listOrderRegister } from './orderRegister.js';
+import { countOrdersByType, getOrderRegisterDetail, listOrderRegister } from './orderRegister.js';
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -26,15 +26,105 @@ function orderRow(db, shopId, orderId) {
 }
 
 
+function withOperationalState(db, shopId, orders) {
+  return orders.map((item) => {
+    const row = orderRow(db, shopId, item.orderId);
+    return { ...item, ...readOrderOperationalState(db, shopId, row) };
+  });
+}
+
+const HANDOFF_BEHAVIORS = new Set(['TAKEAWAY', 'COUNTER', 'CAR_HOP']);
+
+/** Same lanes as the Orders board (public/orderBoard.js boardLane): pending | ready | out | done. */
+function boardLane(order) {
+  if (order.fulfillmentStatus === 'VOID') return 'pending';
+  const type = String(order.fulfillmentBehavior || order.orderTypeName || 'OTHER').toUpperCase();
+  const life = order.deliveryLifecycle || {};
+  const dispatch = order.dispatch || {};
+  if (type === 'DELIVERY') {
+    if (life.status === 'DELIVERED') return 'done';
+    if (['CANCELLED', 'CANCEL_REQUESTED'].includes(life.status)) return 'pending';
+    // Match public/orderBoard.js: claimed without packing confirmation is not "out".
+    if (order.deliveryBoyName && dispatch.ready) return 'out';
+    if (order.deliveryBoyName && !dispatch.ready) return 'ready';
+    if (dispatch.ready) return 'ready';
+    return 'pending';
+  }
+  if (HANDOFF_BEHAVIORS.has(type)) return dispatch.ready ? 'done' : 'pending';
+  const prep = order.preparation?.stage || 'NEW';
+  if (prep === 'FINISHED' && String(order.paymentStatus || '').toUpperCase() === 'PAID') return 'done';
+  if (prep === 'FINISHED') return 'ready';
+  return 'pending';
+}
+
+const BOARD_LANES = new Set(['pending', 'ready', 'out', 'done']);
+
+function boardSortDesc(a, b) {
+  const dayA = String(a.businessDate || a.createdAt || '').slice(0, 10);
+  const dayB = String(b.businessDate || b.createdAt || '').slice(0, 10);
+  if (dayA !== dayB) return dayB.localeCompare(dayA);
+  const ta = Number.isFinite(Number(a.tokenNumber)) && a.tokenNumber != null ? Number(a.tokenNumber) : -1;
+  const tb = Number.isFinite(Number(b.tokenNumber)) && b.tokenNumber != null ? Number(b.tokenNumber) : -1;
+  if (ta !== tb) return tb - ta;
+  return String(b.orderNumber || '').localeCompare(String(a.orderNumber || ''), undefined, { numeric: true });
+}
+
+/**
+ * Board list. Extra read-only board options (summary=1, lane=..., hideDone=1) load every
+ * matching order of the period so counts and lane filters are complete, then page here.
+ */
 export function listOrderMonitor(shopId, query) {
-  const register = listOrderRegister(shopId, query);
   const db = getDb();
+  const lane = String(query.get('lane') || '').toLowerCase();
+  const hideDone = query.get('hideDone') === '1';
+  const wantSummary = query.get('summary') === '1';
+  if (!wantSummary && !BOARD_LANES.has(lane) && !hideDone) {
+    const register = listOrderRegister(shopId, query);
+    return { ...register, orders: withOperationalState(db, shopId, register.orders) };
+  }
+  const page = Math.max(1, Number(query.get('page')) || 1);
+  const pageSize = Math.min(80, Math.max(1, Number(query.get('pageSize')) || 40));
+  const all = [];
+  let first = null;
+  for (let p = 1; p <= 200; p += 1) {
+    const q = new URLSearchParams(query);
+    q.set('page', String(p));
+    q.set('pageSize', '80');
+    const chunk = listOrderRegister(shopId, q);
+    if (!first) first = chunk;
+    all.push(...withOperationalState(db, shopId, chunk.orders));
+    if (p * 80 >= chunk.total) break;
+  }
+  const lanes = { pending: 0, ready: 0, out: 0, done: 0 };
+  let unpaidCents = 0;
+  let unpaidCount = 0;
+  for (const order of all) {
+    order.boardLane = boardLane(order);
+    lanes[order.boardLane] += 1;
+    const pay = String(order.paymentStatus || 'UNPAID').toUpperCase();
+    if (order.fulfillmentStatus !== 'VOID' && pay !== 'PAID' && Number(order.unallocatedCents || 0) > 0) {
+      unpaidCents += Number(order.unallocatedCents || 0);
+      unpaidCount += 1;
+    }
+  }
+  let rows = all;
+  if (BOARD_LANES.has(lane)) rows = rows.filter((o) => o.boardLane === lane);
+  else if (hideDone) rows = rows.filter((o) => o.boardLane !== 'done');
+  if (!query.get('behavior') || query.get('sort') !== 'block-road') rows = [...rows].sort(boardSortDesc);
+  const start = (page - 1) * pageSize;
   return {
-    ...register,
-    orders: register.orders.map((item) => {
-      const row = orderRow(db, shopId, item.orderId);
-      return { ...item, ...readOrderOperationalState(db, shopId, row) };
-    }),
+    ...first,
+    page,
+    pageSize,
+    total: rows.length,
+    orders: rows.slice(start, start + pageSize),
+    summary: {
+      all: all.length,
+      lanes,
+      unpaidCents,
+      unpaidCount,
+      byType: wantSummary ? countOrdersByType(shopId, query) : null,
+    },
   };
 }
 
@@ -102,7 +192,8 @@ export function markOrderReadyForDelivery(shopId, orderId, expectedRevision, act
 }
 
 /** Revert packing confirmation so the order returns to Pending on Monitor.
- * Blocked after a Delivery Boy claims the order.
+ * If a rider already accepted, the claim is released automatically.
+ * Delivered orders cannot move back to Pending.
  */
 export function unmarkOrderReadyForDelivery(shopId, orderId, expectedRevision, actor) {
   if (!/^[a-f0-9]{64}$/.test(String(expectedRevision || ''))) {
@@ -125,14 +216,62 @@ export function unmarkOrderReadyForDelivery(shopId, orderId, expectedRevision, a
     if (monitor.dispatch.revision !== expectedRevision) {
       fail(409, 'Order or kitchen status changed. Refresh and review again.', 'MONITOR_STALE');
     }
-    if (monitor.deliveryBoyName) {
-      fail(409, 'A delivery rider already accepted this order.', 'ALREADY_CLAIMED');
+    const life = String(monitor.deliveryLifecycle?.status || '');
+    if (life === 'DELIVERED' || monitor.operationalStatus === 'DELIVERY_DELIVERED') {
+      fail(409, 'Delivered orders cannot move back to Pending.', 'ALREADY_DELIVERED');
     }
-    if (!monitor.dispatch.ready) {
+    const hadReady = Boolean(monitor.dispatch.ready);
+    const claim = db.prepare(
+      `SELECT driver_user_id FROM order_delivery_claims WHERE shop_id = ? AND order_id = ?`
+    ).get(shopId, order.order_id);
+    if (!hadReady && !claim) {
       return { orderId: order.order_id, status: monitor.dispatch.status, alreadyUnmarked: true };
     }
-    db.prepare(`DELETE FROM order_dispatch_readiness WHERE shop_id = ? AND order_id = ?`)
-      .run(shopId, order.order_id);
+    if (hadReady) {
+      db.prepare(`DELETE FROM order_dispatch_readiness WHERE shop_id = ? AND order_id = ?`)
+        .run(shopId, order.order_id);
+    }
+    let releasedRider = false;
+    if (claim) {
+      db.prepare(
+        `DELETE FROM delivery_order_lifecycle WHERE shop_id = ? AND order_id = ? AND status = 'PENDING'`
+      ).run(shopId, order.order_id);
+      db.prepare(`DELETE FROM order_delivery_claims WHERE shop_id = ? AND order_id = ?`)
+        .run(shopId, order.order_id);
+      releasedRider = true;
+      const at = nowIso();
+      const pending = db.prepare(
+        `SELECT request_id FROM delivery_release_requests
+         WHERE shop_id = ? AND order_id = ? AND status = 'PENDING'`
+      ).all(shopId, order.order_id);
+      if (pending.length) {
+        db.prepare(
+          `UPDATE delivery_release_requests
+           SET status = 'APPROVED', decided_by_user_id = ?, decided_at = ?,
+               note = 'Shop moved order to Pending', decision_sent = 0
+           WHERE shop_id = ? AND order_id = ? AND status = 'PENDING'`
+        ).run(actor.userId, at, shopId, order.order_id);
+      } else {
+        const requestId = `shop-unready-${String(order.order_id).slice(0, 40)}-${Date.now()}`
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 80);
+        db.prepare(
+          `INSERT INTO delivery_release_requests
+            (shop_id, request_id, order_id, cloud_doc_id, driver_user_id, rider_name,
+             reason, status, requested_at, decided_by_user_id, decided_at, note, decision_sent)
+           VALUES (?, ?, ?, '', ?, '', 'Shop moved to Pending', 'APPROVED', ?, ?, ?,
+                   'Shop moved order to Pending', 0)`
+        ).run(
+          shopId,
+          requestId,
+          order.order_id,
+          claim.driver_user_id || '',
+          at,
+          actor.userId,
+          at
+        );
+      }
+    }
     const revertTo = isHandoff ? 'AWAITING_COLLECTION' : 'AWAITING_PACKING_CONFIRMATION';
     recordAudit({
       actorRole: actor.role,
@@ -140,11 +279,21 @@ export function unmarkOrderReadyForDelivery(shopId, orderId, expectedRevision, a
       action: isHandoff ? 'order.dispatch.uncollected' : 'order.dispatch.unready',
       entityType: 'order_dispatch_readiness',
       entityId: order.order_id,
-      detail: { shopId, orderId: order.order_id,
-        from: isHandoff ? 'COLLECTED' : 'READY_FOR_DELIVERY', to: revertTo,
-        fulfillmentBehavior: behavior },
+      detail: {
+        shopId,
+        orderId: order.order_id,
+        from: isHandoff ? 'COLLECTED' : 'READY_FOR_DELIVERY',
+        to: revertTo,
+        fulfillmentBehavior: behavior,
+        releasedRider,
+      },
     });
-    return { orderId: order.order_id, status: revertTo, alreadyUnmarked: false };
+    return {
+      orderId: order.order_id,
+      status: revertTo,
+      alreadyUnmarked: false,
+      releasedRider,
+    };
   });
   return transaction.immediate();
 }

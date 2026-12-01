@@ -48,7 +48,7 @@ export function readPendingReleaseRequest(db, shopId, orderId) {
 }
 
 /** Why the claim cannot be released now, or '' when it can. */
-function releaseBlocker(db, shopId, orderId) {
+export function releaseBlocker(db, shopId, orderId) {
   const order = db.prepare(`SELECT status FROM orders WHERE tenant_id=? AND order_id=?`).get(shopId, orderId);
   if (!order) return 'Order not found.';
   if (order.status !== 'OPEN') return 'Order is no longer open.';
@@ -104,11 +104,90 @@ export function decideReleaseRequest(shopId, orderId, input, actor) {
   })();
 }
 
+/**
+ * Shop-initiated release: remove the rider claim while the order is still open
+ * and not delivered. Keeps Ready packing so the order returns to the rider pool.
+ */
+export function shopReleaseDeliveryClaim(shopId, orderId, actor, note = '') {
+  if (!actor?.userId || !['admin', 'cashier'].includes(actor.role)) {
+    fail(403, 'Cashier or Admin privileges required.', 'RELEASE_FORBIDDEN');
+  }
+  const cleanedNote = clean(note, 200) || 'Shop released rider';
+  const db = getDb();
+  return db.transaction(() => {
+    const order = db.prepare(`SELECT order_id, status, is_test, fulfillment_behavior
+      FROM orders WHERE tenant_id=? AND order_id=?`).get(shopId, String(orderId || '').trim());
+    if (!order) fail(404, 'Order not found.', 'ORDER_NOT_FOUND');
+    if (Number(order.is_test) !== 1) fail(403, 'Only TEST orders are supported.', 'REAL_ORDER_DISABLED');
+    if (order.status !== 'OPEN') fail(409, 'Order is no longer open.', 'ORDER_NOT_OPEN');
+    if (order.fulfillment_behavior !== 'DELIVERY') {
+      fail(400, 'Only delivery orders have a rider claim.', 'NOT_DELIVERY');
+    }
+    const claim = db.prepare(
+      `SELECT driver_user_id FROM order_delivery_claims WHERE shop_id=? AND order_id=?`
+    ).get(shopId, order.order_id);
+    if (!claim) fail(409, 'No rider is assigned to this order.', 'NO_CLAIM');
+    const blocker = releaseBlocker(db, shopId, order.order_id);
+    if (blocker) fail(409, blocker, 'RELEASE_BLOCKED');
+    const at = nowIso();
+    db.prepare(
+      `DELETE FROM delivery_order_lifecycle WHERE shop_id=? AND order_id=? AND status='PENDING'`
+    ).run(shopId, order.order_id);
+    db.prepare(`DELETE FROM order_delivery_claims WHERE shop_id=? AND order_id=?`)
+      .run(shopId, order.order_id);
+    const pending = db.prepare(
+      `SELECT request_id FROM delivery_release_requests
+       WHERE shop_id=? AND order_id=? AND status='PENDING'`
+    ).all(shopId, order.order_id);
+    if (pending.length) {
+      db.prepare(
+        `UPDATE delivery_release_requests
+         SET status='APPROVED', decided_by_user_id=?, decided_at=?, note=?, decision_sent=0
+         WHERE shop_id=? AND order_id=? AND status='PENDING'`
+      ).run(actor.userId, at, cleanedNote, shopId, order.order_id);
+    } else {
+      const requestId = `shop-release-${String(order.order_id).slice(0, 40)}-${Date.now()}`
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 80);
+      db.prepare(
+        `INSERT INTO delivery_release_requests
+          (shop_id, request_id, order_id, cloud_doc_id, driver_user_id, rider_name,
+           reason, status, requested_at, decided_by_user_id, decided_at, note, decision_sent)
+         VALUES (?, ?, ?, '', ?, '', 'Shop released rider', 'APPROVED', ?, ?, ?, ?, 0)`
+      ).run(
+        shopId,
+        requestId,
+        order.order_id,
+        claim.driver_user_id || '',
+        at,
+        actor.userId,
+        at,
+        cleanedNote
+      );
+    }
+    recordAudit({
+      actorRole: actor.role,
+      actorUserId: actor.userId,
+      action: 'delivery.release.shop',
+      entityType: 'order_delivery_claim',
+      entityId: order.order_id,
+      detail: { shopId, orderId: order.order_id, riderUserId: claim.driver_user_id, note: cleanedNote },
+    });
+    return { orderId: order.order_id, released: true, driverUserId: claim.driver_user_id };
+  })();
+}
+
 /** Decisions the cloud has not applied yet (sent on every sync until confirmed). */
 export function unsentReleaseDecisions(shopId) {
-  return getDb().prepare(`SELECT request_id, cloud_doc_id, status, note FROM delivery_release_requests
+  return getDb().prepare(`SELECT request_id, cloud_doc_id, order_id, status, note FROM delivery_release_requests
     WHERE shop_id=? AND decision_sent=0 AND status IN ('APPROVED','REJECTED') LIMIT 100`).all(shopId)
-    .map((r) => ({ id: r.cloud_doc_id, requestId: r.request_id, decision: r.status, note: r.note }));
+    .map((r) => ({
+      id: r.cloud_doc_id,
+      requestId: r.request_id,
+      localOrderId: r.order_id,
+      decision: r.status,
+      note: r.note,
+    }));
 }
 
 export function markReleaseDecisionsSent(shopId, requestIds) {

@@ -12,6 +12,7 @@ import { recordAudit } from "./audit.js";
 import { readAllocationSummary } from "./paymentAllocations.js";
 import { enqueueCashierReceiptAfterPayment } from "./printQueue.js";
 import { log } from "../util/logger.js";
+import { customerCodeFor, formatCustomerCode } from "./customers.js";
 
 function tryEnqueuePaidCashierReceipt(orderId, paymentSummary, config) {
   try {
@@ -467,7 +468,7 @@ export function settleCashPayment(input, config, actor = {}) {
 function paymentView(order, balance, settlement) {
   const db = getDb();
   const allocations = readAllocationSummary(db,order.tenant_id,order.order_id,order.total_cents);
-  const creditOwner = db.prepare(`SELECT c.customer_id, c.name, c.phone
+  const creditOwner = db.prepare(`SELECT c.customer_id, c.name, c.phone, c.customer_no
     FROM order_payment_allocations a
     JOIN shop_customers c ON c.customer_id=a.credit_customer_id AND c.shop_id=a.shop_id
     WHERE a.shop_id=? AND a.order_id=? AND a.credit_cents>0
@@ -478,10 +479,15 @@ function paymentView(order, balance, settlement) {
   return {
     orderId: order.order_id,
     orderNumber: order.order_number,
+    tokenNumber: order.token_number == null ? null : Number(order.token_number),
+    orderTypeName: order.order_type_name || order.order_type || "",
+    fulfillmentBehavior: order.fulfillment_behavior || "",
     customerName: order.customer_name || "",
     customerPhone: order.customer_phone || "",
     customerId: order.customer_id || "",
+    customerCode: customerCodeFor(order.tenant_id, order.customer_id),
     creditCustomerId: creditOwner?.customer_id || "",
+    creditCustomerCode: formatCustomerCode(creditOwner?.customer_no),
     creditCustomerName: creditOwner?.name || "",
     creditCustomerPhone: creditOwner?.phone || "",
     orderStatus: order.status,
@@ -542,7 +548,7 @@ export function listPendingPayments(shopId) {
               o.total_cents, o.currency_code, o.currency_label, o.currency_decimals,
               o.created_at, o.status, o.token_number, o.business_date,
               o.order_type_id, o.order_type_name, o.order_type, o.fulfillment_behavior,
-              b.paid_cents, b.balance_cents, b.payment_status
+              o.customer_id, b.paid_cents, b.balance_cents, b.payment_status
        FROM orders o
        LEFT JOIN order_payment_balances b
          ON b.shop_id = o.tenant_id AND b.order_id = o.order_id
@@ -561,6 +567,7 @@ export function listPendingPayments(shopId) {
     tokenNumber: row.token_number == null ? null : Number(row.token_number),
     businessDate: row.business_date || "",
     customerName: row.customer_name || "",
+    customerCode: customerCodeFor(shopId, row.customer_id),
     customerPhone: row.customer_phone || "",
     orderTypeId: row.order_type_id || "",
     orderTypeName: row.order_type_name || row.order_type || "",

@@ -132,8 +132,42 @@ function cashOrders(db,shopId,riderId,day){
   }
   return rows;
 }
+/** Per-bill shop/credit/cash split for delivery payment UI (preview + history). */
+function orderPaymentParts(db,shopId,orderId,totalCents){
+  const report=db.prepare(`SELECT report_type,amount_cents,cash_cents,shop_paid_cents,credit_cents
+    FROM delivery_order_payment_reports WHERE shop_id=? AND order_id=?`).get(shopId,orderId)||null;
+  const allocated=readAllocationSummary(db,shopId,orderId,totalCents);
+  const riderOrigin=riderOriginCents(db,shopId,orderId);
+  const shopFromAlloc=Math.max(0,Number(allocated.paidCents||0)-Math.min(riderOrigin,Number(allocated.paidCents||0)));
+  let shopPaidMinor=shopFromAlloc;
+  let creditMinor=Number(allocated.creditCents||0);
+  let cashWithRiderMinor=0;
+  if(report?.report_type==='PARTIAL_SHOP'){
+    cashWithRiderMinor=Number(report.cash_cents||0);
+    if(!shopPaidMinor) shopPaidMinor=Number(report.shop_paid_cents||0);
+    if(!creditMinor) creditMinor=Number(report.credit_cents||0);
+  }else if(report?.report_type==='CASH_WITH_BOY'){
+    cashWithRiderMinor=Number(report.amount_cents||totalCents);
+  }else if(report?.report_type==='SHOP_PAID_REPORTED'){
+    if(!shopPaidMinor) shopPaidMinor=Number(report.amount_cents||totalCents);
+  }else if(report?.report_type==='CREDIT_REPORTED'){
+    if(!creditMinor) creditMinor=Number(report.amount_cents||totalCents);
+  }
+  const netSettled=Boolean(db.prepare(
+    `SELECT 1 FROM delivery_rider_net_settlement_orders WHERE shop_id=? AND order_id=?`
+  ).get(shopId,orderId));
+  const handed=Boolean(db.prepare(
+    `SELECT 1 FROM delivery_cash_handovers WHERE shop_id=? AND order_id=?`
+  ).get(shopId,orderId));
+  if((netSettled||handed) && riderOrigin>0) cashWithRiderMinor=riderOrigin;
+  const coveredWithoutRider=(shopPaidMinor+creditMinor)>=totalCents && cashWithRiderMinor===0;
+  const settled=netSettled||handed||coveredWithoutRider;
+  return {shopPaidMinor,creditMinor,cashWithRiderMinor,settled};
+}
 function dailySummary(db,shopId,riderId,day){
-  const orders=db.prepare(`SELECT o.order_id,o.total_cents,o.currency_code,o.currency_decimals
+  const orders=db.prepare(`SELECT o.order_id,o.order_number,o.token_number,o.customer_name,
+      o.block_number,o.delivery_charge_cents,o.business_date,
+      o.total_cents,o.currency_code,o.currency_decimals
     FROM orders o JOIN order_delivery_claims c ON c.shop_id=o.tenant_id AND c.order_id=o.order_id
     JOIN delivery_order_lifecycle l ON l.shop_id=o.tenant_id AND l.order_id=o.order_id
     WHERE o.tenant_id=? AND c.driver_user_id=? AND o.business_date=?
@@ -144,18 +178,37 @@ function dailySummary(db,shopId,riderId,day){
   if(orders.length>1500)fail(409,'Too many rider deliveries for one date.','DATE_LIMIT');
   const currencies=new Set(orders.map(x=>`${x.currency_code}:${x.currency_decimals}`));
   if(currencies.size>1)fail(409,'Delivery totals have mixed currencies.','MIXED_CURRENCY');
-  let total=0,paidDirect=0,creditAllocated=0;
+  let total=0,paidDirect=0,creditAllocated=0,cashWithRider=0,settledBills=0;
+  const bills=[];
   for(const o of orders){
     if(!moneyNumber(o.total_cents))fail(409,'Invalid delivered invoice amount.','BAD_INVOICE');
     total+=o.total_cents;
     const allocated=readAllocationSummary(db,shopId,o.order_id,o.total_cents);
     // Money paid at the shop directly = recorded payments minus what came from the rider.
-    paidDirect+=allocated.paidCents-Math.min(riderOriginCents(db,shopId,o.order_id),allocated.paidCents);
+    const shopPart=allocated.paidCents-Math.min(riderOriginCents(db,shopId,o.order_id),allocated.paidCents);
+    paidDirect+=shopPart;
     creditAllocated+=allocated.creditCents;
+    const parts=orderPaymentParts(db,shopId,o.order_id,o.total_cents);
+    cashWithRider+=parts.cashWithRiderMinor;
+    if(parts.settled) settledBills+=1;
+    bills.push({
+      orderId:o.order_id,orderNumber:o.order_number,
+      tokenNumber:o.token_number==null?null:Number(o.token_number),
+      customerName:o.customer_name||null,blockNumber:o.block_number||null,
+      deliveryChargeMinor:Number(o.delivery_charge_cents||0),
+      businessDate:o.business_date||day,
+      amountMinor:o.total_cents,orderTotalMinor:o.total_cents,
+      shopPaidMinor:parts.shopPaidMinor,creditMinor:parts.creditMinor,
+      cashWithRiderMinor:parts.cashWithRiderMinor,commissionMinor:null,
+      settled:parts.settled,
+      currencyCode:o.currency_code,currencyDecimals:o.currency_decimals,
+    });
   }
-  if(![total,paidDirect,creditAllocated].every(Number.isSafeInteger))fail(409,'Amount overflow.','OVERFLOW');
+  if(![total,paidDirect,creditAllocated,cashWithRider].every(Number.isSafeInteger))
+    fail(409,'Amount overflow.','OVERFLOW');
   return {totalDeliveredBills:orders.length,totalDeliveredMinor:total,
     directShopPaidMinor:paidDirect,customerCreditAllocatedMinor:creditAllocated,
+    cashWithRiderMinor:cashWithRider,settledBillCount:settledBills,bills,
     currencyCode:orders[0]?.currency_code||null,currencyDecimals:orders[0]?.currency_decimals??null};
 }
 function accrualFor(db,shopId,riderId,day){
@@ -206,13 +259,19 @@ function quote(db,shopId,riderId,day){
     fail(409,'Rider cash currency differs from delivered invoices.','MIXED_CURRENCY');
   return {riderUserId:riderId,businessDate:day,
     currencyCode:currencyCode||overview.currencyCode,currencyDecimals:currencyDecimals??overview.currencyDecimals,
-    overview,invoiceCount:rows.length,grossMinor:gross,
-    orders:receipt.map((line,i)=>({...line,
-      tokenNumber:rows[i].token_number==null?null:Number(rows[i].token_number),
-      customerName:rows[i].customer_name||null,blockNumber:rows[i].block_number||null,
-      deliveryChargeMinor:Number(rows[i].delivery_charge_cents||0),
-      riderPartOnly:rows[i].split,orderTotalMinor:Number(rows[i].total_cents),
-      commissionMinor:null})),
+    overview,bills:overview.bills||[],invoiceCount:rows.length,grossMinor:gross,
+    orders:receipt.map((line,i)=>{
+      const total=Number(rows[i].total_cents);
+      const parts=orderPaymentParts(db,shopId,rows[i].order_id,total);
+      return {...line,
+        tokenNumber:rows[i].token_number==null?null:Number(rows[i].token_number),
+        customerName:rows[i].customer_name||null,blockNumber:rows[i].block_number||null,
+        deliveryChargeMinor:Number(rows[i].delivery_charge_cents||0),
+        riderPartOnly:rows[i].split,orderTotalMinor:total,
+        shopPaidMinor:parts.shopPaidMinor,creditMinor:parts.creditMinor,
+        cashWithRiderMinor:parts.cashWithRiderMinor,settled:parts.settled,
+        commissionMinor:null};
+    }),
     accrual:accrualFor(db,shopId,riderId,day),
     snapshotHash:digest({shopId,riderId,day,currencyCode,currencyDecimals,receipt}),
     note:'Gross customer paid cash is NOT physical shop cash. Net shop cash is gross less approved commission offset.'};
@@ -234,7 +293,7 @@ export function listRiderNetSettlements(shopId,actor,riderId,day,dateFrom='',dat
     : db.prepare(`SELECT * FROM delivery_rider_net_settlements
         WHERE shop_id=? ORDER BY created_at DESC LIMIT 100`).all(shopId);
   const invoiceLines=db.prepare(`SELECT l.order_id,o.order_number,o.token_number,o.customer_name,
-      o.block_number,o.delivery_charge_cents,l.gross_minor
+      o.block_number,o.delivery_charge_cents,o.total_cents,l.gross_minor
     FROM delivery_rider_net_settlement_orders l
     JOIN orders o ON o.order_id=l.order_id AND o.tenant_id=l.shop_id
     WHERE l.shop_id=? AND l.settlement_id=? ORDER BY o.order_number,o.order_id LIMIT 501`);
@@ -243,13 +302,27 @@ export function listRiderNetSettlements(shopId,actor,riderId,day,dateFrom='',dat
     if(riderId && row.rider_user_id!==riderId) return entry;
     const lines=invoiceLines.all(shopId,row.settlement_id);
     // Avoid an ambiguous partial history if a settlement ever exceeds the cap.
-    entry.orders=lines.length<=500?lines.map(inv=>({
-      orderId:inv.order_id,orderNumber:inv.order_number,
-      tokenNumber:inv.token_number==null?null:Number(inv.token_number),
-      amountMinor:inv.gross_minor,
-      customerName:inv.customer_name||null,blockNumber:inv.block_number||null,
-      deliveryChargeMinor:Number(inv.delivery_charge_cents||0),commissionMinor:null
-    })):[];
+    let shopPaidTotal=0,creditTotal=0;
+    entry.orders=lines.length<=500?lines.map(inv=>{
+      const total=Number(inv.total_cents||0);
+      const parts=orderPaymentParts(db,shopId,inv.order_id,total);
+      shopPaidTotal+=parts.shopPaidMinor;
+      creditTotal+=parts.creditMinor;
+      return {
+        orderId:inv.order_id,orderNumber:inv.order_number,
+        tokenNumber:inv.token_number==null?null:Number(inv.token_number),
+        amountMinor:inv.gross_minor,
+        orderTotalMinor:total,
+        shopPaidMinor:parts.shopPaidMinor,
+        creditMinor:parts.creditMinor,
+        cashWithRiderMinor:Number(inv.gross_minor||0),
+        settled:true,
+        customerName:inv.customer_name||null,blockNumber:inv.block_number||null,
+        deliveryChargeMinor:Number(inv.delivery_charge_cents||0),commissionMinor:null
+      };
+    }):[];
+    entry.directShopPaidMinor=shopPaidTotal;
+    entry.customerCreditAllocatedMinor=creditTotal;
     entry.commissionAllocationNote=row.commission_minor>0
       ?'Commission is recorded on this daily settlement, not distributed per invoice.'
       :'No commission deducted for this settlement.';

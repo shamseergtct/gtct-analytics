@@ -4,6 +4,7 @@ import { nowIso } from "../util/time.js";
 import { loadConfig } from "../config.js";
 import { getShopSettings } from "./shopSettings.js";
 import { formatMoneyMinor } from "../util/money.js";
+import { customerCodeFor } from "./customers.js";
 
 function serviceFields(order) {
   let serverName = "";
@@ -24,6 +25,7 @@ function serviceFields(order) {
     orderTypeName: order.order_type_name || "",
     fulfillmentBehavior: order.fulfillment_behavior || "",
     customerName: order.customer_name || "",
+    customerCode: customerCodeFor(order.tenant_id, order.customer_id),
     customerPhone: order.customer_phone || "",
     buildingNumber: order.building_number || "",
     roadNumber: order.road_number || "",

@@ -143,15 +143,18 @@ async function main() {
     const tickets = readMockTickets(config.printOutputDir);
     assert(tickets.length === 4, "expected 4 mock ticket files");
 
-    const juice = tickets.find((t) => t.text.includes("STATION: JUICE"));
-    const shawarma = tickets.find((t) => t.text.includes("STATION: SHAWARMA"));
-    const grill = tickets.find((t) => t.text.includes("STATION: GRILL"));
-    const cashier = tickets.find((t) => t.text.includes("CASHIER TEST RECEIPT"));
+    const juice = tickets.find((t) => t.text.includes("stationId: station_juice"));
+    const shawarma = tickets.find((t) => t.text.includes("stationId: station_shawarma"));
+    const grill = tickets.find((t) => t.text.includes("stationId: station_grill"));
+    const cashier = tickets.find((t) => t.text.includes("CASHIER RECEIPT"));
 
     assert(juice, "juice ticket missing");
     assert(shawarma, "shawarma ticket missing");
     assert(grill, "grill ticket missing");
     assert(cashier, "cashier ticket missing");
+    assert(juice.text.includes("JUICE"), "juice station title");
+    assert(shawarma.text.includes("SHAWARMA"), "shawarma station title");
+    assert(grill.text.includes("GRILL"), "grill station title");
 
     assert(juice.text.includes("2 × ORANGE JUICE"), "juice qty/name");
     assert(juice.text.includes("LESS SUGAR"), "juice instr 1");
@@ -175,10 +178,14 @@ async function main() {
     assert(cashier.text.includes("Chicken Shawarma"), "cashier has shawarma");
     assert(cashier.text.includes("Chicken Burger"), "cashier has burger");
     assert(!/invoice\s*#/i.test(cashier.text), "no production invoice number");
+    assert(cashier.text.includes("CASHIER RECEIPT"), "cashier receipt title");
+    assert(!cashier.text.includes("TEST DATA"), "cashier must not show TEST watermark");
+    assert(!/Server\s/i.test(cashier.text), "cashier must not show server name");
+    assert(/TOKEN\s+\S+/.test(cashier.text), "cashier must show token");
     assert(
-      cashier.text.includes("TEST DATA") &&
-        cashier.text.includes("NOT A CUSTOMER BILL"),
-      "cashier must be labeled test data"
+      /TOKEN\s+\S+[\s\S]{0,40}TAKEAWAY/i.test(cashier.text) ||
+        /TAKEAWAY[\s\S]{0,40}TOKEN\s+\S+/i.test(cashier.text),
+      "order type should appear near token"
     );
 
     pass("ticket-routing-TEST-001");

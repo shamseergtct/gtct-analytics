@@ -30,6 +30,7 @@ function referenceBarcode(token) {
 
 export function renderMj330Raster(text) {
   const bands = [];
+  let previousWasToken = false;
   for (const [index, source] of text.replace(/\r\n/g, '\n').split('\n').entries()) {
     // The invoice metadata row pairs its order number with the order type.
     // Embolden only the right-hand label, preserving the existing body size.
@@ -38,10 +39,19 @@ export function renderMj330Raster(text) {
       ? source.length - orderTypeRow[1].length : -1;
     const heading = index === 0 && source.trim() !== '' && !/^(INVOICE:|[-=]+$)/.test(source);
     const reference = /^Reference#\d+$/.test(source);
+    // TOKEN 005 and the order-type line under it print large + bold.
+    const trimmed = source.trim();
+    const tokenBanner = /^TOKEN\s+\S+$/i.test(trimmed);
+    const orderTypeNearToken =
+      previousWasToken &&
+      /^[A-Z][A-Z0-9 /_-]{0,24}$/.test(trimmed) &&
+      !/^(INVOICE|TICKET|WHEN|CUSTOMER|ORDER|TOTAL|PAYMENT)/.test(trimmed);
     const total = /^(TOTAL|Customer total)\s{2,}(.+)$/.exec(source);
     const largeTotal = total && total[1].length + total[2].length < 32;
     const orderTotal = orderTypeStart < 0 && /^(Order \d+)\s{2,}(.+)$/.exec(source);
-    const prominent = heading || reference || largeTotal || Boolean(orderTotal);
+    const prominent =
+      heading || reference || tokenBanner || orderTypeNearToken || largeTotal || Boolean(orderTotal);
+    previousWasToken = tokenBanner;
     const line = orderTotal
       ? orderTotal[1] + orderTotal[2].padStart(Math.max(32 - orderTotal[1].length, orderTotal[2].length + 1))
       : largeTotal ? total[1] + total[2].padStart(32 - total[1].length)

@@ -322,7 +322,7 @@ async function main() {
     assert(draft.json.lines[0].itemId === "item_orange_juice" && draft.json.lines[0].quantity === 1, "draft line");
     assert(counts(third.order_id).jobs === jobsBefore, "opening an edit does not print");
     const paidDraft = await httpJson(PORT, "GET", `/v1/orders/${first.order_id}/edit-draft`, admin);
-    assert(paidDraft.status === 409 && paidDraft.json.code === "ORDER_ALREADY_PAID", "paid order stays locked");
+    assert(paidDraft.status === 200 && paidDraft.json.orderId === first.order_id, paidDraft.json?.error || "paid edit draft");
     const saved = await httpJson(PORT, "POST", "/v1/test-orders", admin, {
       orderId: third.order_id,
       orderNumber: "SHOULD-NOT-CHANGE",
@@ -378,11 +378,23 @@ async function main() {
     const paidSave = await httpJson(PORT, "POST", "/v1/test-orders", admin, {
       orderId: first.order_id,
       submissionId: "reg-edit-paid-01",
-      lines: [line],
+      orderType: "DELIVERY",
+      fulfillment: {
+        customerId: home.customerId,
+        addressId: home.addresses[0].addressId,
+        blockNumber: "2",
+        roadNumber: "2",
+        buildingNumber: "2",
+        addressNote: "House 2",
+        deliveryChargeCents: 250,
+        expectedBlockRateCents: 250,
+      },
+      lines: [{ itemId: "item_orange_juice", quantity: 2 }],
     });
-    assert(paidSave.status === 409 && paidSave.json.code === "ORDER_ALREADY_PAID", "paid save blocked");
-    assert(snapshot(first.order_id).total_cents === before.total_cents, "paid total unchanged");
-    pass("edit-unpaid-order");
+    assert(paidSave.status === 200 && paidSave.json.edited === true, paidSave.json?.error || paidSave.json?.code || "paid edit save");
+    assert(snapshot(first.order_id).total_cents > before.total_cents, "paid order total can change on edit");
+    assert(counts(first.order_id).settlements >= 1, "prior payment rows kept after edit");
+    pass("edit-open-order-including-paid");
 
     getDb()
       .prepare(

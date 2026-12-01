@@ -16,7 +16,8 @@ const ALLOWED_TRANSITIONS = {
   PENDING: ["DISPATCHING"],
   DISPATCHING: ["DISPATCHED", "FAILED", "UNKNOWN", "NEEDS_REVIEW"],
   DISPATCHED: ["CONFIRMED", "NEEDS_REVIEW"],
-  FAILED: ["PENDING", "NEEDS_REVIEW"],
+  // CONFIRMED from FAILED = operator settled/ignored (no successful physical print).
+  FAILED: ["PENDING", "NEEDS_REVIEW", "CONFIRMED"],
   UNKNOWN: ["NEEDS_REVIEW", "CONFIRMED"],
   NEEDS_REVIEW: ["PENDING", "CONFIRMED"],
   CONFIRMED: [],
@@ -302,6 +303,7 @@ export function startDispatchLoop(config) {
 
 /**
  * Authorized operator confirmation only — never from printer TCP success alone.
+ * Also used to settle/ignore FAILED jobs so the attention badge can clear.
  */
 export function confirmJob(jobId, note = "Manually confirmed by operator") {
   const db = getDb();
@@ -317,6 +319,14 @@ export function confirmJob(jobId, note = "Manually confirmed by operator") {
     confirmedAt: nowIso(),
     note,
   });
+}
+
+/** Settle a failed/unknown job without reprinting (operator acknowledges the issue). */
+export function settlePrintJob(
+  jobId,
+  note = "Settled by operator — print issue ignored (not a physical print)."
+) {
+  return confirmJob(jobId, note);
 }
 
 /**

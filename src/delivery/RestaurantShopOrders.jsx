@@ -1216,6 +1216,7 @@ export default function RestaurantShopOrders({
         byId.set(row.id, row);
       }
       // Apply optimistic overrides so stale AVAILABLE snaps don't undo Accept.
+      // If the shop released the order, drop CLAIMED overrides so it returns to New orders.
       for (const [id, override] of pendingOverridesRef.current.entries()) {
         const live = byId.get(id);
         if (!live) {
@@ -1224,6 +1225,20 @@ export default function RestaurantShopOrders({
         }
         const liveStatus = String(live.status || "");
         const want = String(override.status || "");
+        const rev = String(live.claimRevision || "");
+        const shopReleased =
+          liveStatus === POOL_STATUS.AVAILABLE &&
+          (rev.includes(":released:") ||
+            rev.includes(":shop-released:") ||
+            (live.lastReleasedByDeliveryBoyId &&
+              String(live.lastReleasedByDeliveryBoyId) ===
+                String(deliveryBoyId || "")) ||
+            live.releaseRequest?.status === "APPROVED");
+        if (shopReleased) {
+          pendingOverridesRef.current.delete(id);
+          byId.set(id, live);
+          continue;
+        }
         if (
           want === POOL_STATUS.CLAIMED &&
           liveStatus === POOL_STATUS.AVAILABLE
@@ -1389,6 +1404,9 @@ export default function RestaurantShopOrders({
   function shopActionErrorMessage(err) {
     const code = String(err?.code || "").replace(/^functions\//, "");
     const raw = String(err?.message || "");
+    if (/ORDER_RELEASED_BY_SHOP/i.test(raw)) {
+      return "This order was released by the shop. It is back in New orders.";
+    }
     // Firebase callables format true network failures as "internal [0]" (HTTP status 0).
     if (
       code === "unavailable" ||
@@ -1406,6 +1424,10 @@ export default function RestaurantShopOrders({
         : "Something went wrong. Try again.";
     }
     return raw || "Action failed.";
+  }
+
+  function isReleasedByShopError(err) {
+    return /ORDER_RELEASED_BY_SHOP/i.test(String(err?.message || ""));
   }
 
   async function runAction(orderId, work, successMessage) {
@@ -1617,11 +1639,40 @@ export default function RestaurantShopOrders({
           });
         } catch (err) {
           pendingOverridesRef.current.delete(order.id);
-          setOrders((prev) =>
-            prev.map((o) => (o.id === order.id ? previous : o))
-          );
-          setError(shopActionErrorMessage(err));
-          setNotice("");
+          if (isReleasedByShopError(err)) {
+            // Shop already released — put it back in New orders (AVAILABLE).
+            const released = {
+              ...previous,
+              status: POOL_STATUS.AVAILABLE,
+              claimedByDeliveryBoyId: "",
+              claimedByName: "",
+              claimedAt: null,
+              paymentReport: { status: "UNMARKED", version: 0 },
+              deliveryLifecycle: {
+                ...(previous.deliveryLifecycle || {}),
+                status: "PENDING",
+              },
+              releaseRequest: {
+                ...(previous.releaseRequest || {}),
+                status: "APPROVED",
+                note: "Shop released rider",
+              },
+            };
+            setOrders((prev) =>
+              prev.map((o) => (o.id === order.id ? released : o))
+            );
+            setTab("new");
+            setNotice(
+              `${order.orderNumber} was released by the shop — back in New orders.`
+            );
+            setError("");
+          } else {
+            setOrders((prev) =>
+              prev.map((o) => (o.id === order.id ? previous : o))
+            );
+            setError(shopActionErrorMessage(err));
+            setNotice("");
+          }
         } finally {
           setBusyId("");
         }

@@ -1,29 +1,29 @@
 @echo off
 setlocal
+rem Caller ID now runs hidden inside the GTCT host (no window to keep open).
+rem This window only SHOWS what the listener is doing. Closing it is safe.
 set "PS1=%~dp0caller-id-modem.ps1"
-set "ROOT=%~dp0"
-if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+set "LOG=%LOCALAPPDATA%\GTCT\RestaurantPilot\logs\caller-id-modem.log"
+set "STATUS=%LOCALAPPDATA%\GTCT\RestaurantPilot\caller-id-status.txt"
 
 echo.
-echo GTCT Caller ID modem agent
-echo ==========================
-echo Uses the USB landline modem (Conexant) and sends numbers to this PC's POS.
-echo Close any OTHER Caller ID program that uses the same modem first.
-echo Leave this window open while taking phone orders.
+echo GTCT Caller ID - status
+echo =======================
+echo Caller ID runs automatically in the background with GTCT Restaurant Pilot.
+echo You do NOT need to keep this window open. Closing it is safe.
 echo.
-echo Optional: to auto-start at logon, run:
-echo   powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -InstallTask
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Diagnose
 echo.
-
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%"
-set "EC=%ERRORLEVEL%"
-echo.
-if not "%EC%"=="0" (
-  echo Caller ID agent stopped with error %EC%.
-  echo Check Device Manager for the Conexant COM port, then edit:
-  echo   %%LOCALAPPDATA%%\GTCT\RestaurantPilot\caller-id.json
-) else (
-  echo Caller ID agent stopped.
+if exist "%STATUS%" (
+  echo Current status:
+  type "%STATUS%"
+  echo.
 )
-pause
-exit /b %EC%
+echo Live log (call the shop landline to test; press Ctrl+C or close to stop watching):
+echo.
+if exist "%LOG%" (
+  powershell.exe -NoProfile -Command "Get-Content -LiteralPath $env:LOG -Tail 30 -Wait"
+) else (
+  echo No log yet. Start GTCT Restaurant Pilot first.
+  pause
+)

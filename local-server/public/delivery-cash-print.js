@@ -43,6 +43,42 @@ function compareBillAsc(a, b) {
   });
 }
 
+function billPaymentBucket(bill) {
+  const shop = Number(bill?.shopPaidMinor || 0);
+  const credit = Number(bill?.creditMinor || 0);
+  const cash = Number(bill?.cashWithRiderMinor || 0);
+  if (bill?.settled || (shop > 0 && cash === 0 && credit === 0)) return 'paid';
+  if (cash > 0) return 'pending';
+  if (credit > 0) return 'credit';
+  if (shop > 0) return 'paid';
+  return 'pending';
+}
+
+const PAYMENT_SECTIONS = [
+  { key: 'paid', title: 'Paid', subtotalLabel: 'Subtotal · Paid' },
+  { key: 'credit', title: 'Credit', subtotalLabel: 'Subtotal · Credit' },
+  { key: 'pending', title: 'Pending', subtotalLabel: 'Subtotal · Pending' },
+];
+
+function splitBillsByPayment(bills = []) {
+  const buckets = { paid: [], credit: [], pending: [] };
+  for (const bill of bills) buckets[billPaymentBucket(bill)].push(bill);
+  for (const key of Object.keys(buckets)) buckets[key].sort(compareBillAsc);
+  return buckets;
+}
+
+function sectionTotals(rows = []) {
+  const amountTotal = rows.reduce((s, r) => s + Number(r.amountMinor || 0), 0);
+  const shopTotal = rows.reduce((s, r) => s + Number(r.shopPaidMinor || 0), 0);
+  const creditTotal = rows.reduce((s, r) => s + Number(r.creditMinor || 0), 0);
+  const cashTotal = rows.reduce((s, r) => s + Number(r.cashWithRiderMinor || 0), 0);
+  const commissionTotal = rows.reduce(
+    (s, r) => s + (Number.isSafeInteger(Number(r.commissionMinor)) ? Number(r.commissionMinor) : 0),
+    0
+  );
+  return { amountTotal, shopTotal, creditTotal, cashTotal, commissionTotal };
+}
+
 function groupBillsByDate(bills = []) {
   const groups = new Map();
   for (const bill of bills) {
@@ -53,13 +89,27 @@ function groupBillsByDate(bills = []) {
   return [...groups.entries()]
     .sort(([a], [b]) => String(a).localeCompare(String(b)))
     .map(([date, rows]) => {
-      const sorted = [...rows].sort(compareBillAsc);
-      const amountTotal = sorted.reduce((s, r) => s + Number(r.amountMinor || 0), 0);
-      const commissionTotal = sorted.reduce(
+      const buckets = splitBillsByPayment(rows);
+      const sections = PAYMENT_SECTIONS.map((section) => {
+        const list = buckets[section.key];
+        return {
+          ...section,
+          bills: list,
+          ...sectionTotals(list),
+        };
+      }).filter((section) => section.bills.length > 0);
+      const amountTotal = rows.reduce((s, r) => s + Number(r.amountMinor || 0), 0);
+      const commissionTotal = rows.reduce(
         (s, r) => s + (Number.isSafeInteger(Number(r.commissionMinor)) ? Number(r.commissionMinor) : 0),
         0
       );
-      return { date, bills: sorted, amountTotal, commissionTotal };
+      return {
+        date,
+        bills: [...rows].sort(compareBillAsc),
+        sections,
+        amountTotal,
+        commissionTotal,
+      };
     });
 }
 
@@ -72,33 +122,31 @@ function summaryBlockHtml({ summary, currency, decimals, compact }) {
   const body = [
     item('Bills', String(summary.bills || 0)),
     item('Total Amount', money(summary.totalAmountMinor)),
-    item('Shop Paid', money(summary.shopPaidMinor)),
+    item('Paid', money(summary.paidMinor ?? summary.shopPaidMinor)),
     item('Credit', money(summary.creditMinor)),
+    item('Pending', money(summary.pendingMinor ?? summary.payableMinor)),
     item('Commission', money(summary.commissionMinor)),
-    item('Payable', money(summary.payableMinor)),
   ].join('');
   return compact ? `<div class="foot">${body}</div>` : `<div class="summary">${body}</div>`;
 }
 
-function buildThermalHtml({ shopName, boyName, businessDate, dateGroups, summary, currency, decimals }) {
-  const sections = dateGroups
-    .map((group) => {
-      const rows = group.bills
-        .map(
-          (bill) => `
+function thermalSectionHtml(section, decimals, currency) {
+  const rows = section.bills
+    .map(
+      (bill) => `
             <tr>
               <td class="bill">${escapeHtml(bill.orderNumber || '—')}</td>
               <td class="tok">${escapeHtml(tokenLabel(bill.tokenNumber))}</td>
               <td class="loc">${escapeHtml(customerLabel(bill))}</td>
               <td class="num">${escapeHtml(moneyText(bill.amountMinor, decimals, currency))}</td>
             </tr>`
-        )
-        .join('');
-      return `
-      <div class="term">
-        <div class="term-h">
-          <b>${escapeHtml(group.date)}</b>
-          <span>${group.bills.length} · ${escapeHtml(moneyText(group.amountTotal, decimals, currency))}</span>
+    )
+    .join('');
+  return `
+      <div class="sec">
+        <div class="sec-h">
+          <b>${escapeHtml(section.title)}</b>
+          <span>${section.bills.length} · ${escapeHtml(moneyText(section.amountTotal, decimals, currency))}</span>
         </div>
         <table>
           <thead>
@@ -112,11 +160,76 @@ function buildThermalHtml({ shopName, boyName, businessDate, dateGroups, summary
           <tbody>${rows}</tbody>
           <tfoot>
             <tr>
-              <td colspan="3"><b>Total</b></td>
-              <td class="num"><b>${escapeHtml(moneyText(group.amountTotal, decimals, currency))}</b></td>
+              <td colspan="3"><b>${escapeHtml(section.subtotalLabel)}</b></td>
+              <td class="num"><b>${escapeHtml(moneyText(section.amountTotal, decimals, currency))}</b></td>
             </tr>
           </tfoot>
         </table>
+      </div>`;
+}
+
+function a4SectionHtml(section, decimals, currency) {
+  const rows = section.bills
+    .map(
+      (bill) => `
+            <tr>
+              <td>${escapeHtml(bill.orderNumber || '—')}</td>
+              <td>${escapeHtml(tokenLabel(bill.tokenNumber))}</td>
+              <td>${escapeHtml(customerLabel(bill))}</td>
+              <td class="num">${escapeHtml(moneyText(bill.amountMinor, decimals, currency))}</td>
+              <td class="num">${escapeHtml(
+                moneyText(
+                  Number.isSafeInteger(Number(bill.commissionMinor)) ? Number(bill.commissionMinor) : 0,
+                  decimals,
+                  currency
+                )
+              )}</td>
+            </tr>`
+    )
+    .join('');
+  return `
+      <div class="sec">
+        <div class="sec-h">
+          <b>${escapeHtml(section.title)}</b>
+          <span>${section.bills.length} bill${section.bills.length === 1 ? '' : 's'} · ${escapeHtml(
+            moneyText(section.amountTotal, decimals, currency)
+          )}</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Bill No.</th>
+              <th>Token</th>
+              <th>Customer</th>
+              <th class="num">Amount</th>
+              <th class="num">Commission</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+          <tfoot>
+            <tr>
+              <td colspan="3"><b>${escapeHtml(section.subtotalLabel)}</b></td>
+              <td class="num"><b>${escapeHtml(moneyText(section.amountTotal, decimals, currency))}</b></td>
+              <td class="num"><b>${escapeHtml(moneyText(section.commissionTotal, decimals, currency))}</b></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>`;
+}
+
+function buildThermalHtml({ shopName, boyName, businessDate, dateGroups, summary, currency, decimals }) {
+  const sections = dateGroups
+    .map((group) => {
+      const body = (group.sections || [])
+        .map((section) => thermalSectionHtml(section, decimals, currency))
+        .join('');
+      return `
+      <div class="term">
+        <div class="term-h">
+          <b>${escapeHtml(group.date)}</b>
+          <span>${group.bills.length} · ${escapeHtml(moneyText(group.amountTotal, decimals, currency))}</span>
+        </div>
+        ${body}
       </div>`;
     })
     .join('');
@@ -137,6 +250,9 @@ function buildThermalHtml({ shopName, boyName, businessDate, dateGroups, summary
     .term { margin-top: 8px; }
     .term-h { display: flex; justify-content: space-between; gap: 6px; font-size: 10px;
       border-bottom: 1px solid #000; padding-bottom: 3px; margin-bottom: 4px; }
+    .sec { margin-top: 6px; }
+    .sec-h { display: flex; justify-content: space-between; gap: 6px; font-size: 10px;
+      font-weight: 700; margin-bottom: 2px; }
     table { width: 100%; border-collapse: collapse; font-size: 10px; }
     th, td { padding: 2px 0; vertical-align: top; }
     th { text-align: left; font-size: 9px; }
@@ -171,23 +287,8 @@ function buildThermalHtml({ shopName, boyName, businessDate, dateGroups, summary
 function buildA4Html({ shopName, boyName, businessDate, dateGroups, summary, currency, decimals }) {
   const sections = dateGroups
     .map((group) => {
-      const rows = group.bills
-        .map(
-          (bill) => `
-            <tr>
-              <td>${escapeHtml(bill.orderNumber || '—')}</td>
-              <td>${escapeHtml(tokenLabel(bill.tokenNumber))}</td>
-              <td>${escapeHtml(customerLabel(bill))}</td>
-              <td class="num">${escapeHtml(moneyText(bill.amountMinor, decimals, currency))}</td>
-              <td class="num">${escapeHtml(
-                moneyText(
-                  Number.isSafeInteger(Number(bill.commissionMinor)) ? Number(bill.commissionMinor) : 0,
-                  decimals,
-                  currency
-                )
-              )}</td>
-            </tr>`
-        )
+      const body = (group.sections || [])
+        .map((section) => a4SectionHtml(section, decimals, currency))
         .join('');
       return `
       <section class="card">
@@ -197,25 +298,7 @@ function buildA4Html({ shopName, boyName, businessDate, dateGroups, summary, cur
             moneyText(group.amountTotal, decimals, currency)
           )}</span>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Bill No.</th>
-              <th>Token</th>
-              <th>Customer</th>
-              <th class="num">Amount</th>
-              <th class="num">Commission</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-          <tfoot>
-            <tr>
-              <td colspan="3"><b>Total</b></td>
-              <td class="num"><b>${escapeHtml(moneyText(group.amountTotal, decimals, currency))}</b></td>
-              <td class="num"><b>${escapeHtml(moneyText(group.commissionTotal, decimals, currency))}</b></td>
-            </tr>
-          </tfoot>
-        </table>
+        ${body}
       </section>`;
     })
     .join('');
@@ -232,6 +315,8 @@ function buildA4Html({ shopName, boyName, businessDate, dateGroups, summary, cur
     .muted { color: #555; font-size: 12px; margin-bottom: 14px; }
     .card { border: 1px solid #ccc; border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
     .card-h { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; background: #ececec; font-size: 13px; }
+    .sec { border-top: 1px solid #e5e5e5; }
+    .sec-h { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; background: #f7f7f7; font-size: 12px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td { border-top: 1px solid #e5e5e5; padding: 6px 10px; text-align: left; vertical-align: top; }
     th { background: #fafafa; font-size: 11px; text-transform: uppercase; color: #555; }
@@ -340,4 +425,8 @@ export function moneyPreview(minor, decimals, currency) {
 
 export function formatPrintToken(token) {
   return tokenLabel(token);
+}
+
+export function groupPrintBillsByDate(bills) {
+  return groupBillsByDate(bills);
 }

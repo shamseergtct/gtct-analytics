@@ -22,6 +22,7 @@ import {
 import { resolveVariantForOrder } from "./variants.js";
 import { resolveSaleFulfillment } from "./orderSetup.js";
 import { assertOrderEditable } from "./orderOperationalState.js";
+import { customerCodeFor } from "./customers.js";
 
 function existingOrderResult(db, order) {
   const jobs = db
@@ -223,16 +224,6 @@ export function createTestOrder(
         }
         assertOrderShiftOpenForEdit(db, tenantId, replacing);
         assertOrderEditable(db, tenantId, replacing);
-        const settled = db
-          .prepare(`SELECT 1 AS ok FROM order_settlements WHERE shop_id = ? AND order_id = ?
-            UNION ALL SELECT 1 AS ok FROM order_payment_allocations WHERE shop_id = ? AND order_id = ? LIMIT 1`)
-          .get(tenantId, replaceId, tenantId, replaceId);
-        if (settled) {
-          throw Object.assign(new Error("This order is paid and cannot be edited."), {
-            status: 409,
-            code: "ORDER_ALREADY_PAID",
-          });
-        }
         orderNumber = replacing.order_number;
       } else {
         const taken = orderNumber ? orderByNumber(db, tenantId, orderNumber) : null;
@@ -939,6 +930,7 @@ export function getOrder(orderId) {
   );
   return {
     ...order,
+    customer_code: customerCodeFor(order.tenant_id, order.customer_id),
     total_cents: Number(order.total_cents || 0),
     goods_cents: Number(order.goods_cents ?? order.total_cents ?? 0),
     taxable_goods_cents: Number(
@@ -995,16 +987,6 @@ export function loadOrderForEdit(shopId, orderId) {
   }
   const db = getDb();
   assertOrderEditable(db, shopId, order);
-  const settled = db
-    .prepare(`SELECT 1 AS ok FROM order_settlements WHERE shop_id = ? AND order_id = ?
-      UNION ALL SELECT 1 AS ok FROM order_payment_allocations WHERE shop_id = ? AND order_id = ? LIMIT 1`)
-    .get(shopId, orderId, shopId, orderId);
-  if (settled) {
-    throw Object.assign(new Error("This order is paid and cannot be edited."), {
-      status: 409,
-      code: "ORDER_ALREADY_PAID",
-    });
-  }
   return {
     orderId: order.order_id,
     orderNumber: order.order_number,
@@ -1012,6 +994,7 @@ export function loadOrderForEdit(shopId, orderId) {
     orderTypeCode: order.order_type || "",
     fulfillment: {
       customerId: order.customer_id || "",
+      customerCode: customerCodeFor(order.tenant_id, order.customer_id),
       addressId: order.customer_address_id || "",
       addressLabel: order.address_label || "",
       customerName: order.customer_name || "",
