@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=cz2" />
+    <link rel="stylesheet" href="/styles.css?v=note1" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
@@ -651,19 +651,14 @@
                 <button type="button" id="mod-other-add" class="btn primary">Next</button>
               </div>
             </div>
-            <div id="kitchen-step-2" class="kitchen-step cz2-block" hidden>
-              <button type="button" id="kitchen-step-back" class="kitchen-change-action" hidden>← Change action</button>
-              <p class="step-heading cz2-label" id="kitchen-target-label">2 · Of what?</p>
+            <div id="kitchen-step-2" class="kitchen-step cz2-pick" hidden>
+              <div class="cz2-pickhead" id="kitchen-pick-head">
+                <p class="cz2-pickq" id="kitchen-target-label">Of what?</p>
+                <span class="cz2-label-hint">pick one or more</span>
+                <button type="button" id="kitchen-step-back" class="btn ghost cz2-change-btn">Change ✎</button>
+              </div>
+              <input id="target-find" class="cz2-find" type="search" autocomplete="off" enterkeyhint="done" placeholder="Find or type a new one…" aria-label="Find or add an ingredient" />
               <div id="target-chips" class="cz2-targets" role="group" aria-label="Ingredients"></div>
-              <div id="target-other-row" class="cz2-other-row" hidden>
-                <input id="target-other-input" type="text" maxlength="30" autocomplete="off" placeholder="Type the ingredient" aria-label="Other ingredient" />
-                <button type="button" id="target-other-add" class="btn primary">Add</button>
-              </div>
-              <div id="kitchen-ok-bar" class="cz2-okbar" hidden>
-                <span id="kitchen-ok-preview"></span>
-                <button type="button" id="kitchen-targets-ok" class="btn primary kitchen-targets-ok" disabled>OK</button>
-              </div>
-              <p id="kitchen-ok-hint" class="muted cz2-hint">Tick ingredients, then tap OK to add them.</p>
             </div>
             <div id="standalone-block" class="standalone-block cz2-block">
               <p class="step-heading cz2-label" id="standalone-step-label">Quick notes</p>
@@ -678,7 +673,8 @@
           </section>
 
           <section id="panel-extras" class="customize-panel" role="tabpanel" aria-labelledby="tab-extras" hidden>
-            <div id="addon-pick-list" class="addon-pick-list"></div>
+            <input id="addon-find" class="cz2-find" type="search" autocomplete="off" placeholder="Find an extra…" aria-label="Find an extra" hidden />
+            <div id="addon-pick-list" class="addon-pick-list cz2-extras"></div>
             <p id="addon-price-hint" class="muted" style="margin-top:0.5rem;font-size:0.8rem" hidden></p>
             <p id="addon-price-error" class="error" hidden></p>
           </section>
@@ -723,8 +719,7 @@
           <p id="customize-line-total" class="customize-line-total" hidden></p>
         </div>
         <div class="customize-footer">
-          <p id="customize-pending-warn" class="cz2-warn" role="alert" hidden></p>
-          <div class="cz2-footer-row">
+          <div class="cz2-footer-row" id="customize-normal-footer">
             <div class="cz2-total">
               <span id="customize-footer-qty" class="muted"></span>
               <strong id="customize-footer-total" class="customize-footer-total">Line total —</strong>
@@ -734,30 +729,41 @@
               <button type="button" id="customize-apply-btn" class="btn primary">Apply Customization</button>
             </div>
           </div>
+          <div class="cz2-footer-row cz2-okfoot" id="kitchen-ok-bar" hidden>
+            <span id="kitchen-ok-preview" class="cz2-okpreview"></span>
+            <button type="button" id="kitchen-pick-cancel" class="btn ghost">Cancel</button>
+            <button type="button" id="kitchen-targets-ok" class="btn primary kitchen-targets-ok" disabled>OK</button>
+          </div>
         </div>
       </form>
     </dialog>
 
-    <dialog id="review-dialog" class="review-dialog">
+    <dialog id="review-dialog" class="review-dialog rv2">
       <div class="review-dialog-inner">
         <header class="review-dialog-head">
           <div class="review-dialog-title">
-            <h3>Review Order</h3>
+            <h3>Review order</h3>
+            <span id="review-type-chip" class="rv2-type" hidden></span>
             <span class="banner compact test-badge">TEST</span>
           </div>
           <p id="review-meta" class="review-meta"></p>
         </header>
         <div id="review-body" class="review-body"></div>
-        <div id="review-print-wrap" class="review-print-choices">
-          <label class="check-row review-print-choice">
-            <input id="review-print-kitchen" type="checkbox" checked />
-            <span>Print kitchen tickets</span>
+        <section id="review-note-wrap" class="rv2-note" aria-labelledby="review-note-label">
+          <p id="review-note-label" class="rv2-note-label">Order note <span>· for kitchen, cashier and rider</span></p>
+          <div id="review-note-chips" class="rv2-note-chips" role="group" aria-label="Quick order notes"></div>
+          <input id="review-note-input" type="text" maxlength="120" autocomplete="off" placeholder="Delivery note or instruction for this order" aria-label="Order note" />
+          <p id="review-note-count" class="rv2-note-count">0 / 120</p>
+        </section>
+        <div id="review-print-wrap" class="review-print-choices rv2-print">
+          <label class="check-row review-print-choice rv2-switch">
+            <span>🧾 Print kitchen tickets</span>
+            <input id="review-print-kitchen" type="checkbox" role="switch" checked />
           </label>
-          <label class="check-row review-print-choice">
-            <input id="review-print-cashier" type="checkbox" checked />
-            <span>Print cashier bill now (pay after)</span>
+          <label class="check-row review-print-choice rv2-switch">
+            <span>🧾 Print bill now (pay after)</span>
+            <input id="review-print-cashier" type="checkbox" role="switch" checked />
           </label>
-          <p class="muted review-print-hint">Uncheck both for screen only. You can still take payment after sending.</p>
         </div>
         <div class="dialog-actions review-footer">
           <button type="button" id="review-cancel" class="btn ghost">Back</button>
@@ -896,7 +902,7 @@
 
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=1"></script>
-    <script type="module" src="/app.js?v=cz2"></script>
+    <script type="module" src="/app.js?v=note1"></script>
       <script defer src="/scroll-nav.js"></script>
   </body>
 </html>

@@ -150,6 +150,7 @@ import { listAvailableDeliveries, listMyDeliveries, acceptAvailableDelivery, lis
 import {
   syncCloudDeliveryBridge,
   resetCloudBridgeBackoff,
+  cloudBridgeHealth,
   cloudBridgeSecretStatus,
   saveCloudBridgeSecret,
   cloudBridgeActivationStatus,
@@ -176,8 +177,10 @@ import { previewCommissionAccrual, listCommissionAccruals, approveCommissionAccr
   from '../services/deliveryCommissionAccruals.js';
 import { listRiderNetSettlements, confirmRiderNetSettlement, correctRiderSettlementTender }
   from '../services/deliveryRiderNetSettlement.js';
-import { markDeliveryLifecycle, shopReviewDeliveryCancellation, reviewDeliveryCredit, shopSetDirectCredit }
+import { markDeliveryLifecycle, shopReviewDeliveryCancellation, reviewDeliveryCredit, shopSetDirectCredit,
+  shopMarkDelivered }
   from '../services/deliveryLifecycle.js';
+import { listShopRiders, shopAssignDeliveries, printRiderSlips } from '../services/deliveryShopAssign.js';
 import {
   listPrintJobs,
   getPrintJob,
@@ -2884,6 +2887,52 @@ export function createServer(config) {
         return;
       }
 
+      // Shop gives delivery orders to a rider (rider app offline, busy time, etc.).
+      if (path === '/v1/delivery-riders' && method === 'GET') {
+        const auth = requireAuth(req, res, config, ['admin','cashier']);
+        if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
+        sendJson(res, 200, { ...listShopRiders(config.testTenantId), riderApp: cloudBridgeHealth() });
+        return;
+      }
+      if (path === '/v1/delivery-assign' && method === 'POST') {
+        const auth = requireAuth(req, res, config, ['admin','cashier']);
+        if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
+        try {
+          const body = await readBody(req);
+          if (body.shopId && body.shopId !== config.testTenantId) {
+            sendJson(res,403,{error:'Shop mismatch.',code:'SHOP_MISMATCH'});return;
+          }
+          const result = shopAssignDeliveries(config.testTenantId, body, auth);
+          const slips = body.printSlip === true
+            ? printRiderSlips(config.testTenantId, result.orders.map((o) => o.orderId), result.riderName, config)
+            : [];
+          sendJson(res, 200, { ok: true, ...result, slips });
+        } catch(err) { sendJson(res,err.status || 400,{error:err.message,code:err.code}); }
+        return;
+      }
+      const riderSlipMatch = path.match(/^\/v1\/delivery-review\/([^/]+)\/rider-slip$/);
+      if (method === 'POST' && riderSlipMatch) {
+        const auth = requireAuth(req, res, config, ['admin','cashier']);
+        if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
+        const orderId = decodeURIComponent(riderSlipMatch[1]);
+        const op = getOrderMonitorDetail(config.testTenantId, orderId);
+        if (!op?.deliveryBoyName) { sendJson(res, 409, { error: 'No rider on this order yet.', code: 'NO_CLAIM' }); return; }
+        const [slip] = printRiderSlips(config.testTenantId, [orderId], op.deliveryBoyName, config);
+        sendJson(res, slip.printed ? 200 : 409, slip.printed ? { ok: true, ...slip } : { error: slip.error });
+        return;
+      }
+      const shopDeliveredMatch = path.match(/^\/v1\/delivery-review\/([^/]+)\/delivered$/);
+      if (method === 'POST' && shopDeliveredMatch) {
+        const auth = requireAuth(req, res, config, ['admin','cashier']);
+        if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
+        try {
+          const body = await readBody(req);
+          sendJson(res, 200, shopMarkDelivered(config.testTenantId,
+            decodeURIComponent(shopDeliveredMatch[1]), body.expectedVersion, auth));
+        } catch(err) { sendJson(res,err.status || 400,{error:err.message,code:err.code}); }
+        return;
+      }
+
       // Rider asked to give back an accepted order: cashier/admin allows or refuses.
       const releaseMatch = path.match(/^\/v1\/delivery-review\/([^/]+)\/release$/);
       if (method === 'POST' && releaseMatch) {
@@ -2964,7 +3013,9 @@ export function createServer(config) {
         }
         try {
           if (path === '/v1/order-monitor') {
-            sendJson(res, 200, listOrderMonitor(config.testTenantId, url.searchParams));
+            // Rider app sync health rides along (offline banner); never cached.
+            sendJson(res, 200, { ...listOrderMonitor(config.testTenantId, url.searchParams),
+              riderApp: cloudBridgeHealth() });
           } else {
             const id = decodeURIComponent(path.slice('/v1/order-monitor/'.length));
             if (!id || id.includes('/')) {

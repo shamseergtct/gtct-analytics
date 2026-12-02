@@ -4,6 +4,7 @@ import {
   formatSplitGroupTotalLabel,
   groupLinesBySplit,
 } from "./orderLineItems.js";
+import { openRiderAssign } from "./riderAssign.js";
 
 /** Pending delivery older than this (minutes) shows red "late" age. */
 export const DELIVERY_LATE_AFTER_MINUTES = 30;
@@ -394,6 +395,15 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     body.append(contact);
   }
 
+  // Order note
+  const orderNote = String(order.orderNote || "").trim();
+  if (orderNote) {
+    const noteSec = node("section", "bd-section bd-order-note");
+    noteSec.append(node("h3", "bd-label", "Order note"));
+    noteSec.append(node("p", "bd-note-text", `📝 ${orderNote}`));
+    body.append(noteSec);
+  }
+
   // Items
   const grouped = groupLinesBySplit(order.lines || []);
   const items = node("section", "bd-section");
@@ -529,6 +539,30 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     order.deliveryBoyName &&
     ["admin", "cashier"].includes(ctx.session.role) &&
     (ctx.session.permissions || []).includes("sales.orders.view");
+  const riderActs = riderActionState(order, ctx);
+  if (riderActs.canAssign || riderActs.canChange) {
+    const assignBtn = node(
+      "button",
+      riderActs.canAssign ? "btn primary board-detail-assign" : "btn ghost board-detail-assign",
+      riderActs.canAssign ? "🛵 Assign rider" : "Change rider"
+    );
+    assignBtn.type = "button";
+    assignBtn.addEventListener("click", () => {
+      dlg.close();
+      void openAssignFor(order, ctx);
+    });
+    foot.append(assignBtn);
+  }
+  if (riderActs.canSlip) {
+    const slipBtn = node("button", "btn ghost board-detail-slip", "🖨 Rider copy");
+    slipBtn.type = "button";
+    slipBtn.title = "Print the bill for the rider (name + amount to collect)";
+    slipBtn.addEventListener("click", async () => {
+      const r = await printRiderCopy(order, ctx, slipBtn);
+      flashFootNote(foot, r.ok ? "Rider copy sent to printer." : r.json?.error || "Could not print.", r.ok);
+    });
+    foot.append(slipBtn);
+  }
   if (canRelease) {
     const releaseBtn = node("button", "btn ghost board-detail-release", "Release rider");
     releaseBtn.type = "button";
@@ -732,6 +766,77 @@ async function releaseRiderFromOrder(order, api, onRefresh, triggerBtn) {
   await onRefresh();
 }
 
+/** Shop-side rider actions (cashier / admin) for a delivery order. */
+function riderActionState(order, ctx) {
+  const session = ctx.session || {};
+  const canReview =
+    ["admin", "cashier"].includes(session.role) &&
+    (session.permissions || []).includes("sales.orders.view");
+  const isDelivery = orderTypeKey(order) === "DELIVERY";
+  const life = String(order.deliveryLifecycle?.status || "PENDING");
+  const open = order.fulfillmentStatus !== "VOID" && life === "PENDING";
+  const base = canReview && isDelivery && open;
+  return {
+    canAssign: base && !order.deliveryBoyName && Boolean(order.dispatch?.ready),
+    canChange: base && Boolean(order.deliveryBoyName) && Boolean(order.dispatch?.canReleaseRider),
+    canDeliver: base && Boolean(order.deliveryBoyName),
+    canSlip: canReview && isDelivery && Boolean(order.deliveryBoyName) && order.fulfillmentStatus !== "VOID",
+  };
+}
+
+function openAssignFor(order, ctx) {
+  return openRiderAssign({
+    order,
+    boardOrders: ctx.boardOrders || [],
+    api: ctx.api,
+    onRefresh: ctx.onRefresh,
+    formatMoney: moneyLabel,
+    onRelease: order.deliveryBoyName
+      ? async () => {
+          const result = await ctx.api(
+            `/v1/delivery-review/${encodeURIComponent(order.orderId)}/release`,
+            "POST",
+            { action: "SHOP_RELEASE", note: "Shop released rider" }
+          );
+          if (!result.ok) window.alert(result.json?.error || "Could not release rider.");
+          await ctx.onRefresh();
+        }
+      : null,
+  });
+}
+
+async function markDeliveredByShop(order, ctx, btn) {
+  const ok = await confirmNear(
+    btn,
+    `Mark ${order.orderNumber} delivered by ${order.deliveryBoyName || "the rider"}?`,
+    { confirmLabel: "Delivered", cancelLabel: "Cancel" }
+  );
+  if (!ok) return;
+  btn.disabled = true;
+  const result = await ctx.api(
+    `/v1/delivery-review/${encodeURIComponent(order.orderId)}/delivered`,
+    "POST",
+    { expectedVersion: Number(order.deliveryLifecycle?.version || 0) }
+  );
+  if (!result.ok) {
+    window.alert(result.json?.error || "Could not mark delivered. Refresh and try again.");
+    btn.disabled = false;
+    return;
+  }
+  await ctx.onRefresh();
+}
+
+async function printRiderCopy(order, ctx, btn) {
+  btn.disabled = true;
+  const result = await ctx.api(
+    `/v1/delivery-review/${encodeURIComponent(order.orderId)}/rider-slip`,
+    "POST",
+    {}
+  );
+  btn.disabled = false;
+  return result;
+}
+
 function appendActionsRow(article, order, ctx) {
   const { api, onRefresh } = ctx;
   const dispatch = order.dispatch || {};
@@ -741,8 +846,27 @@ function appendActionsRow(article, order, ctx) {
     ["admin", "cashier"].includes(ctx.session.role) &&
     (ctx.session.permissions || []).includes("sales.orders.view");
   const handoff = isHandoffType(order);
+  const rider = riderActionState(order, ctx);
   let actionBtn = null;
-  if (
+  if (rider.canDeliver) {
+    // Rider has it: shop can mark delivered (rider app offline) or give it to another rider.
+    const deliveredBtn = node("button", "btn primary monitor-ready oc-delivered", "Delivered");
+    deliveredBtn.type = "button";
+    deliveredBtn.title = "Rider delivered it (marked by shop)";
+    deliveredBtn.addEventListener("click", () => {
+      void markDeliveredByShop(order, ctx, deliveredBtn);
+    });
+    row4.append(deliveredBtn);
+    if (rider.canChange) {
+      const change = node("button", "btn ghost monitor-ready oc-change-rider", "Change");
+      change.type = "button";
+      change.title = "Change rider";
+      change.addEventListener("click", () => {
+        void openAssignFor(order, ctx);
+      });
+      row4.append(change);
+    }
+  } else if (
     order.fulfillmentStatus !== "VOID" &&
     dispatch.canReleaseRider &&
     canReview &&
@@ -817,7 +941,16 @@ function appendActionsRow(article, order, ctx) {
     });
   }
   if (actionBtn) row4.append(actionBtn);
-  else row4.append(node("span", "monitor-footer-spacer", ""));
+  if (rider.canAssign) {
+    const assign = node("button", "btn primary monitor-ready oc-assign", "🛵 Assign");
+    assign.type = "button";
+    assign.title = "Give this order to a rider";
+    assign.addEventListener("click", () => {
+      void openAssignFor(order, ctx);
+    });
+    row4.append(assign);
+  }
+  if (!row4.childElementCount) row4.append(node("span", "monitor-footer-spacer", ""));
 
   const detailsBtn = node("button", "btn ghost monitor-detail-trigger", "Details");
   detailsBtn.type = "button";
@@ -971,8 +1104,19 @@ function renderUnifiedCard(order, ctx) {
       const rider = node("div", "oc-line oc-rider");
       rider.append(node("i", "oc-ico", "🛵"));
       rider.append(node("span", "oc-ellipsis", `Rider: ${order.deliveryBoyName}`));
+      if (order.deliveryAssignedByShop) rider.append(node("span", "oc-by-shop", "by shop"));
       body.append(rider);
     }
+  }
+
+  // Order note (delivery note / instruction) — one line, full text on hover / in Details.
+  const orderNote = String(order.orderNote || "").trim();
+  if (orderNote) {
+    const noteLine = node("div", "oc-line oc-note");
+    noteLine.append(node("i", "oc-ico", "📝"));
+    noteLine.append(node("span", "oc-ellipsis", orderNote));
+    noteLine.title = orderNote;
+    body.append(noteLine);
   }
 
   // Amount — payment chip, status chip, alerts
@@ -1400,6 +1544,9 @@ export function boardFingerprint(orders) {
         o.updatedAt || o.updated_at || "",
         Number(o.totalCents ?? o.total_cents ?? 0),
         o.driverUserId || o.driver_user_id || "",
+        o.deliveryRiderUserId || "",
+        o.deliveryBoyName || "",
+        o.deliveryLifecycle?.version ?? "",
       ])
     );
   } catch {
@@ -1421,6 +1568,8 @@ function compareAllOrders(a, b) {
 }
 
 export function renderBoard(host, orders, ctx) {
+  // Assign rider window offers the other ready orders on screen ("also give").
+  if (ctx) ctx.boardOrders = orders || [];
   const sortMode = ctx?.sortMode === "block-road" ? "block-road" : "token";
   // When searching, always open Delivered / Collected so matches are visible.
   const expandDoneLanes = Boolean(ctx?.expandDoneLanes);

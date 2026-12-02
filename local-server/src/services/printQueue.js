@@ -33,6 +33,7 @@ function serviceFields(order) {
     blockNumber: order.block_number || "",
     addressNote: order.address_note || "",
     addressPhone: order.address_phone || "",
+    orderNote: order.order_note || "",
     tableNumber: order.table_number || "",
     vehicleNumber: order.vehicle_number || "",
     parkingLocation: order.parking_location || "",
@@ -590,6 +591,7 @@ function insertCashierJob(db, ctx) {
     ticketRevision,
     orderEdited,
     paymentSummary,
+    riderSlip = null,
   } = ctx;
   const cashierStation = stationStmt.get("station_cashier");
   const { printer: cashierPrinter, source: printerSource } = resolveCashierPrinter(db);
@@ -696,7 +698,10 @@ function insertCashierJob(db, ctx) {
     /* shop settings optional for older DBs mid-migrate */
   }
 
-  const paidSuffix = paymentSummary
+  if (riderSlip) cashierPayload.riderSlip = riderSlip;
+  const paidSuffix = riderSlip
+    ? `::rider-slip::${Date.now()}::${Math.random().toString(36).slice(2, 8)}`
+    : paymentSummary
     ? `::paid::${paymentSummary.paymentStatus}::${paymentSummary.paidCents}::${paymentSummary.creditCents}`
     : "";
   const cashierKey =
@@ -719,7 +724,9 @@ function insertCashierJob(db, ctx) {
     jobType: "CASHIER",
     idempotencyKey: cashierKey,
     payloadSnapshot: JSON.stringify(cashierPayload),
-    note: paymentSummary
+    note: riderSlip
+      ? `Rider copy for ${riderSlip.riderName || "rider"} (${printerSource})`
+      : paymentSummary
       ? `Cashier receipt enqueued after payment confirmation (${printerSource})`
       : `Cashier receipt enqueued (${printerSource})`,
   });
@@ -730,7 +737,7 @@ function insertCashierJob(db, ctx) {
  * Enqueue one cashier receipt only after payment/credit is fully confirmed.
  * Idempotent for the same paid/credit totals.
  */
-export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, config) {
+export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, config, options = {}) {
   const db = getDb();
   const cfg = config || loadConfig({ mode: "script" });
   const order = db.prepare(`SELECT * FROM orders WHERE order_id = ?`).get(orderId);
@@ -797,6 +804,7 @@ export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, confi
       ticketRevision,
       orderEdited: false,
       paymentSummary,
+      riderSlip: options.riderSlip || null,
     })
   )();
 }

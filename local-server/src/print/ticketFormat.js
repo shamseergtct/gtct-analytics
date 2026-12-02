@@ -103,6 +103,21 @@ function appendServiceLines(lines, payload) {
   push("PARKING", payload.parkingLocation);
 }
 
+/** Order note, wrapped to the paper width: "NOTE: LEAVE AT RECEPTION…". */
+function appendOrderNote(lines, payload, width, { upper = false, label = "NOTE: " } = {}) {
+  let text = String(payload.orderNote || "").trim().replace(/\s+/g, " ");
+  if (!text) return;
+  if (upper) text = text.toUpperCase();
+  text = label + text;
+  while (text.length > width) {
+    const space = text.lastIndexOf(" ", width);
+    const end = space > 0 ? space : width;
+    lines.push(text.slice(0, end));
+    text = text.slice(end).trimStart();
+  }
+  lines.push(text);
+}
+
 function deliveryAmount(payload) {
   return Number(payload.deliveryChargeCents || 0);
 }
@@ -179,6 +194,7 @@ function renderStationSlip(payload, width) {
     payload.customerName,
     payload.customerPhone,
     payload.addressNote,
+    payload.orderNote ? `NOTE: ${String(payload.orderNote).trim()}` : "",
     "",
     line("-", width),
   ].filter((row, i, arr) => row || arr[i - 1] !== "");
@@ -223,6 +239,11 @@ export function renderKitchenTicket(payload, options = {}) {
   lines.push(pairColumns("When", whenLabel, width));
   if (customer) {
     lines.push(pairColumns("Customer", customer.toUpperCase(), width));
+  }
+  if (String(payload.orderNote || "").trim()) {
+    lines.push(line("*", width));
+    appendOrderNote(lines, payload, width, { upper: true });
+    lines.push(line("*", width));
   }
   if (payload.orderEdited) lines.push(center("*** ORDER UPDATED ***", width));
   if (payload.isReprint) lines.push(center("*** REPRINT ***", width));
@@ -332,6 +353,8 @@ export function renderCashierReceipt(payload, options = {}) {
     supplierLine(payload.shopLegalName);
   }
   lines.push(center(payload.taxEnabled ? "VAT INVOICE" : "CASHIER RECEIPT", width));
+  const riderSlip = payload.riderSlip && typeof payload.riderSlip === "object" ? payload.riderSlip : null;
+  if (riderSlip) lines.push(center("*** RIDER COPY ***", width));
   if (payload.addressText) supplierLine(payload.addressText);
   if (payload.phone) supplierLine(`Tel: ${payload.phone}`);
   if (receipt.showWhatsapp !== false && payload.whatsapp) {
@@ -348,6 +371,7 @@ export function renderCashierReceipt(payload, options = {}) {
   }
   lines.push(`Order ${payload.orderNumber}`);
   appendTokenBanner(lines, payload, width);
+  if (riderSlip?.riderName) lines.push(`RIDER: ${String(riderSlip.riderName).toUpperCase()}`);
   if (payload.terminalName) {
     lines.push(payload.terminalName);
   }
@@ -361,6 +385,7 @@ export function renderCashierReceipt(payload, options = {}) {
     if (payload.destination) lines.push(`Destination: ${payload.destination}`);
     appendServiceLines(lines, payload);
   }
+  appendOrderNote(lines, payload, width, { label: "Note: " });
   if (payload.ticketRevision > 1 || payload.orderEdited) lines.push(`REV: ${payload.ticketRevision || 1}`);
   if (payload.orderEdited) {
     lines.push(center("*** ORDER UPDATED ***", width));
@@ -524,6 +549,14 @@ export function renderCashierReceipt(payload, options = {}) {
     lines.push(line("-", width));
   }
 
+  if (riderSlip && hasMoney) {
+    const collect = Math.max(0, Number(riderSlip.collectCents || 0));
+    lines.push(line("*", width));
+    lines.push(collect > 0
+      ? receiptColumns("COLLECT FROM CUSTOMER", fmt(collect), width)
+      : center("PAID - DO NOT COLLECT", width));
+    lines.push(line("*", width));
+  }
   if (payload.receiptFooter) {
     lines.push(center(String(payload.receiptFooter), width));
   }

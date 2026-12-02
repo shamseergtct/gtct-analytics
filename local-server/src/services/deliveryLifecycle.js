@@ -108,6 +108,25 @@ export function markDeliveryLifecycle(shopId, orderId, action, expectedVersion, 
     return putState(db, shopId, orderId, 'CANCEL_REQUESTED', expectedVersion, actor, reason);
   }).immediate();
 }
+/**
+ * Shop marks a rider's order delivered (rider app offline / rider told the shop).
+ * The bridge sends it to the rider app so the rider does not mark it again.
+ */
+export function shopMarkDelivered(shopId, orderId, expectedVersion, actor) {
+  validVersion(expectedVersion);
+  const db = getDb();
+  return db.transaction(() => {
+    shopGuard(actor);
+    testOrder(db, shopId, orderId);
+    const claim = db.prepare(`SELECT 1 FROM order_delivery_claims WHERE shop_id=? AND order_id=?`)
+      .get(shopId, orderId);
+    if (!claim) fail(409, 'Give this order to a rider first.', 'NOT_ACCEPTED');
+    const prev = readDeliveryLifecycle(db, shopId, orderId);
+    if (prev.version !== expectedVersion) fail(409, 'Delivery status changed. Refresh.', 'STALE_DELIVERY_STATUS');
+    if (prev.status !== 'PENDING') fail(409, 'Only pending deliveries can be marked delivered.', 'INVALID_TRANSITION');
+    return putState(db, shopId, orderId, 'DELIVERED', expectedVersion, actor, 'Marked by shop');
+  }).immediate();
+}
 export function shopReviewDeliveryCancellation(shopId, orderId, action, expectedVersion, actor) {
   validVersion(expectedVersion);
   if (!['APPROVE_CANCEL','REJECT_CANCEL'].includes(action)) fail(400, 'Unknown action.', 'INVALID_ACTION');

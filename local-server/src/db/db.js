@@ -21,8 +21,45 @@ export function openDatabase(dbPath) {
   db.pragma("foreign_keys = ON");
   db.pragma("synchronous = NORMAL");
   db.pragma("busy_timeout = 5000");
+  cachePreparedStatements(db);
   dbInstance = db;
   return db;
+}
+
+/**
+ * Reuse compiled statements. Hot paths call db.prepare(sql) for every order on
+ * every poll; compiling the same SQL thousands of times per second was the main
+ * CPU cost on busy shops. Same SQL text → same statement (results unchanged).
+ */
+function cachePreparedStatements(db) {
+  const cache = new Map();
+  const original = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    let stmt = cache.get(sql);
+    if (!stmt) {
+      stmt = original(sql);
+      if (cache.size >= 2000) cache.clear();
+      cache.set(sql, stmt);
+    }
+    return stmt;
+  };
+}
+
+/**
+ * Changes whenever anything is written to the database (this connection or another).
+ * Used to reuse read results until the data really changes.
+ */
+export function dbChangeVersion() {
+  const db = getDb();
+  if (!db.__versionStmt) {
+    db.__versionStmt = db.prepare("SELECT total_changes() AS n");
+  }
+  if (!db.__dataVersionStmt) {
+    db.__dataVersionStmt = db.prepare("PRAGMA data_version");
+  }
+  const writes = db.__versionStmt.get().n;
+  const other = db.__dataVersionStmt.get()?.data_version ?? 0;
+  return `${writes}:${other}`;
 }
 
 export function closeDatabase() {

@@ -898,6 +898,7 @@ exports.restaurantDeliveryBridge = onRequest(
           roadNumber: row.roadNumber || "",
           buildingNumber: row.buildingNumber || "",
           addressNote: row.addressNote || "",
+          orderNote: row.orderNote || "",
           currencyCode: row.currencyCode || "",
           currencyDecimals: Number(row.currencyDecimals ?? 2),
           totalCents: Number(row.totalCents || 0),
@@ -913,6 +914,8 @@ exports.restaurantDeliveryBridge = onRequest(
           lines: row.lines || [],
           status: row.status || "",
           claimedByDeliveryBoyId: row.claimedByDeliveryBoyId || "",
+          claimedByName: row.claimedByName || "",
+          posDelivered: row.posDelivered === true,
           paymentReport: row.paymentReport || null,
           deliveryLifecycle: row.deliveryLifecycle || null,
         });
@@ -928,14 +931,26 @@ exports.restaurantDeliveryBridge = onRequest(
       const ref = restaurantOrderRef(clientId, localOrderId);
       const existing = await ref.get();
       const prev = existing.exists ? existing.data() || {} : {};
-      const posHasClaim = Boolean(String(order.claimedBy || "").trim());
+      // Older POS builds send their local rider row id (cdb_<delivery boy id>).
+      const posClaimRaw = String(order.claimedBy || "").trim();
+      const posClaimBoyId = posClaimRaw.startsWith("cdb_") ? posClaimRaw.slice(4) : posClaimRaw;
+      // POS stores app riders as cdb_<id> with only [A-Za-z0-9_-]; compare the same way.
+      const riderKey = (v) => {
+        const id = String(v || "").trim();
+        return id.startsWith("local:") ? id : id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+      };
+      const posHasClaim = Boolean(posClaimBoyId);
+      const prevStatus = String(prev.status || "").toUpperCase();
       const lifeStatus = String(prev.deliveryLifecycle?.status || "PENDING").toUpperCase();
+      const terminalCloud =
+        ["DELIVERED", "CANCELLED"].includes(prevStatus) ||
+        ["DELIVERED", "CANCELLED"].includes(lifeStatus);
       // Shop released locally (ready, no claim) while cloud still CLAIMED → return to pool.
       const shopClearedClaim =
         existing.exists &&
-        prev.status === "CLAIMED" &&
+        prevStatus === "CLAIMED" &&
         !posHasClaim &&
-        lifeStatus === "PENDING";
+        !terminalCloud;
       let next;
       if (shopClearedClaim) {
         next = {
@@ -978,21 +993,107 @@ exports.restaurantDeliveryBridge = onRequest(
               },
           publishedAt: prev.publishedAt || now,
         };
-      } else if (
-        existing.exists &&
-        ["CLAIMED", "DELIVERED", "CANCEL_REQUESTED", "CANCELLED"].includes(prev.status)
-      ) {
-        // Never overwrite an active claim / finished delivery with AVAILABLE.
+      } else if (terminalCloud) {
+        // Finished on cloud — refresh cashier fields only; never reopen the pool.
         next = {
           ...order,
           clientId,
           localOrderId,
-          status: prev.status,
+          status: prevStatus === "CANCELLED" ? "CANCELLED" : "DELIVERED",
           claimedByDeliveryBoyId: prev.claimedByDeliveryBoyId || "",
           claimedByName: prev.claimedByName || "",
           claimedByUid: prev.claimedByUid || "",
           claimedAt: prev.claimedAt || null,
-          // Keep rider marks; refresh cashier settlement from POS when it changes.
+          paymentReport: prev.paymentReport || order.paymentReport || null,
+          shopPayment: order.shopPayment || prev.shopPayment || null,
+          deliveryLifecycle: prev.deliveryLifecycle || order.deliveryLifecycle || null,
+          localClaimApplied: true,
+          localStatusApplied: prev.localStatusApplied === true,
+          localPaymentApplied: prev.localPaymentApplied === true,
+          publishedAt: prev.publishedAt || now,
+        };
+      } else if (
+        posHasClaim &&
+        existing.exists &&
+        riderKey(prev.claimedByDeliveryBoyId) === riderKey(posClaimBoyId) &&
+        ["CLAIMED", "CANCEL_REQUESTED"].includes(prevStatus)
+      ) {
+        // Same rider on POS and cloud: keep the rider's own marks (payment report,
+        // cancel request, release request) exactly as they are.
+        const shopDelivered =
+          order.posDelivered === true && prevStatus === "CLAIMED" && lifeStatus === "PENDING";
+        next = {
+          ...order,
+          clientId,
+          localOrderId,
+          status: shopDelivered ? "DELIVERED" : prevStatus,
+          claimedByDeliveryBoyId: prev.claimedByDeliveryBoyId || "",
+          claimedByName: prev.claimedByName || order.posRiderName || "",
+          claimedByUid: prev.claimedByUid || "",
+          claimedAt: prev.claimedAt || null,
+          paymentReport: prev.paymentReport || order.paymentReport || null,
+          shopPayment: order.shopPayment || prev.shopPayment || null,
+          deliveryLifecycle: shopDelivered
+            ? {
+                status: "DELIVERED",
+                version: Number(prev.deliveryLifecycle?.version || 0) + 1,
+                at: now,
+                by: "SHOP",
+              }
+            : prev.deliveryLifecycle || order.deliveryLifecycle || null,
+          localClaimApplied: true,
+          localStatusApplied: shopDelivered ? true : prev.localStatusApplied === true,
+          localPaymentApplied: prev.localPaymentApplied === true,
+          publishedAt: prev.publishedAt || now,
+        };
+      } else if (posHasClaim) {
+        // The shop gave this order to a rider on the POS (or changed the rider):
+        // the POS wins, so it shows in that rider's app and leaves everyone else's.
+        next = {
+          ...order,
+          clientId,
+          localOrderId,
+          status: order.posDelivered === true ? "DELIVERED" : "CLAIMED",
+          claimedByDeliveryBoyId: posClaimBoyId,
+          claimedByName: order.posRiderName || "",
+          claimedByUid: "",
+          claimedAt: now,
+          claimRevision: `${String(prev.claimRevision || order.claimRevision || "0")}:shop-assigned:${now}`,
+          assignedByShop: true,
+          previousClaimedByDeliveryBoyId:
+            prevStatus === "CLAIMED" || prevStatus === "CANCEL_REQUESTED"
+              ? prev.claimedByDeliveryBoyId || ""
+              : "",
+          paymentReport: { status: "UNMARKED", version: 0 },
+          shopPayment: order.shopPayment || prev.shopPayment || null,
+          deliveryLifecycle: {
+            status: order.posDelivered === true ? "DELIVERED" : "PENDING",
+            version: Number(prev.deliveryLifecycle?.version || 0) + (order.posDelivered === true ? 1 : 0),
+            ...(order.posDelivered === true ? { at: now, by: "SHOP" } : {}),
+          },
+          // A release request belongs to the previous rider only.
+          releaseRequest: null,
+          localClaimApplied: true,
+          localStatusApplied: true,
+          localPaymentApplied: true,
+          localReleaseApplied: true,
+          publishedAt: prev.publishedAt || now,
+        };
+      } else if (
+        existing.exists &&
+        ["CLAIMED", "CANCEL_REQUESTED"].includes(prevStatus)
+      ) {
+        // POS has no claim yet but cloud still shows an in-flight rider claim — keep it
+        // until the rider finishes or the shop release path above clears it.
+        next = {
+          ...order,
+          clientId,
+          localOrderId,
+          status: prevStatus,
+          claimedByDeliveryBoyId: prev.claimedByDeliveryBoyId || "",
+          claimedByName: prev.claimedByName || "",
+          claimedByUid: prev.claimedByUid || "",
+          claimedAt: prev.claimedAt || null,
           paymentReport: prev.paymentReport || order.paymentReport || null,
           shopPayment: order.shopPayment || prev.shopPayment || null,
           deliveryLifecycle: prev.deliveryLifecycle || order.deliveryLifecycle || null,
@@ -1111,6 +1212,36 @@ exports.restaurantDeliveryBridge = onRequest(
         });
     }
 
+    // Lightweight pool snapshot so POS/ops can confirm what riders will see
+    // without a separate Firestore console query.
+    const shiftDay =
+      body.businessShift && typeof body.businessShift === "object"
+        ? String(body.businessShift.businessDate || "").slice(0, 10)
+        : "";
+    const poolStats = {
+      total: clientOrders.length,
+      available: 0,
+      availableToday: 0,
+      claimed: 0,
+      delivered: 0,
+      other: 0,
+      businessDate: shiftDay || null,
+    };
+    for (const row of clientOrders) {
+      const st = String(row.status || "").toUpperCase();
+      const day = String(row.businessDate || "").slice(0, 10);
+      if (st === "AVAILABLE") {
+        poolStats.available += 1;
+        if (shiftDay && day === shiftDay) poolStats.availableToday += 1;
+      } else if (st === "CLAIMED" || st === "CANCEL_REQUESTED") {
+        poolStats.claimed += 1;
+      } else if (st === "DELIVERED" || st === "CANCELLED") {
+        poolStats.delivered += 1;
+      } else {
+        poolStats.other += 1;
+      }
+    }
+
     res.status(200).json({
       ok: true,
       publishedCount: published.length,
@@ -1120,6 +1251,7 @@ exports.restaurantDeliveryBridge = onRequest(
       pendingReleases,
       releaseDecided,
       riders,
+      poolStats,
     });
   }
 );

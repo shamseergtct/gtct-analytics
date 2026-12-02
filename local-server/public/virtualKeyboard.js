@@ -600,6 +600,8 @@ function showKeyboard(el) {
 }
 
 function hideKeyboard({ blur = false } = {}) {
+  // Dialogs check this so the same Esc / tap that closes the keyboard does not close them too.
+  if (STATE.panel && !STATE.panel.hidden) window.__gtctVkClosedAt = Date.now();
   STATE.lastTap = { el: null, at: 0 }; // a closed keyboard needs a new tap to open
   const target = STATE.target;
   const saved = STATE.savedInputMode;

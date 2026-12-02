@@ -89,6 +89,15 @@ function normalizeSubmissionId(value) {
   return id;
 }
 
+/** Order note: one line, max 120 characters, no control characters. */
+export function normalizeOrderNote(value) {
+  return String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
 function submissionFingerprint(input) {
   const lines = (Array.isArray(input.lines) ? input.lines : []).map((line) => ({
     itemId: line?.itemId || "",
@@ -111,6 +120,9 @@ function submissionFingerprint(input) {
     fulfillment: input.fulfillment && typeof input.fulfillment === "object" ? input.fulfillment : {},
     lines,
   };
+  // Only when present, so orders sent before notes existed keep the same fingerprint.
+  const note = normalizeOrderNote(input.orderNote);
+  if (note) body.orderNote = note;
   return createHash("sha256").update(JSON.stringify(body)).digest("hex");
 }
 
@@ -692,6 +704,7 @@ export function createTestOrder(
            destination = ?,
            submission_id = ?,
            submission_fingerprint = ?,
+           order_note = ?,
            updated_at = ?
          WHERE order_id = ?`
       ).run(
@@ -742,6 +755,7 @@ export function createTestOrder(
         fulfillment.destination,
         submissionId || null,
         fingerprint || null,
+        normalizeOrderNote(input.orderNote),
         ts,
         orderId
       );
@@ -992,6 +1006,7 @@ export function loadOrderForEdit(shopId, orderId) {
     orderNumber: order.order_number,
     orderTypeId: order.order_type_id || "",
     orderTypeCode: order.order_type || "",
+    orderNote: order.order_note || "",
     fulfillment: {
       customerId: order.customer_id || "",
       customerCode: customerCodeFor(order.tenant_id, order.customer_id),

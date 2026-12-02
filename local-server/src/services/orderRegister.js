@@ -122,6 +122,7 @@ function summary(row) {
     buildingNumber: row.building_number || "",
     addressNote: row.address_note || "",
     addressLabel: row.address_label || "",
+    orderNote: row.order_note || "",
     tableNumber: row.table_number || "",
     vehicleNumber: row.vehicle_number || "",
     parkingLocation: row.parking_location || "",

@@ -310,12 +310,17 @@ export function resolvePairedTerminal(shopId, req) {
     )
     .get(shopId, hashToken(token));
   if (!row || !safeEqualHex(row.pair_token_hash, hashToken(token))) return null;
-  getDb()
-    .prepare(
-      `UPDATE shop_terminals SET last_seen_at = ?, updated_at = ?
-       WHERE shop_id = ? AND terminal_id = ?`
-    )
-    .run(nowIso(), nowIso(), shopId, row.terminal_id);
+  // "Last seen" is shown on the Terminals page; refreshing it every 5 minutes is
+  // enough and keeps every poll from writing to the database.
+  const seen = Date.parse(row.last_seen_at || "");
+  if (!Number.isFinite(seen) || Date.now() - seen >= 5 * 60 * 1000) {
+    getDb()
+      .prepare(
+        `UPDATE shop_terminals SET last_seen_at = ?, updated_at = ?
+         WHERE shop_id = ? AND terminal_id = ?`
+      )
+      .run(nowIso(), nowIso(), shopId, row.terminal_id);
+  }
   return rowView(row);
 }
 

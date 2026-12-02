@@ -152,6 +152,14 @@ function CustomerDetails({ order }) {
           <div className="text-xs text-amber-200/90">{order.addressNote}</div>
         ) : null}
       </div>
+      {order.orderNote ? (
+        <div className="rounded-xl bg-amber-400/10 px-2.5 py-1.5 ring-1 ring-amber-300/30">
+          <div className="text-[10px] font-medium uppercase tracking-wide text-amber-200/80">
+            Order note
+          </div>
+          <div className="text-sm font-semibold text-amber-100">📝 {order.orderNote}</div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -875,9 +883,16 @@ const OrderCard = memo(function OrderCard({
             </span>
           </div>
         </div>
-        <span className="shrink-0 rounded-full bg-white/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-300 ring-1 ring-white/10">
-          {poolStatusLabel(order.status)}
-        </span>
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          <span className="rounded-full bg-white/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-300 ring-1 ring-white/10">
+            {poolStatusLabel(order.status)}
+          </span>
+          {tab !== "new" && (order.posAssignedByShop || order.assignedByShop) ? (
+            <span className="rounded-full bg-sky-500/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-sky-200 ring-1 ring-sky-500/30">
+              Given by shop
+            </span>
+          ) : null}
+        </div>
       </header>
 
       <CustomerDetails order={order} />
@@ -1204,6 +1219,8 @@ export default function RestaurantShopOrders({
             o.splitReview?.complete ?? "",
             o.totalCents ?? "",
             o.claimedByDeliveryBoyId || "",
+            o.orderNote || "",
+            o.posAssignedByShop ? 1 : 0,
           ])
         );
       } catch {

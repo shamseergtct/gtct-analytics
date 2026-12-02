@@ -275,6 +275,7 @@ async function loadBoard({ quiet = false, force = false } = {}) {
       renderTabs();
     }
     renderBoardSummary(data.summary);
+    renderRiderAppBanner(data.riderApp);
     renderBoard($("orders-board"), data.orders || [], boardCtx());
     $("board-page-label").textContent = data.total
       ? `Page ${data.page} · ${data.total} orders`
@@ -665,6 +666,7 @@ async function openOrder(orderId) {
       ${showAddress ? `<div class="detail-secondary">${escapeHtml(place)}</div>` : ''}
       ${deliveryBoy}
     </section>` : ''}
+    ${order.orderNote ? `<section class="detail-section detail-order-note">📝 <strong>Note:</strong> ${escapeHtml(order.orderNote)}</section>` : ''}
     <section class="detail-section">
       <h3 class="detail-section-title">Items</h3>
       <ul class="detail-lines">${lines}</ul>
@@ -950,6 +952,28 @@ const LANE_CHIPS = [
 ];
 
 /** Status strip above the board: counts per status (tap to filter), unpaid total, last update. */
+/** Rider app sync is failing: tell the cashier to give orders to riders from here. */
+function renderRiderAppBanner(health) {
+  const box = $("rider-app-banner");
+  if (!box) return;
+  const since = health?.failingSince ? new Date(health.failingSince).getTime() : NaN;
+  // Short blips (one failed sync) stay quiet; show after ~45 seconds of failures.
+  const offline = Boolean(health?.configured) && Number.isFinite(since) && Date.now() - since > 45000;
+  box.hidden = !offline;
+  if (!offline) return;
+  const last = health.lastOkAt ? new Date(health.lastOkAt) : null;
+  const mins = last ? Math.max(1, Math.round((Date.now() - last.getTime()) / 60000)) : null;
+  const lastText = last
+    ? `last sync ${last.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (${mins} min ago)`
+    : "not synced since the POS started";
+  box.replaceChildren();
+  const strong = document.createElement("strong");
+  strong.textContent = "Rider app offline";
+  const text = document.createElement("span");
+  text.textContent = ` · ${lastText} · give orders with 🛵 Assign on Delivery cards. They reach the rider app when the internet is back.`;
+  box.append(strong, text);
+}
+
 function renderBoardSummary(summary) {
   const host = $("board-lanes");
   if (!host) return;

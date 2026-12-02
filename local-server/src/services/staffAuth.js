@@ -32,6 +32,7 @@ const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_LOCK_MS = 60 * 1000;
 const ABSOLUTE_MS = 8 * 60 * 60 * 1000;
 const IDLE_MS = 2 * 60 * 60 * 1000;
+const SESSION_TOUCH_MS = 5 * 60 * 1000;
 
 const loginFailures = new Map();
 let dummyStored = "";
@@ -431,7 +432,7 @@ export function takeStaffSession(rawToken, shopId) {
   const row = db
     .prepare(
       `SELECT s.session_id, s.user_id, s.shop_id, s.terminal_id, s.absolute_expires_at, s.idle_expires_at,
-              s.revoked_at, u.username, u.full_name, u.is_active, r.role_id
+              s.revoked_at, s.last_activity_at, u.username, u.full_name, u.is_active, r.role_id
        FROM staff_sessions s
        JOIN staff_users u ON u.user_id = s.user_id AND u.shop_id = s.shop_id
        LEFT JOIN staff_user_roles r
@@ -464,6 +465,23 @@ export function takeStaffSession(rawToken, shopId) {
     return "invalid";
   }
 
+  // Refresh "last activity" at most every 5 minutes per session. Every screen polls
+  // several times a minute; writing on each request kept the database busy and
+  // invalidated read caches. Idle sign-out still happens after ~2 hours.
+  const lastActivity = Date.parse(row.last_activity_at || "");
+  if (Number.isFinite(lastActivity) && now - lastActivity < SESSION_TOUCH_MS) {
+    return {
+      sessionId: row.session_id,
+      userId: row.user_id,
+      username: row.username,
+      fullName: row.full_name,
+      shopId: row.shop_id,
+      terminalId: row.terminal_id || "",
+      role: sessionRole,
+      roleId: row.role_id,
+      permissions: loadStaffPermissions(row.shop_id, row.user_id, row.role_id),
+    };
+  }
   const idleExpires = new Date(now + IDLE_MS).toISOString();
   const updated = db
     .prepare(

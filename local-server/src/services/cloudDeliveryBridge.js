@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getDb } from "../db/db.js";
+import { dbChangeVersion, getDb } from "../db/db.js";
 import { nowIso } from "../util/time.js";
 import { getShopSettings, updateShopSettings } from "./shopSettings.js";
 import {
@@ -494,6 +494,30 @@ function sanitizeBoyId(cloudBoyId) {
     .slice(0, 80);
 }
 
+/**
+ * Rider id the cloud knows: the GTCT Analytics delivery boy id for app riders
+ * (local staff row cdb_<id>), or "local:<userId>" for POS-only rider logins
+ * (keeps the cloud order claimed, no app rider matches it).
+ */
+export function cloudRiderId(localUserId) {
+  const id = String(localUserId || "").trim();
+  if (!id) return "";
+  return id.startsWith("cdb_") ? id.slice(4) : `local:${id}`;
+}
+
+/** Local staff row for a cloud rider id ("local:<userId>" maps back; never creates one). */
+function localDriverForCloudRider(shopId, cloudBoyId, name = "") {
+  const id = String(cloudBoyId || "").trim();
+  if (id.startsWith("local:")) {
+    const userId = id.slice(6);
+    const row = getDb()
+      .prepare(`SELECT user_id FROM staff_users WHERE shop_id = ? AND user_id = ?`)
+      .get(shopId, userId);
+    return row ? row.user_id : null;
+  }
+  return ensureLocalDriverForCloudBoy(shopId, id, name);
+}
+
 /** Ensure a local delivery staff row exists for a Firebase delivery boy id. */
 export function ensureLocalDriverForCloudBoy(shopId, cloudBoyId, name = "") {
   const boyId = sanitizeBoyId(cloudBoyId);
@@ -531,6 +555,8 @@ export function ensureLocalDriverForCloudBoy(shopId, cloudBoyId, name = "") {
 
 /** Last successful publish fingerprint per local order id (skip unchanged ticks). */
 const lastPublishFp = new Map();
+/** Database version whose publish payloads were last sent successfully. */
+let lastPublishedVersion = "";
 
 function publishPayloadFingerprint(payload) {
   try {
@@ -544,6 +570,7 @@ function publishPayloadFingerprint(payload) {
       roadNumber: payload.roadNumber || "",
       buildingNumber: payload.buildingNumber || "",
       addressNote: payload.addressNote || "",
+      orderNote: payload.orderNote || "",
       currencyCode: payload.currencyCode || "",
       currencyDecimals: Number(payload.currencyDecimals ?? 2),
       totalCents: Number(payload.totalCents || 0),
@@ -557,6 +584,9 @@ function publishPayloadFingerprint(payload) {
       // Claim state must affect the fingerprint so a released order is
       // republished to the pool even when payment fields are unchanged.
       claimedBy: payload.claimedBy || "",
+      posRiderName: payload.posRiderName || "",
+      posAssignedByShop: Boolean(payload.posAssignedByShop),
+      posDelivered: Boolean(payload.posDelivered),
       claimRevision: payload.claimRevision || "",
       prepRevision: payload.prepRevision || "",
       lines: payload.lines || [],
@@ -592,6 +622,7 @@ function buildPublishPayload(shopId, order) {
     roadNumber: order.roadNumber || bill?.roadNumber || "",
     buildingNumber: order.buildingNumber || bill?.buildingNumber || "",
     addressNote: order.addressNote || bill?.addressNote || "",
+    orderNote: order.orderNote || "",
     currencyCode: order.currencyCode || bill?.currencyCode || "",
     currencyDecimals: Number(order.currencyDecimals ?? bill?.currencyDecimals ?? 2),
     totalCents,
@@ -600,6 +631,11 @@ function buildPublishPayload(shopId, order) {
     taxCents: Number(bill?.taxCents || 0),
     taxName: bill?.taxName || "",
     claimedBy: String(order.claimedBy || ""),
+    // Shop-assigned rider (POS Orders board): name for the rider app, and the
+    // shop's "Delivered" mark so the rider does not have to mark it again.
+    posRiderName: String(order.claimedByName || ""),
+    posAssignedByShop: Boolean(order.assignedByShop),
+    posDelivered: Boolean(order.delivered),
     shopPayment,
     paymentStatus: shopPayment.status,
     // Rider multiple payment: the shop's review of each part (shown on the rider's phone).
@@ -657,7 +693,7 @@ function buildPublishPayload(shopId, order) {
 async function postBridge(url, auth, body) {
   const timeoutMs = Math.max(
     2000,
-    Number(process.env.GTCT_CLOUD_BRIDGE_TIMEOUT_MS || 8000)
+    Number(process.env.GTCT_CLOUD_BRIDGE_TIMEOUT_MS || 15000)
   );
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -717,11 +753,12 @@ function applyClaim(shopId, claim) {
     .prepare(`SELECT order_id, status FROM orders WHERE tenant_id = ? AND order_id = ?`)
     .get(shopId, orderId);
   if (!order || order.status !== "OPEN") return false;
-  const driverUserId = ensureLocalDriverForCloudBoy(
+  const driverUserId = localDriverForCloudRider(
     shopId,
     claim.claimedByDeliveryBoyId,
     claim.claimedByName || ""
   );
+  if (!driverUserId) return true;
   const prepRevision =
     String(claim.prepRevision || "").length === 64
       ? claim.prepRevision
@@ -762,7 +799,7 @@ function resolveClaimedDriver(shopId, row) {
     .get(shopId, orderId);
   if (claim?.driver_user_id) return claim.driver_user_id;
   if (!row.claimedByDeliveryBoyId) return null;
-  return ensureLocalDriverForCloudBoy(
+  return localDriverForCloudRider(
     shopId,
     row.claimedByDeliveryBoyId,
     row.claimedByName || ""
@@ -929,10 +966,19 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
   // Publish ready pool + claimed open orders so shop payment updates sync.
   // Only send payloads that changed since last successful sync (stops POS thrash
   // and Delivery App blink from rewriting the same Firestore docs every tick).
-  const publishSource = listPublishableDeliveryOrders(shopId);
+  // Nothing written since the last successful publish → the payloads are identical;
+  // skip rebuilding them (claims / statuses / payments are still fetched below).
+  let buildVersion = "";
+  try {
+    buildVersion = dbChangeVersion();
+  } catch {
+    buildVersion = "";
+  }
+  const unchanged = Boolean(buildVersion) && buildVersion === lastPublishedVersion;
+  const publishSource = unchanged ? null : listPublishableDeliveryOrders(shopId);
   const publishOrders = [];
   const seenPublishIds = new Set();
-  for (const order of publishSource) {
+  for (const order of publishSource || []) {
     const payload = buildPublishPayload(shopId, order);
     const id = String(payload.localOrderId || "");
     if (!id) continue;
@@ -941,8 +987,10 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
     if (lastPublishFp.get(id) === fp) continue;
     publishOrders.push(payload);
   }
-  for (const id of [...lastPublishFp.keys()]) {
-    if (!seenPublishIds.has(id)) lastPublishFp.delete(id);
+  if (publishSource) {
+    for (const id of [...lastPublishFp.keys()]) {
+      if (!seenPublishIds.has(id)) lastPublishFp.delete(id);
+    }
   }
 
   // Cashier answers to rider "release order" requests (resent until the cloud confirms).
@@ -968,6 +1016,8 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
     const id = String(payload.localOrderId || "");
     if (id) lastPublishFp.set(id, publishPayloadFingerprint(payload));
   }
+  // Everything up to this database state is now in the cloud.
+  if (buildVersion) lastPublishedVersion = buildVersion;
 
   const ackClaimIds = [];
   for (const claim of response.pendingClaims || []) {
@@ -1045,18 +1095,51 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
 
 function listPublishableDeliveryOrders(shopId) {
   const db = getDb();
+  // Prefer the open shift day first. Oldest-first across all dates was filling
+  // the 150-cap with stale claimed leftovers and starving today's AVAILABLE pool.
+  const activeShift = getBusinessShift(shopId).active;
+  const shiftDay = String(activeShift?.businessDate || "").slice(0, 10);
   const rows = db
     .prepare(
-      `SELECT o.*, c.order_id AS claimed_order_id, c.driver_user_id AS claimed_by
+      `SELECT o.*, c.order_id AS claimed_order_id, c.driver_user_id AS claimed_by,
+         c.assigned_by_user_id AS claim_assigned_by,
+         (SELECT su.full_name FROM staff_users su
+           WHERE su.shop_id = o.tenant_id AND su.user_id = c.driver_user_id) AS claimed_by_name,
+         (SELECT l0.status FROM delivery_order_lifecycle l0
+           WHERE l0.shop_id = o.tenant_id AND l0.order_id = o.order_id) AS life_status
        FROM orders o
        LEFT JOIN order_delivery_claims c
          ON c.shop_id = o.tenant_id AND c.order_id = o.order_id
        WHERE o.tenant_id = ? AND o.is_test = 1 AND o.status = 'OPEN'
          AND o.fulfillment_behavior = 'DELIVERY'
-       ORDER BY o.created_at ASC
-       LIMIT 250`
+         -- Finished history (delivered or cancelled, fully paid / credited, older than
+         -- 2 days before the open shift) is already final in the cloud: stop re-sending it.
+         AND NOT (
+           ? != ''
+           AND COALESCE(o.business_date, substr(o.created_at, 1, 10)) < date(?, '-2 days')
+           AND EXISTS (
+             SELECT 1 FROM delivery_order_lifecycle l
+             WHERE l.shop_id = o.tenant_id AND l.order_id = o.order_id
+               AND l.status IN ('DELIVERED', 'CANCELLED')
+           )
+           AND (
+             COALESCE((SELECT SUM(a.cash_cents + a.bank_cents + a.credit_cents)
+                       FROM order_payment_allocations a
+                       WHERE a.shop_id = o.tenant_id AND a.order_id = o.order_id), 0)
+             + COALESCE((SELECT s.amount_cents FROM order_settlements s
+                         WHERE s.shop_id = o.tenant_id AND s.order_id = o.order_id), 0)
+           ) >= o.total_cents
+         )
+       ORDER BY
+         CASE
+           WHEN ? != '' AND o.business_date = ? THEN 0
+           ELSE 1
+         END ASC,
+         CASE WHEN c.order_id IS NULL THEN 0 ELSE 1 END ASC,
+         o.created_at DESC
+       LIMIT 400`
     )
-    .all(shopId);
+    .all(shopId, shiftDay, shiftDay, shiftDay, shiftDay);
   const out = [];
   const seen = new Set();
   for (const o of rows) {
@@ -1077,12 +1160,16 @@ function listPublishableDeliveryOrders(shopId) {
       roadNumber: o.road_number || "",
       buildingNumber: o.building_number || "",
       addressNote: o.address_note || "",
+      orderNote: o.order_note || "",
       currencyCode: o.currency_code || "",
       currencyDecimals: Number(o.currency_decimals ?? 2),
       totalCents: Number(o.total_cents || 0),
       createdAt: o.created_at,
       updatedAt: o.updated_at,
-      claimedBy: claimed ? String(o.claimed_by || "claimed") : "",
+      claimedBy: claimed ? cloudRiderId(o.claimed_by) : "",
+      claimedByName: claimed ? String(o.claimed_by_name || "") : "",
+      assignedByShop: claimed && Boolean(o.claim_assigned_by),
+      delivered: claimed && o.life_status === "DELIVERED",
       expectedRevision: state.dispatch.revision || "",
     });
     if (out.length >= 150) break;
@@ -1093,6 +1180,12 @@ function listPublishableDeliveryOrders(shopId) {
 /** Background loop pauses after failures so local POS stays responsive offline. */
 let bridgeFailStreak = 0;
 let bridgePauseUntilMs = 0;
+/** Rider app sync health for the POS (offline banner on the Orders board). */
+const bridgeHealth = { configured: false, lastOkAt: null, failingSince: null, lastError: "" };
+
+export function cloudBridgeHealth() {
+  return { ...bridgeHealth, failStreak: bridgeFailStreak, ok: bridgeHealth.configured && !bridgeHealth.failingSince };
+}
 
 export function resetCloudBridgeBackoff() {
   bridgeFailStreak = 0;
@@ -1126,15 +1219,24 @@ export function startCloudDeliveryBridgeLoop(config) {
       const result = await syncCloudDeliveryBridge(shopId, config);
       if (result.skipped) {
         // Disabled / not configured — stay quiet, no backoff noise.
+        bridgeHealth.configured = false;
+        bridgeHealth.failingSince = null;
         noteBridgeSuccess();
         return;
       }
+      bridgeHealth.configured = true;
+      bridgeHealth.lastOkAt = new Date().toISOString();
+      bridgeHealth.failingSince = null;
+      bridgeHealth.lastError = "";
       noteBridgeSuccess();
       if (result.published || result.claimsApplied || result.statusesApplied || result.paymentsApplied) {
         log.info("cloud delivery bridge sync", result);
       }
     } catch (err) {
       const nextRetryMs = noteBridgeFailure();
+      bridgeHealth.configured = true;
+      if (!bridgeHealth.failingSince) bridgeHealth.failingSince = new Date().toISOString();
+      bridgeHealth.lastError = String(err.message || "").slice(0, 160);
       log.warn("cloud delivery bridge error", {
         error: err.message,
         failStreak: bridgeFailStreak,

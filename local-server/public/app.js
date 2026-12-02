@@ -121,6 +121,8 @@ const state = {
   customizeDraft: null, // { lineId, isNew, quantity, instructions, addons, note, priceText, ... }
   customizeTab: "notes",
   kitchenStep: 1,
+  /** Order-level note (delivery note / general instruction), max 120 characters. */
+  orderNote: "",
   shopStandalone: [],
   priceBreakdownOpen: false,
   cartPriceBreakdownOpen: false,
@@ -812,10 +814,26 @@ async function loadBusinessShift() {
   state.shiftSuggestedDate = res.json?.suggestedBusinessDate || "";
   const isAdmin = state.role === "admin";
 
+  const chip = $("shift-menu-btn");
+  chip?.classList.remove("is-stale");
   if (active) {
     label.textContent = `Shift · ${active.businessDate}`;
     if (detail) {
       detail.textContent = `Open until closed. Sales stay on ${active.businessDate} (even after midnight). Next token ${String(active.nextTokenNumber).padStart(3, "0")}.`;
+    }
+    // Reminder: a shift left open for days makes every list (Orders, Unpaid, rider pool) bigger and slower.
+    const start = new Date(`${active.businessDate}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const days = Number.isFinite(start.getTime()) ? Math.round((today - start) / 86400000) : 0;
+    if (days >= 1) {
+      chip?.classList.add("is-stale");
+      label.textContent = `Shift · ${active.businessDate} · open ${days} day${days === 1 ? "" : "s"}`;
+      if (detail) {
+        detail.textContent += isAdmin
+          ? ` This shift has been open ${days} day${days === 1 ? "" : "s"}. Close it at the end of each day to keep the screens fast.`
+          : ` This shift has been open ${days} day${days === 1 ? "" : "s"}. Ask an admin to close it at the end of the day.`;
+      }
     }
   } else {
     label.textContent = "No shift";
@@ -1259,6 +1277,7 @@ function captureCartSnapshot() {
     submissionId: state.submissionId || "",
     orderType: $("order-type")?.value || "",
     fulfillment: { ...state.fulfillment },
+    orderNote: state.orderNote || "",
     lastOrderId: state.lastOrderId || null,
     activeSplit: lineSplitNo({ splitNo: state.activeSplit }),
     cart: state.cart.map((line) => ({
@@ -1276,6 +1295,7 @@ function captureCartSnapshot() {
 
 function applyCartSnapshot(snapshot) {
   if (!snapshot) return false;
+  state.orderNote = String(snapshot.orderNote || "");
   state.cart = (Array.isArray(snapshot.cart) ? snapshot.cart : []).map(
     (line) => ({
       ...line,
@@ -1395,6 +1415,7 @@ function confirmLeaveCart(actionLabel = "continue") {
 
 function emptyCart({ status = "", clearPersisted = true } = {}) {
   state.cart = [];
+  state.orderNote = "";
   state.editingOrderId = null;
   state.activeSplit = 1;
   focusCartLine(null);
@@ -4205,21 +4226,24 @@ function kitchenStepTwoHeading(mod) {
 
 function setKitchenStep(step) {
   state.kitchenStep = step === 2 && state.selectedMod ? 2 : 1;
+  const picking = state.kitchenStep === 2;
+  // Picking ingredients: only the chosen change + ingredients + OK bar are shown.
+  $("instr-dialog")?.classList.toggle("is-picking", picking);
   const s1 = $("kitchen-step-1");
   const s2 = $("kitchen-step-2");
   if (s1) s1.hidden = false;
-  if (s2) s2.hidden = state.kitchenStep !== 2;
+  if (s2) s2.hidden = !picking;
   const label = $("kitchen-target-label");
   if (label) {
     const mod = String(state.selectedMod || "").trim();
     const lower = mod.toLowerCase();
-    const q = !mod ? "Of what?" : lower === "no" || lower === "without" ? `${mod} what?` : `${mod} of what?`;
-    label.innerHTML = `2 · ${escapeHtml(q)} <span class="cz2-label-hint">pick one or more</span>`;
+    label.textContent = !mod ? "Of what?" : lower === "no" || lower === "without" ? `${mod} what?` : `${mod} of what?`;
+    const head = $("kitchen-pick-head");
+    if (head) head.dataset.tone = modTone(mod);
   }
-  if (state.kitchenStep === 1) {
-    const other = $("target-other-row");
-    if (other) other.hidden = true;
-  }
+  const find = $("target-find");
+  if (find && !picking) find.value = "";
+  if (picking) $("customize-scroll-area")?.scrollTo?.(0, 0);
   renderInstrChips();
 }
 
@@ -4235,28 +4259,35 @@ function modTone(mod) {
 
 /** OK is compulsory: while ingredients are ticked, Add to cart / Save waits for OK. */
 function syncPendingKitchenNote({ flash = false } = {}) {
-  const pending = Boolean(state.selectedMod && (state.selectedTargets || []).length);
-  const warn = $("customize-pending-warn");
-  const apply = $("customize-apply-btn");
-  const text = pending ? `${state.selectedMod} ${joinInstructionTargets(state.selectedTargets)}` : "";
-  if (warn) {
-    warn.hidden = !pending;
-    warn.textContent = pending ? `Tap OK to add “${text}” first` : "";
-    if (pending && flash) {
-      warn.classList.remove("is-flash");
-      void warn.offsetWidth;
-      warn.classList.add("is-flash");
+  const picking = state.kitchenStep === 2 && Boolean(state.selectedMod);
+  const count = (state.selectedTargets || []).length;
+  const bar = $("kitchen-ok-bar");
+  const normal = $("customize-normal-footer");
+  if (bar) {
+    bar.hidden = !picking;
+    bar.dataset.tone = modTone(state.selectedMod);
+    if (flash && picking) {
+      bar.classList.remove("is-flash");
+      void bar.offsetWidth;
+      bar.classList.add("is-flash");
     }
   }
-  if (apply) apply.disabled = pending;
-  const bar = $("kitchen-ok-bar");
-  const hint = $("kitchen-ok-hint");
-  if (bar) bar.hidden = !pending;
-  if (hint) hint.hidden = pending;
+  if (normal) normal.hidden = picking;
   const preview = $("kitchen-ok-preview");
-  if (preview) preview.textContent = text;
-  if (bar) bar.dataset.tone = modTone(state.selectedMod);
-  return pending;
+  if (preview) {
+    preview.textContent = count
+      ? `${state.selectedMod} ${joinInstructionTargets(state.selectedTargets)}`
+      : "Tick one or more";
+    preview.classList.toggle("is-empty", !count);
+  }
+  const ok = $("kitchen-targets-ok");
+  if (ok) {
+    ok.disabled = count === 0;
+    ok.textContent = count > 1 ? `OK (${count})` : "OK";
+  }
+  const apply = $("customize-apply-btn");
+  if (apply) apply.disabled = picking;
+  return picking;
 }
 
 function joinInstructionTargets(targets) {
@@ -4266,11 +4297,6 @@ function joinInstructionTargets(targets) {
 }
 
 function syncKitchenTargetsOk() {
-  const btn = $("kitchen-targets-ok");
-  if (!btn) return;
-  const count = state.selectedTargets.length;
-  btn.disabled = count === 0;
-  btn.textContent = count > 1 ? `OK (${count})` : "OK";
   syncPendingKitchenNote();
 }
 
@@ -4519,15 +4545,23 @@ function syncExtrasTab() {
   const tab = $("tab-extras");
   if (!tab) return;
   const line = getEditingLine();
-  const draft = getDraft();
   const available = line?.availableAddons || [];
   tab.hidden = !available.length;
   // No extras: no tab row at all (Kitchen notes is the only section).
   const nav = tab.closest(".customize-tabs");
   if (nav) nav.hidden = !available.length;
-  const n = (draft?.addons || []).length;
-  tab.textContent = n ? `Extras · ${n}` : "Extras";
   if (!available.length && state.customizeTab === "extras") setCustomizeTab("notes");
+  syncCustomizeTabCounts();
+}
+
+function syncCustomizeTabCounts() {
+  const draft = getDraft();
+  const notes = (draft?.instructions || []).length + (String($("custom-note")?.value || "").trim() ? 1 : 0);
+  const extras = (draft?.addons || []).length;
+  const tabNotes = $("tab-notes");
+  const tabExtras = $("tab-extras");
+  if (tabNotes) tabNotes.textContent = notes ? `Kitchen notes · ${notes}` : "Kitchen notes";
+  if (tabExtras) tabExtras.textContent = extras ? `Extras · ${extras}` : "Extras";
 }
 
 function renderAddonPicker() {
@@ -4538,62 +4572,70 @@ function renderAddonPicker() {
   window.setTimeout(syncExtrasTab, 0);
   host.innerHTML = "";
   const available = line?.availableAddons || [];
+  const find = $("addon-find");
+  if (find) find.hidden = available.length <= 8;
   if (!available.length) {
     host.innerHTML = `<p class="muted">No extras for this item.</p>`;
     updatePriceSummary();
     return;
   }
+  const query = String(find && !find.hidden ? find.value : "").trim().toLowerCase();
   const canEdit = state.canAdjustAddonPrices;
   for (const addon of available) {
-    let sel = draft.addons.find((a) => a.addonId === addon.addonId);
+    const sel = draft.addons.find((a) => a.addonId === addon.addonId);
+    if (query && !sel && !String(addon.name || "").toLowerCase().includes(query)) continue;
     const priceUnset = addonCatalogUnset(addon);
     const configured = priceUnset
       ? null
       : Number(addon.effectivePriceCents ?? addon.priceCents);
-    const row = document.createElement("div");
     const checked = Boolean(sel);
     const needsEntry = checked && Boolean(sel?.priceEnteredAtSale);
-    row.className = `addon-pick-row${checked ? " is-selected" : ""}${
-      needsEntry ? " needs-price" : ""
-    }`;
     const applied = sel ? sel.unitPriceCents : configured;
-    const kind = priceKindLabel(applied, priceUnset && !checked);
-    const priceBit = applied == null ? "" : formatSignedPrice(applied);
+    const maxQty = Math.max(1, Number(addon.maxQuantity || 1));
+    const qty = Number(sel?.quantity || 1);
     const showPriceEdit = checked && canEdit && sel?.editingPrice && !needsEntry;
-    const showRequiredPrice = needsEntry;
-    row.innerHTML = `
-      <button type="button" class="addon-select-btn" aria-pressed="${checked}">
-        <span class="addon-select-name">${escapeHtml(addon.name)}</span>
-        <span class="addon-kind muted">${escapeHtml(kind)}${
-          priceBit ? ` · ${escapeHtml(priceBit)}` : ""
+    const negative = Number(applied || 0) < 0;
+    const tile = document.createElement("div");
+    tile.className = `cz2-extra${checked ? " is-on" : ""}${needsEntry ? " needs-price" : ""}`;
+    const priceText = applied == null ? "" : formatSignedPrice(applied);
+    tile.innerHTML = `
+      <button type="button" class="cz2-extra-main" aria-pressed="${checked}">
+        <span class="cz2-check" aria-hidden="true">${checked ? "✓" : ""}</span>
+        <span class="cz2-extra-name">${escapeHtml(addon.name)}</span>
+        <span class="cz2-extra-price${negative ? " is-neg" : ""}">${
+          needsEntry || (priceUnset && !checked) ? "" : escapeHtml(priceText)
         }</span>
       </button>
       ${
-        checked && canEdit && !needsEntry
-          ? `<button type="button" class="btn ghost small addon-edit-price-btn">${
-              showPriceEdit ? "Done" : "Edit price"
-            }</button>`
+        checked && maxQty > 1
+          ? `<div class="cz2-extra-qty">
+              <button type="button" data-q="-1" aria-label="Less ${escapeHtml(addon.name)}" ${qty <= 1 ? "disabled" : ""}>−</button>
+              <strong>${qty}</strong>
+              <button type="button" data-q="1" aria-label="More ${escapeHtml(addon.name)}" ${qty >= maxQty ? "disabled" : ""}>+</button>
+              ${qty > 1 && applied != null ? `<span class="muted">= ${escapeHtml(formatSignedPrice(applied * qty))}</span>` : ""}
+            </div>`
           : ""
       }
       ${
-        showPriceEdit || showRequiredPrice
-          ? `<label class="field addon-price-field">
-              <span class="currency-prefix">${escapeHtml(state.money?.label || "")}</span>
-              <input type="text" inputmode="decimal" class="addon-price-input${
-                showRequiredPrice ? " is-required" : ""
-              }"
+        needsEntry || showPriceEdit
+          ? `<label class="cz2-extra-pricebox">
+              <span>${needsEntry ? "Enter price" : "New price"}</span>
+              <input type="text" inputmode="decimal" class="addon-price-input${needsEntry ? " is-required" : ""}"
                 data-addon-price="${escapeHtml(addon.addonId)}"
                 value="${escapeHtml(sel?.draftText || "")}"
-                placeholder="${showRequiredPrice ? "Required" : ""}"
+                placeholder="${needsEntry ? "0.000" : ""}"
                 aria-label="Price for ${escapeHtml(addon.name)}" />
             </label>`
-          : ""
+          : checked && canEdit
+            ? `<button type="button" class="cz2-extra-editprice">Change price</button>`
+            : ""
       }
     `;
-    row.querySelector(".addon-select-btn").addEventListener("click", () => {
+    tile.querySelector(".cz2-extra-main").addEventListener("click", () => {
       if (checked) {
         draft.addons = draft.addons.filter((a) => a.addonId !== addon.addonId);
         renderAddonPicker();
+        renderSelectedInstructions();
         return;
       }
       draft.addons.push({
@@ -4614,26 +4656,36 @@ function renderAddonPicker() {
         editingPrice: priceUnset,
       });
       renderAddonPicker();
+      renderSelectedInstructions();
       if (priceUnset) {
         $("addon-pick-list")
           ?.querySelector(`[data-addon-price="${CSS.escape(addon.addonId)}"]`)
           ?.focus();
       }
     });
-    const editBtn = row.querySelector(".addon-edit-price-btn");
-    if (editBtn) {
-      editBtn.addEventListener("click", (e) => {
+    tile.querySelectorAll("[data-q]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const entry = draft.addons.find((a) => a.addonId === addon.addonId);
         if (!entry) return;
-        entry.editingPrice = !entry.editingPrice;
+        const next = Number(entry.quantity || 1) + Number(btn.dataset.q);
+        if (next < 1 || next > maxQty) return;
+        entry.quantity = next;
         renderAddonPicker();
-        if (entry.editingPrice) {
-          row.querySelector(".addon-price-input")?.focus();
-        }
+        renderSelectedInstructions();
       });
-    }
-    const priceInput = row.querySelector(".addon-price-input");
+    });
+    tile.querySelector(".cz2-extra-editprice")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const entry = draft.addons.find((a) => a.addonId === addon.addonId);
+      if (!entry) return;
+      entry.editingPrice = true;
+      renderAddonPicker();
+      $("addon-pick-list")
+        ?.querySelector(`[data-addon-price="${CSS.escape(addon.addonId)}"]`)
+        ?.focus();
+    });
+    const priceInput = tile.querySelector(".addon-price-input");
     if (priceInput) {
       priceInput.addEventListener("input", (e) => {
         const entry = draft.addons.find((a) => a.addonId === addon.addonId);
@@ -4683,7 +4735,7 @@ function renderAddonPicker() {
         }
       });
     }
-    host.appendChild(row);
+    host.appendChild(tile);
   }
   updatePriceSummary();
 }
@@ -4743,7 +4795,8 @@ function renderSelectedInstructions() {
   const draft = getDraft();
   host.innerHTML = "";
   const note = String($("custom-note")?.value ?? draft?.orderNote ?? "").trim();
-  if (!draft || (!draft.instructions?.length && !note)) {
+  syncCustomizeTabCounts();
+  if (!draft || (!draft.instructions?.length && !note && !draft.addons?.length)) {
     if (section) section.hidden = true;
     return;
   }
@@ -4762,6 +4815,21 @@ function renderSelectedInstructions() {
     });
     host.appendChild(chip);
   });
+  for (const addon of draft.addons || []) {
+    const chip = document.createElement("span");
+    chip.className = "tag-chip this-item-chip tone-extra";
+    chip.setAttribute("role", "listitem");
+    const q = Number(addon.quantity || 1);
+    const label = `${addon.name}${q > 1 ? ` × ${q}` : ""}`;
+    chip.innerHTML = `<span class="this-item-chip-text">${escapeHtml(label)}</span>
+      <button type="button" class="this-item-chip-remove" aria-label="Remove ${escapeHtml(addon.name)}">✕</button>`;
+    chip.querySelector("button").addEventListener("click", () => {
+      draft.addons = draft.addons.filter((a) => a.addonId !== addon.addonId);
+      renderAddonPicker();
+      renderSelectedInstructions();
+    });
+    host.appendChild(chip);
+  }
   if (note) {
     const chip = document.createElement("span");
     chip.className = "tag-chip this-item-chip tone-note";
@@ -4891,7 +4959,7 @@ function renderInstrChips() {
     return;
   }
 
-  // 2 · …of what? — A–Z tiles with a tick box; several can be ticked, then OK.
+  // 2 · …of what? — compact A–Z tiles with a tick box; the find box filters or adds new.
   const selected = new Set(
     (state.selectedTargets || []).map((x) => String(x).trim().toLowerCase())
   );
@@ -4905,14 +4973,25 @@ function renderInstrChips() {
   }
   list.sort((x, y) => x.localeCompare(y, undefined, { sensitivity: "base" }));
   const tone = modTone(state.selectedMod);
-  for (const t of list) {
+  const query = String($("target-find")?.value || "").trim();
+  const q = query.toLowerCase();
+  const shown = q ? list.filter((t) => t.toLowerCase().includes(q) || selected.has(t.toLowerCase())) : list;
+  if (q && !seen.has(q)) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "cz2-target cz2-target-add";
+    add.textContent = `+ Add “${query}”`;
+    add.addEventListener("click", () => addFindTarget());
+    targetHost.appendChild(add);
+  }
+  for (const t of shown) {
     const key = t.toLowerCase();
     const on = selected.has(key);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `cz2-target tone-${tone}${on ? " is-on" : ""}`;
     btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.innerHTML = `<span class="cz2-check" aria-hidden="true">${on ? "✓" : ""}</span><span>${escapeHtml(t)}</span>`;
+    btn.innerHTML = `<span class="cz2-check" aria-hidden="true">${on ? "✓" : ""}</span><span class="cz2-target-name">${escapeHtml(t)}</span>`;
     btn.addEventListener("click", () => {
       const next = [...(state.selectedTargets || [])];
       const idx = next.findIndex((x) => String(x).trim().toLowerCase() === key);
@@ -4923,17 +5002,9 @@ function renderInstrChips() {
     });
     targetHost.appendChild(btn);
   }
-  const otherT = document.createElement("button");
-  otherT.type = "button";
-  otherT.className = "cz2-target cz2-target-other";
-  otherT.textContent = "+ Other";
-  otherT.addEventListener("click", () => {
-    const row = $("target-other-row");
-    row.hidden = false;
-    $("target-other-input").value = "";
-    $("target-other-input").focus();
-  });
-  targetHost.appendChild(otherT);
+  if (q && !shown.length && seen.has(q) === false) {
+    /* only the "+ Add" tile is shown */
+  }
   syncKitchenTargetsOk();
 }
 
@@ -4946,15 +5017,19 @@ function addOtherModifier() {
   setKitchenStep(2);
 }
 
-function addOtherTarget() {
-  const raw = String($("target-other-input")?.value || "").trim().replace(/\s+/g, " ");
+function addFindTarget() {
+  const input = $("target-find");
+  const raw = String(input?.value || "").trim().replace(/\s+/g, " ");
   if (!raw) return;
-  const name = raw.charAt(0).toUpperCase() + raw.slice(1);
-  state.customTargets = [...(state.customTargets || []), name];
+  const { targets } = currentLineOptions();
+  const all = [...targets, ...(state.customTargets || [])];
+  const existing = all.find((t) => String(t).trim().toLowerCase() === raw.toLowerCase());
+  const name = existing ? String(existing).trim() : raw.charAt(0).toUpperCase() + raw.slice(1);
+  if (!existing) state.customTargets = [...(state.customTargets || []), name];
   if (!(state.selectedTargets || []).some((x) => String(x).toLowerCase() === name.toLowerCase())) {
     state.selectedTargets = [...(state.selectedTargets || []), name];
   }
-  $("target-other-row").hidden = true;
+  if (input) input.value = "";
   renderInstrChips();
 }
 
@@ -5089,7 +5164,10 @@ function applyCustomization() {
   const draft = getDraft();
   const line = getEditingLine();
   if (!draft || !line) return;
-  if (syncPendingKitchenNote({ flash: true })) return;
+  if (state.kitchenStep === 2 && state.selectedMod) {
+    syncPendingKitchenNote({ flash: true });
+    return;
+  }
   if ($("customize-apply-btn")?.disabled) return;
   if (!validateDraftPrices()) return;
   syncOrderNoteFromInput();
@@ -5135,7 +5213,13 @@ function applyCustomization() {
 function closeCustomizeDialog() {
   const dialog = $("instr-dialog");
   document.body.classList.remove("customize-open");
-  if (dialog?.open) dialog.close();
+  dialog?.classList.remove("is-picking");
+  state._customizeClosing = true;
+  try {
+    if (dialog?.open) dialog.close();
+  } finally {
+    state._customizeClosing = false;
+  }
   const trigger = state._customizeTrigger;
   state._customizeTrigger = null;
   if (trigger?.focus) {
@@ -6862,8 +6946,55 @@ function paintReview() {
   `;
   const confirm = $("review-confirm");
   if (confirm && !state.sending) {
-    confirm.textContent = state.editingOrderId ? "Save changes" : "Confirm & Send";
+    confirm.textContent = state.editingOrderId ? "Save changes" : "Confirm & send";
   }
+  const chip = $("review-type-chip");
+  if (chip) {
+    chip.hidden = !type?.name;
+    chip.textContent = type?.name || "";
+    chip.className = `rv2-type t-${String(type?.behavior || "other").toLowerCase()}`;
+  }
+  paintReviewNote();
+}
+
+/** Quick order notes (tap to add / remove) — joined into the one order note. */
+const ORDER_NOTE_CHIPS = ["Call on arrival", "Don't ring bell", "Pack separately", "Extra napkins", "No cutlery"];
+
+function orderNoteParts(note) {
+  return String(note || "")
+    .split(" · ")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function paintReviewNote() {
+  const input = $("review-note-input");
+  const host = $("review-note-chips");
+  const note = String(state.orderNote || "");
+  if (input && document.activeElement !== input) input.value = note;
+  const count = $("review-note-count");
+  if (count) count.textContent = `${note.length} / 120`;
+  if (!host) return;
+  const parts = orderNoteParts(note).map((p) => p.toLowerCase());
+  host.innerHTML = ORDER_NOTE_CHIPS.map((c) => {
+    const on = parts.includes(c.toLowerCase());
+    return `<button type="button" class="rv2-note-chip${on ? " is-on" : ""}" aria-pressed="${on}" data-note-chip="${escapeHtml(c)}">${on ? "✓ " : ""}${escapeHtml(c)}</button>`;
+  }).join("");
+}
+
+function toggleOrderNoteChip(text) {
+  const parts = orderNoteParts(state.orderNote);
+  const idx = parts.findIndex((p) => p.toLowerCase() === text.toLowerCase());
+  if (idx >= 0) parts.splice(idx, 1);
+  else parts.push(text);
+  const next = parts.join(" · ");
+  if (next.length > 120) {
+    setStatus("Order note is limited to 120 characters.", false);
+    return;
+  }
+  state.orderNote = next;
+  persistActiveCart();
+  paintReviewNote();
 }
 
 function syncReviewWithCart() {
@@ -7051,6 +7182,7 @@ async function sendTestOrder() {
     printKitchen: wantKitchenPrint(),
     printCashier: wantCashierBillAtOrder(),
     fulfillment: fulfillmentPayload(),
+    orderNote: String(state.orderNote || "").trim().slice(0, 120),
     lines: state.cart.map((l) => {
       const configured = lineConfiguredPrice(l);
       const applied = Number(l.priceCents || 0);
@@ -7716,6 +7848,7 @@ async function beginEdit(orderId) {
   delete $("review-print-kitchen")?.dataset.userTouched;
   delete $("review-print-cashier")?.dataset.userTouched;
   state.fulfillment = { ...blankFulfillment(), ...(draft.fulfillment || {}) };
+  state.orderNote = String(draft.orderNote || "");
   normalizeFulfillmentCustomerFields();
   const typeSelect = $("order-type");
   if (typeSelect) {
@@ -8874,6 +9007,15 @@ function bindUi() {
     }
   });
   $("review-confirm").addEventListener("click", sendTestOrder);
+  $("review-note-chips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-note-chip]");
+    if (chip) toggleOrderNoteChip(chip.dataset.noteChip);
+  });
+  $("review-note-input")?.addEventListener("input", (e) => {
+    state.orderNote = String(e.target.value || "").slice(0, 120);
+    persistActiveCart();
+    paintReviewNote();
+  });
   $("pending-payments-btn")?.addEventListener("click", () => {
     setNavMenu(false);
     void openPendingPayments();
@@ -8958,6 +9100,9 @@ function bindUi() {
   $("payment-dialog")?.addEventListener("cancel", (event) => {
     event.preventDefault();
     if (state.payment.confirming) return;
+    // Esc that only closed the on-screen keyboard must not leave the payment window.
+    if (document.body.classList.contains("vk-open")) return;
+    if (Date.now() - Number(window.__gtctVkClosedAt || 0) < 600) return;
     leavePaymentDialog();
   });
   $("payment-cash-given")?.addEventListener("input", () => {
@@ -9203,6 +9348,8 @@ function bindUi() {
     setKitchenStep(1);
     showInstrFeedback("");
   });
+  // Notes typed → tab count + chip at the top.
+  $("custom-note")?.addEventListener("change", () => syncCustomizeTabCounts());
   $("kitchen-targets-ok")?.addEventListener("click", () => {
     addInstruction();
     syncPendingKitchenNote();
@@ -9211,10 +9358,18 @@ function bindUi() {
   $("mod-other-input")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); addOtherModifier(); }
   });
-  $("target-other-add")?.addEventListener("click", addOtherTarget);
-  $("target-other-input")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); addOtherTarget(); }
+  $("target-find")?.addEventListener("input", () => renderInstrChips());
+  $("target-find")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    addFindTarget();
   });
+  $("kitchen-pick-cancel")?.addEventListener("click", () => {
+    state.selectedMod = null;
+    state.selectedTargets = [];
+    setKitchenStep(1);
+  });
+  $("addon-find")?.addEventListener("input", () => renderAddonPicker());
   $("customize-x")?.addEventListener("click", (e) => {
     e.preventDefault();
     cancelCustomization();
@@ -9254,9 +9409,28 @@ function bindUi() {
   });
   $("instr-dialog")?.addEventListener("cancel", (e) => {
     e.preventDefault();
+    // With the on-screen keyboard open, Esc / close requests only close the keyboard.
+    if (document.body.classList.contains("vk-open")) return;
+    if (Date.now() - Number(window.__gtctVkClosedAt || 0) < 600) return;
     cancelCustomization();
   });
   $("instr-dialog")?.addEventListener("close", () => {
+    // Closed by something other than Cancel / ✕ / Add to cart (e.g. the browser while the
+    // on-screen keyboard opens): reopen at once with everything entered kept.
+    if (state.customizeDraft && !state._customizeClosing) {
+      window.setTimeout(() => {
+        const d = $("instr-dialog");
+        if (state.customizeDraft && d && !d.open) {
+          try {
+            d.showModal();
+            document.body.classList.add("customize-open");
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 0);
+      return;
+    }
     document.body.classList.remove("customize-open");
   });
   // Guard against the opening pointer event dismissing the dialog in some browsers.

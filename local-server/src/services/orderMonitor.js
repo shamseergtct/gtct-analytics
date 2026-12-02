@@ -4,7 +4,7 @@
  * read-only from the existing settlement model. Nothing posts to ledgers.
  * Delivery assignment, driver collection, credit and commission are future phases.
  */
-import { getDb } from '../db/db.js';
+import { dbChangeVersion, getDb } from '../db/db.js';
 import { nowIso } from '../util/time.js';
 import { recordAudit } from './audit.js';
 import {
@@ -73,7 +73,32 @@ function boardSortDesc(a, b) {
  * Board list. Extra read-only board options (summary=1, lane=..., hideDone=1) load every
  * matching order of the period so counts and lane filters are complete, then page here.
  */
+/** Every Orders screen polls the same lists; answer from memory until data changes. */
+const monitorListCache = new Map();
+const MONITOR_CACHE_MS = 20000;
+
 export function listOrderMonitor(shopId, query) {
+  let version = '';
+  try {
+    version = dbChangeVersion();
+  } catch {
+    return buildOrderMonitorList(shopId, query);
+  }
+  const params = new URLSearchParams(query);
+  params.sort();
+  const key = `${shopId}|${params.toString()}`;
+  const hit = monitorListCache.get(key);
+  const now = Date.now();
+  if (hit && hit.version === version && now - hit.at < MONITOR_CACHE_MS) {
+    return structuredClone(hit.value);
+  }
+  const value = buildOrderMonitorList(shopId, query);
+  if (monitorListCache.size >= 200) monitorListCache.clear();
+  monitorListCache.set(key, { version, at: now, value });
+  return structuredClone(value);
+}
+
+function buildOrderMonitorList(shopId, query) {
   const db = getDb();
   const lane = String(query.get('lane') || '').toLowerCase();
   const hideDone = query.get('hideDone') === '1';

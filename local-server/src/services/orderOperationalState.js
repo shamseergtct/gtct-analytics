@@ -9,6 +9,7 @@ import { readDeliveryPaymentReport } from './deliveryPaymentReports.js';
 import { readDeliveryLifecycle } from './deliveryLifecycle.js';
 import { readSplitReview } from './deliverySplitReview.js';
 import { readPendingReleaseRequest, releaseBlocker } from './deliveryReleaseRequests.js';
+import { dbChangeVersion } from '../db/db.js';
 
 /**
  * Stage-1 temporary: prep station screens are not in daily use yet.
@@ -25,13 +26,42 @@ function revisionFor(order, prep) {
   ])).digest('hex');
 }
 
+/**
+ * Same answer until the database changes: Orders board, Sales, Prep, the rider bridge
+ * and delivery screens all read this for every order on every poll.
+ */
+const opStateCache = new Map();
+let opStateVersion = '';
+
 export function readOrderOperationalState(db, shopId, order) {
+  let version = '';
+  try {
+    version = dbChangeVersion();
+  } catch {
+    return computeOrderOperationalState(db, shopId, order);
+  }
+  if (version !== opStateVersion) {
+    opStateCache.clear();
+    opStateVersion = version;
+  }
+  const key = [shopId, order.order_id, order.updated_at, order.fulfillment_behavior,
+    order.total_cents, order.status, order.is_test].join('|');
+  let value = opStateCache.get(key);
+  if (!value) {
+    value = computeOrderOperationalState(db, shopId, order);
+    if (opStateCache.size >= 5000) opStateCache.clear();
+    opStateCache.set(key, value);
+  }
+  return structuredClone(value);
+}
+
+function computeOrderOperationalState(db, shopId, order) {
   const prep = getOrderPrepProgress(shopId, order.order_id);
   const revision = revisionFor(order, prep);
   const confirmed = db.prepare(`SELECT status, prep_revision, confirmed_by_user_id, confirmed_at
     FROM order_dispatch_readiness WHERE shop_id = ? AND order_id = ?`
   ).get(shopId, order.order_id);
-  const deliveryClaim = db.prepare(`SELECT c.driver_user_id, c.accepted_at, u.full_name
+  const deliveryClaim = db.prepare(`SELECT c.driver_user_id, c.accepted_at, c.assigned_by_user_id, u.full_name
     FROM order_delivery_claims c JOIN staff_users u
       ON u.user_id = c.driver_user_id AND u.shop_id = c.shop_id
     WHERE c.shop_id = ? AND c.order_id = ?`).get(shopId, order.order_id);
@@ -91,6 +121,9 @@ export function readOrderOperationalState(db, shopId, order) {
     // Driver identity is read from durable TEST delivery claims, never guessed.
     deliveryBoyName: deliveryClaim?.full_name || null,
     deliveryAcceptedAt: deliveryClaim?.accepted_at || null,
+    deliveryRiderUserId: deliveryClaim?.driver_user_id || null,
+    // Given to the rider from the POS (not taken in the rider app).
+    deliveryAssignedByShop: Boolean(deliveryClaim?.assigned_by_user_id),
     deliveryPaymentReport,
     deliverySplitReview,
     deliveryReleaseRequest,
