@@ -7,7 +7,12 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-Pilot-Setup-0.1.3.exe` after build.
+See `dist/GTCT-Restaurant-Pilot-Setup-0.1.34.exe` after build (built 2026-12-02 from `b91681c`).
+
+Includes:
+- DB migrations `056_order_note.js` and `057_delivery_claim_assigned_by.js`
+- Shop rider assign UI `public/riderAssign.js`
+- Cloud bridge publish prioritization for the open shift day
 
 ## First-run
 Launcher opens `/setup.html` when no Admin exists. Collects shop, BHD, Admin (no default password), backup folder. Printers via existing `/settings.html` after sign-in.
