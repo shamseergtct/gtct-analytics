@@ -921,3 +921,87 @@ export function getPrintJob(jobId) {
     .all(jobId);
   return { ...job, events };
 }
+
+const ATTENTION_STATUSES = ["FAILED", "UNKNOWN", "NEEDS_REVIEW"];
+const WAITING_STATUSES = ["PENDING", "DISPATCHING"];
+const PRINTED_STATUSES = ["DISPATCHED", "CONFIRMED"];
+
+function alertJobView(job, stationNames, printerNames) {
+  let payload = {};
+  try {
+    payload = JSON.parse(job.payload_snapshot || "{}");
+  } catch {
+    payload = {};
+  }
+  return {
+    jobId: job.job_id,
+    status: job.status,
+    jobType: job.job_type,
+    stationName: stationNames.get(job.station_id) || payload.stationName || job.station_id || "",
+    printerId: job.printer_id,
+    printerName: printerNames.get(job.printer_id) || job.printer_id || "",
+    orderId: job.order_id,
+    orderNumber: payload.orderNumber || "",
+    tokenNumber: payload.tokenNumber == null ? null : Number(payload.tokenNumber),
+    isReprint: Boolean(job.is_reprint),
+    lastError: job.last_error || "",
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
+  };
+}
+
+/**
+ * Print jobs panel + failure alert bar: only what still needs someone
+ * (failed / waiting), the last few printed tickets on request, and one
+ * health dot per printer. Printed tickets stay in the database.
+ */
+export function printAlertSummary(shopId, { printed = 0, recentHours = 12 } = {}) {
+  const db = getDb();
+  const stationNames = new Map(
+    db.prepare(`SELECT station_id, name FROM stations`).all().map((r) => [r.station_id, r.name])
+  );
+  const printerRows = db.prepare(`SELECT printer_id, display_name, connection_type, is_active FROM printers`).all();
+  const printerNames = new Map(printerRows.map((r) => [r.printer_id, r.display_name]));
+  const pick = (statuses, order, limit) =>
+    db
+      .prepare(
+        `SELECT * FROM print_jobs WHERE tenant_id = ? AND status IN (${statuses.map(() => "?").join(", ")})
+         ORDER BY ${order} LIMIT ?`
+      )
+      .all(shopId, ...statuses, limit)
+      .map((job) => alertJobView(job, stationNames, printerNames));
+  const attention = pick(ATTENTION_STATUSES, "created_at DESC", 100);
+  const waiting = pick(WAITING_STATUSES, "created_at ASC", 50);
+  const printedJobs = printed > 0 ? pick(PRINTED_STATUSES, "updated_at DESC", Math.min(50, printed)) : [];
+  const since = Date.now() - recentHours * 3600 * 1000;
+  const recentAttention = attention.filter((j) => new Date(j.createdAt).getTime() >= since);
+  const lastByPrinter = new Map(
+    db
+      .prepare(
+        `SELECT printer_id, status FROM print_jobs p
+         WHERE tenant_id = ? AND updated_at = (
+           SELECT MAX(updated_at) FROM print_jobs q WHERE q.tenant_id = p.tenant_id AND q.printer_id = p.printer_id)`
+      )
+      .all(shopId)
+      .map((r) => [r.printer_id, r.status])
+  );
+  const printers = printerRows
+    .filter((p) => Number(p.is_active ?? 1) === 1)
+    .map((p) => {
+      const last = lastByPrinter.get(p.printer_id) || "";
+      return {
+        printerId: p.printer_id,
+        name: p.display_name,
+        type: p.connection_type,
+        state: ATTENTION_STATUSES.includes(last) ? "error" : PRINTED_STATUSES.includes(last) ? "ok" : last ? "busy" : "idle",
+      };
+    });
+  return {
+    attention,
+    recentAttention,
+    waiting,
+    printed: printedJobs,
+    printers,
+    recentHours,
+  };
+}

@@ -8700,3 +8700,29 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
 .dl-save-block input:checked::after { left: 21px; }
 .delivery-details-fields .dl-block-missing-hint,
 .delivery-details-fields .dl-save-block { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }
+
+/* ---------- Print jobs panel (on top of everything) ---------- */
+.print-jobs-backdrop { z-index: 990; }
+.print-jobs-drawer { z-index: 991; }
+.pj-list { display: grid; gap: 8px; margin-top: 10px; }
+.pj-heading { margin: 8px 0 0; font-size: .78rem; font-weight: 800; letter-spacing: .03em; text-transform: uppercase; color: #5b6b7c; }
+.pj-heading.is-bad { color: #b42318; }
+.pj-row { border: 1px solid #d7e0ea; border-radius: 10px; padding: 8px 10px; background: #fff; display: grid; gap: 3px; }
+.pj-row.pj-attention { border-color: #f3b4ae; background: #fffbfa; }
+.pj-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.pj-top strong { font-size: .98rem; }
+.pj-state { font-size: .78rem; font-weight: 800; color: #5b6b7c; white-space: nowrap; }
+.pj-attention .pj-state { color: #b42318; }
+.pj-printed .pj-state { color: #027a48; }
+.pj-meta { font-size: .82rem; color: #5b6b7c; }
+.pj-err { font-size: .82rem; color: #b42318; }
+.pj-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.pj-actions:empty { display: none; }
+.pj-allgood { margin: 6px 0; padding: 10px; border-radius: 10px; background: #ecfdf3; color: #027a48; font-weight: 700; text-align: center; }
+.pj-toggle { justify-self: start; margin-top: 4px; border: 0; background: none; padding: 6px 2px; color: #0b539e; font: inherit; font-weight: 700; cursor: pointer; }
+.pj-printers { display: flex !important; flex-wrap: wrap; gap: 6px 12px; margin-top: 14px; padding-top: 10px; border-top: 1px solid #eef2f7; grid-template-columns: none !important; }
+.pj-printer { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; color: #344054; }
+.pj-printer i { width: 9px; height: 9px; border-radius: 50%; background: #98a2b3; display: inline-block; }
+.pj-printer.is-ok i { background: #12b76a; }
+.pj-printer.is-error i { background: #d92d20; }
+.pj-printer.is-busy i { background: #f79009; }

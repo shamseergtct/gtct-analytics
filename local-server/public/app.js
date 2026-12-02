@@ -7,7 +7,7 @@ import {
 import { registerPwa } from "./pwa.js";
 import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLineItems.js";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
-import { initDatePicker } from "./datePicker.js";
+import { initDatePicker } from "./datePicker.js?v=2";
 const DEFAULT_MODIFIERS = ["Less", "More", "No", "Extra"];
 const DEFAULT_TARGETS = ["Sugar", "Sauce", "Onion", "Salt", "Ice", "Cheese"];
 
@@ -402,6 +402,17 @@ function applySession(data) {
 function showMain() {
   $("login-view").hidden = true;
   $("main-view").hidden = false;
+  // Opened from the print alert on another screen: show Print jobs.
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("printJobs") === "1") {
+      url.searchParams.delete("printJobs");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+      setTimeout(() => window.GTCTPrintHost?.open(), 300);
+    }
+  } catch {
+    /* ignore */
+  }
   $("session-role").textContent = state.fullName || state.role || "";
   const isAdmin = state.role === "admin";
   const settingsLink = $("settings-link");
@@ -7371,12 +7382,9 @@ async function watchSentOrderTickets(orderId, sentOrderNumber) {
     await sleep(attempt === 0 ? 1600 : 800);
     const jobs = (await refreshJobs({ quiet: true, orderId })) || [];
     if (allOrderJobsComplete(jobs)) return;
+    // A failed ticket raises the red print alert bar on its own.
     if (jobs.some((job) => PRINT_ATTENTION.has(job.status))) {
-      pushPrintNotice({
-        tone: "err",
-        sticky: true,
-        text: `Order ${sentOrderNumber}: some tickets still need attention.`,
-      });
+      void window.GTCTPrintAlert?.refresh?.();
       return;
     }
   }
@@ -7426,8 +7434,7 @@ async function refreshJobs({ quiet = false, orderId = state.lastOrderId } = {}) 
   state.stations = stationsRes.json.stations || [];
   const jobs = jobsRes.json.jobs || [];
   noteJobUpdates(jobs, { quiet });
-  renderPrinterStatus(jobs);
-  await renderTicketCards(jobs);
+  void refreshPrintPanel();
   return jobs;
 }
 
@@ -7464,16 +7471,12 @@ function jobNotice(job) {
   if (job.status === "CONFIRMED") {
     return { tone: "ok", text: `Operator confirmed the ticket for ${where}.` };
   }
-  if (PRINT_ATTENTION.has(job.status)) {
-    const detail = job.last_error ? ` ${job.last_error}` : "";
-    return { tone: "err", sticky: true, text: `${job.status} for ${where}.${detail}` };
-  }
+  // Failures show in the red print alert bar (print-alert.js), not as a notice.
   return null;
 }
 
 function noteJobUpdates(jobs, { quiet = false } = {}) {
   if (!state._jobNoticeKeys) state._jobNoticeKeys = new Set();
-  updatePrintBadge(jobs);
   if (!state._jobNoticeReady || quiet) {
     for (const job of jobs) state._jobNoticeKeys.add(jobNoticeKey(job));
     state._jobNoticeReady = true;
@@ -7488,8 +7491,7 @@ function noteJobUpdates(jobs, { quiet = false } = {}) {
   }
 }
 
-function updatePrintBadge(jobs) {
-  const count = jobs.filter((job) => PRINT_ATTENTION.has(job.status)).length;
+function updatePrintBadge(count) {
   const badge = $("print-jobs-count");
   const button = $("print-jobs-btn");
   const settleAll = $("settle-failed-jobs-btn");
@@ -7526,6 +7528,121 @@ function setPrintDrawer(open) {
   if (backdrop) backdrop.hidden = !open;
   if (button) button.setAttribute("aria-expanded", open ? "true" : "false");
 }
+
+/* ---------- Print jobs panel: only what still needs someone ---------- */
+async function fetchPrintSummary() {
+  const showPrinted = Boolean(state._printShowPrinted);
+  const res = await api(`/v1/print-jobs/alerts${showPrinted ? "?printed=20" : ""}`);
+  if (!res.ok) return null;
+  return res.json;
+}
+
+async function refreshPrintPanel() {
+  const summary = await fetchPrintSummary();
+  if (!summary) return;
+  state._printSummary = summary;
+  updatePrintBadge((summary.attention || []).length);
+  renderPrintPanel(summary);
+  void window.GTCTPrintAlert?.refresh?.();
+}
+
+function printJobTitle(job) {
+  const token = job.tokenNumber == null ? job.orderNumber || "Order" : `Token ${String(job.tokenNumber).padStart(3, "0")}`;
+  const what = job.jobType === "CASHIER" ? "Bill" : job.stationName || "Kitchen";
+  return `${token} · ${what}${job.isReprint ? " (reprint)" : ""}`;
+}
+
+function printJobRow(job, kind) {
+  const row = document.createElement("article");
+  row.className = `pj-row pj-${kind}`;
+  const when = job.createdAt ? new Date(job.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  const stateLabel = kind === "attention" ? (job.status === "FAILED" ? "Failed" : "No answer") : kind === "waiting" ? "Waiting" : "Printed";
+  row.innerHTML = `
+    <div class="pj-top"><strong>${escapeHtml(printJobTitle(job))}</strong><span class="pj-state">${escapeHtml(stateLabel)}</span></div>
+    <div class="pj-meta">${escapeHtml([job.printerName, when, job.orderNumber].filter(Boolean).join(" · "))}</div>
+    ${kind === "attention" && job.lastError ? `<div class="pj-err">${escapeHtml(job.lastError)}</div>` : ""}
+    <div class="pj-actions"></div>`;
+  const actions = row.querySelector(".pj-actions");
+  const add = (label, cls, fn) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `btn ${cls} small`;
+    b.textContent = label;
+    b.addEventListener("click", fn);
+    actions.appendChild(b);
+  };
+  const isAdmin = state.role === "admin";
+  if (kind === "attention" && isAdmin) add("Reprint", "primary", () => reprintJob(job.jobId));
+  add("View", "ghost", () => openPreview(job.jobId));
+  if (kind === "attention" && isAdmin) add("Ignore", "ghost", () => settlePrintJobUi(job.jobId));
+  if (kind === "printed" && isAdmin) add("Reprint", "ghost", () => reprintJob(job.jobId));
+  return row;
+}
+
+function renderPrintPanel(summary) {
+  const host = $("ticket-cards");
+  const printersHost = $("printer-status");
+  if (!host) return;
+  host.innerHTML = "";
+  const attention = summary.attention || [];
+  const waiting = summary.waiting || [];
+  const section = (title, cls, list, kind) => {
+    const h = document.createElement("p");
+    h.className = `pj-heading ${cls}`;
+    h.textContent = `${title} (${list.length})`;
+    host.appendChild(h);
+    for (const job of list) host.appendChild(printJobRow(job, kind));
+  };
+  if (attention.length) section("Needs attention", "is-bad", attention, "attention");
+  if (waiting.length) section("Waiting to print", "", waiting, "waiting");
+  if (!attention.length && !waiting.length) {
+    const ok = document.createElement("p");
+    ok.className = "pj-allgood";
+    ok.textContent = "All tickets printed. Nothing waiting.";
+    host.appendChild(ok);
+  }
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "pj-toggle";
+  toggle.setAttribute("aria-expanded", state._printShowPrinted ? "true" : "false");
+  toggle.textContent = state._printShowPrinted ? "Hide printed" : "Show printed (last 20)";
+  toggle.addEventListener("click", () => {
+    state._printShowPrinted = !state._printShowPrinted;
+    void refreshPrintPanel();
+  });
+  host.appendChild(toggle);
+  if (state._printShowPrinted) {
+    const list = summary.printed || [];
+    if (!list.length) {
+      const none = document.createElement("p");
+      none.className = "muted";
+      none.textContent = "No printed tickets yet.";
+      host.appendChild(none);
+    }
+    for (const job of list) host.appendChild(printJobRow(job, "printed"));
+  }
+  if (printersHost) {
+    printersHost.innerHTML = "";
+    for (const p of summary.printers || []) {
+      const chip = document.createElement("span");
+      chip.className = `pj-printer is-${p.state}`;
+      chip.title = p.state === "error" ? "Last ticket on this printer failed" : p.type;
+      chip.innerHTML = `<i aria-hidden="true"></i>${escapeHtml(p.name)}${p.type === "MOCK" ? " (test)" : ""}`;
+      printersHost.appendChild(chip);
+    }
+  }
+}
+
+window.GTCTPrintHost = {
+  open() {
+    setPrintDrawer(true);
+    void refreshPrintPanel();
+  },
+  refresh: () => refreshPrintPanel(),
+};
+setInterval(() => {
+  if ($("print-jobs-drawer") && !$("print-jobs-drawer").hidden && !document.hidden) void refreshPrintPanel();
+}, 5000);
 
 function renderPrinterStatus(jobs) {
   const host = $("printer-status");
@@ -7687,8 +7804,8 @@ async function settlePrintJobUi(jobId) {
 
 async function settleAllAttentionJobs() {
   if (state.role !== "admin") return;
-  const jobs = (await refreshJobs({ quiet: true })) || [];
-  const attention = jobs.filter((job) => PRINT_SETTLE.has(job.status));
+  const summary = await fetchPrintSummary();
+  const attention = (summary?.attention || []).map((job) => ({ job_id: job.jobId, status: job.status }));
   if (!attention.length) {
     pushPrintNotice({ tone: "ok", text: "No failed print jobs to ignore." });
     return;

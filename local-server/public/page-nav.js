@@ -87,7 +87,7 @@
 
   function ensureDatePicker() {
     // Custom calendar with OK — used on phones and tablets (native picker has no OK).
-    import("/datePicker.js")
+    import("/datePicker.js?v=2")
       .then((mod) => {
         mod.initDatePicker();
       })

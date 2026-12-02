@@ -185,22 +185,59 @@ function renderGrid() {
   if (okBtn) okBtn.disabled = !STATE.selected;
 }
 
+/**
+ * A date field inside an open modal <dialog> (Open / Change shift, reports…):
+ * put the calendar inside that dialog. Outside it the calendar sits under the
+ * dialog's top layer and the page behind a modal dialog ignores taps, so no date
+ * could be chosen. Elsewhere the calendar lives on <body> (as a popover when supported).
+ */
+function placePanelFor(anchor) {
+  const panel = STATE.panel;
+  if (!panel) return;
+  const host = anchor?.closest?.("dialog[open]") || document.body;
+  if (panel.parentElement === host) return;
+  if (panel.matches?.(":popover-open") && typeof panel.hidePopover === "function") {
+    try {
+      panel.hidePopover();
+    } catch {
+      /* not open */
+    }
+  }
+  host.appendChild(panel);
+}
+
+function usePopover(panel) {
+  return panel.parentElement === document.body && panel.popover === "manual" && typeof panel.showPopover === "function";
+}
+
 function positionPanel(anchor) {
   const panel = STATE.panel;
   if (!panel || !anchor) return;
+  placePanelFor(anchor);
   panel.style.position = "fixed";
   panel.style.left = "0";
   panel.style.top = "0";
   panel.style.visibility = "hidden";
   panel.hidden = false;
-  if (panel.popover === "manual" && typeof panel.showPopover === "function" && !panel.matches(":popover-open")) {
+  if (usePopover(panel) && !panel.matches(":popover-open")) {
     try {
       panel.showPopover();
     } catch {
       /* already open */
     }
   }
-  const rect = anchor.getBoundingClientRect();
+  let rect = anchor.getBoundingClientRect();
+  // Inside a dialog, "fixed" may be measured from the dialog box: correct for it.
+  const host = panel.parentElement;
+  let offX = 0;
+  let offY = 0;
+  if (host && host !== document.body) {
+    panel.style.left = "0px";
+    panel.style.top = "0px";
+    const zero = panel.getBoundingClientRect();
+    offX = zero.left;
+    offY = zero.top;
+  }
   const pad = 8;
   const pw = panel.offsetWidth || 300;
   const ph = panel.offsetHeight || 340;
@@ -211,8 +248,8 @@ function positionPanel(anchor) {
   if (top + ph > window.innerHeight - pad) {
     top = Math.max(pad, rect.top - ph - 6);
   }
-  panel.style.left = `${Math.round(left)}px`;
-  panel.style.top = `${Math.round(top)}px`;
+  panel.style.left = `${Math.round(left - offX)}px`;
+  panel.style.top = `${Math.round(top - offY)}px`;
   panel.style.visibility = "";
 }
 

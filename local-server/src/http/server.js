@@ -183,6 +183,7 @@ import { markDeliveryLifecycle, shopReviewDeliveryCancellation, reviewDeliveryCr
 import { listShopRiders, shopAssignDeliveries, printRiderSlips } from '../services/deliveryShopAssign.js';
 import {
   listPrintJobs,
+  printAlertSummary,
   getPrintJob,
   applyCashierCategories,
   clearPrintJobHistory,
@@ -3477,6 +3478,13 @@ export function createServer(config) {
         return;
       }
 
+      // Print jobs panel + failure alert bar (Sales, Orders, Prep): failed and waiting only.
+      if (method === "GET" && path === "/v1/print-jobs/alerts") {
+        if (!requireAuth(req, res, config)) return;
+        const printed = Math.max(0, Math.min(50, Number(url.searchParams.get("printed") || 0) || 0));
+        sendJson(res, 200, printAlertSummary(config.testTenantId, { printed }));
+        return;
+      }
       if (method === "GET" && path === "/v1/print-jobs") {
         if (!requireAuth(req, res, config)) return;
         const jobs = listPrintJobs({

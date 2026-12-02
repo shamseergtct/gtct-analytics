@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=cust1" />
+    <link rel="stylesheet" href="/styles.css?v=print3" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
@@ -268,9 +268,8 @@
             <button type="button" id="settle-failed-jobs-btn" class="btn ghost small" hidden>Ignore failed</button>
             <button type="button" id="print-jobs-close" class="btn ghost small" aria-label="Close print jobs">✕</button>
           </div>
-          <p class="muted print-jobs-hint">A mock ticket is a test file. It is not a physical print. Use Ignore / Settle when a printer is down — that clears the badge without printing.</p>
-          <div id="printer-status" class="printer-status"></div>
-          <div id="ticket-cards" class="ticket-cards"></div>
+          <div id="ticket-cards" class="ticket-cards pj-list"></div>
+          <div id="printer-status" class="printer-status pj-printers" aria-label="Printers"></div>
         </aside>
       </section>
     </div>
@@ -902,7 +901,8 @@
 
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=2"></script>
-    <script type="module" src="/app.js?v=cust1"></script>
+    <script defer src="/print-alert.js?v=1"></script>
+    <script type="module" src="/app.js?v=print3"></script>
       <script defer src="/scroll-nav.js"></script>
   </body>
 </html>

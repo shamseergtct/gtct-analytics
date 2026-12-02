@@ -380,5 +380,10 @@ export function requestReprint(jobId) {
     ts
   );
   recordEvent(db, newJobId, null, "PENDING", `Reprint of ${job.job_id}`);
+  // A failed ticket that was reprinted is handled: the new job carries the print
+  // (and its own failure, if any), so the old one leaves "Needs attention".
+  if (["FAILED", "UNKNOWN", "NEEDS_REVIEW"].includes(job.status)) {
+    confirmJob(job.job_id, `Replaced by reprint ${newJobId}`);
+  }
   return db.prepare(`SELECT * FROM print_jobs WHERE job_id = ?`).get(newJobId);
 }

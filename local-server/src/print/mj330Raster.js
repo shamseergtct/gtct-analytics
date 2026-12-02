@@ -28,7 +28,28 @@ function referenceBarcode(token) {
   return Buffer.concat([Buffer.from([29,118,48,0,bytesPerRow,0,46,0]), ...Array(46).fill(row)]);
 }
 
-export function renderMj330Raster(text) {
+// Characters the MJ330 font does not have: print a close ASCII form instead of
+// failing the whole ticket (order-note chips use " · ", names may carry accents).
+const FALLBACK = new Map([
+  ['\u00b7', '-'], ['\u2022', '-'], ['\u2219', '-'], ['\u00a0', ' '], ['\u2009', ' '], ['\u202f', ' '],
+  ['\u2018', "'"], ['\u2019', "'"], ['\u201a', "'"], ['\u201c', '"'], ['\u201d', '"'], ['\u201e', '"'],
+  ['\u2026', '.'], ['\u2010', '-'], ['\u2011', '-'], ['\u2212', '-'], ['\u00d7', '\u00d7'],
+]);
+
+/** Text the raster font can draw: known look-alikes, accents dropped, anything else "?". */
+export function mj330PrintableText(text) {
+  let out = '';
+  for (const ch of String(text ?? '')) {
+    if (ch === '\n' || alphabet.includes(ch)) { out += ch; continue; }
+    if (FALLBACK.has(ch)) { out += FALLBACK.get(ch); continue; }
+    const plain = ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    out += plain && Array.from(plain).every((c) => alphabet.includes(c)) ? plain : '?';
+  }
+  return out;
+}
+
+export function renderMj330Raster(rawText) {
+  const text = mj330PrintableText(rawText);
   const bands = [];
   let previousWasToken = false;
   for (const [index, source] of text.replace(/\r\n/g, '\n').split('\n').entries()) {
