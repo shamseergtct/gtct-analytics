@@ -98,7 +98,7 @@ function formatAddress(customer) {
     addr.buildingNumber ? `Bldg ${addr.buildingNumber}` : "",
     addr.flatNumber ? `Flat ${addr.flatNumber}` : "",
     addr.roadNumber ? `Road ${addr.roadNumber}` : "",
-    addr.blockNumber ? `Block ${addr.blockNumber}` : "",
+    addr.blockNumber ? `Block ${addr.blockNumber}` : "No block",
     addr.addressNote || "",
     addr.phone || (addr === customer ? customer.addressPhone : "") || "",
   ]
@@ -213,7 +213,7 @@ function addressLine(addr) {
     addr.buildingNumber ? `Bldg ${addr.buildingNumber}` : "",
     addr.flatNumber ? `Flat ${addr.flatNumber}` : "",
     addr.roadNumber ? `Road ${addr.roadNumber}` : "",
-    addr.blockNumber ? `Block ${addr.blockNumber}` : "",
+    addr.blockNumber ? `Block ${addr.blockNumber}` : "No block",
     addr.addressNote || "",
     addr.phone ? `Tel ${addr.phone}` : "",
   ]
@@ -379,11 +379,6 @@ async function saveCustomer(event) {
       return;
     }
     if (state.editingAddressId) {
-      if (!String(address.blockNumber || "").trim()) {
-        err.hidden = false;
-        err.textContent = "Enter a block number for this address.";
-        return;
-      }
       const addrRes = await api(
         `/v1/customers/${encodeURIComponent(state.editingId)}/addresses/${encodeURIComponent(state.editingAddressId)}`,
         { method: "PUT", body: JSON.stringify(address) }
@@ -394,11 +389,6 @@ async function saveCustomer(event) {
         return;
       }
     } else if (addingAddress) {
-      if (!String(address.blockNumber || "").trim()) {
-        err.hidden = false;
-        err.textContent = "Enter a block number for the new address.";
-        return;
-      }
       const addrRes = await api(`/v1/customers/${encodeURIComponent(state.editingId)}/addresses`, {
         method: "POST",
         body: JSON.stringify(address),

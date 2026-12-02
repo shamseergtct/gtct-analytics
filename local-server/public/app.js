@@ -680,7 +680,8 @@ async function applyCallerToOrder(behavior, payload, cartMode = "current") {
   }
   const number = call.international && call.e164 ? call.e164 : call.phone;
   if (customer?.customerId) {
-    selectCustomer(customer);
+    // Called from an address contact number: open that address, not the default.
+    selectCustomer(customer, { preferAddressId: customer.matchedAddressId || "" });
     setStatus(`Caller: ${customer.name || "customer"} · ${number}`);
     return true;
   }
@@ -733,7 +734,7 @@ async function useCallerOnOrder() {
   }
 
   if (customer?.customerId) {
-    selectCustomer(customer);
+    selectCustomer(customer, { preferAddressId: customer.matchedAddressId || "" });
   } else {
     state.fulfillment.customerId = "";
     state.fulfillment.customerName = "";
@@ -5463,6 +5464,7 @@ function commitBlockInput(raw) {
   renderFulfillmentFields();
   renderCart();
   persistActiveCart();
+  if (norm) void saveBlockToSelectedAddress(norm);
 }
 
 function applySuggestedRate(cents) {
@@ -5637,8 +5639,69 @@ function deliveryCustomerCardHtml(f) {
         </label>
       </div>
       <p id="fee-note" class="fee-note fee-note-compact"></p>
+      ${saveBlockRowHtml(f)}
     </div>
   </div>`;
+}
+
+/** Saved address of this order that has no block yet (old / imported address). */
+function selectedAddressWithoutBlock(f = state.fulfillment) {
+  const id = String(f?.addressId || "");
+  if (!id || !f?.customerId) return null;
+  const addr = (state.addressBook || []).find((row) => row.addressId === id);
+  return addr && !String(addr.blockNumber || "").trim() ? addr : null;
+}
+
+function saveBlockPref() {
+  try {
+    return window.localStorage.getItem("gtct.sales.saveBlockToAddress") !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function saveBlockRowHtml(f) {
+  if (!selectedAddressWithoutBlock(f)) return "";
+  const on = saveBlockPref();
+  return `<p class="dl-block-missing-hint">This saved address has no block. Add the block to send this delivery.</p>
+      <label class="dl-save-block">
+        <span>Save block to this address</span>
+        <input id="dl-save-block" type="checkbox" role="switch" ${on ? "checked" : ""} />
+      </label>`;
+}
+
+/** Writes the block the cashier entered onto the saved address (only when it had none). */
+async function saveBlockToSelectedAddress(block) {
+  const f = state.fulfillment;
+  const addr = selectedAddressWithoutBlock(f);
+  if (!addr || !block || !saveBlockPref()) return;
+  const customerId = f.customerId;
+  const res = await api(
+    `/v1/customers/${encodeURIComponent(customerId)}/addresses/${encodeURIComponent(addr.addressId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        label: addr.label || "",
+        buildingNumber: addr.buildingNumber || "",
+        roadNumber: addr.roadNumber || "",
+        flatNumber: addr.flatNumber || "",
+        blockNumber: block,
+        addressNote: addr.addressNote || "",
+        addressPhone: addr.phone || addr.addressPhone || "",
+      }),
+    }
+  );
+  if (!res.ok) {
+    showToast(res.json?.error || "Block not saved to the address (this order still uses it).");
+    return;
+  }
+  // Same customer still on this order: refresh the address book from the saved copy.
+  if (state.fulfillment.customerId === customerId && res.json?.customer) {
+    state.addressBook = activeAddresses(res.json.customer);
+  }
+  showToast(`Block ${block} saved to ${addr.label || "the address"}`);
+  renderFulfillmentFields();
+  persistActiveCart();
 }
 
 /** Display-only address line; skips label when it duplicates building number. */
@@ -5789,11 +5852,12 @@ function closeAddressPickerIfOpen() {
 }
 
 /** After customer select: only ask for address when delivery has none or several to choose. */
-function finishCustomerSelection({ stayInPicker = false } = {}) {
+function finishCustomerSelection({ stayInPicker = false, addressChosen = false } = {}) {
   const delivery = selectedOrderType()?.behavior === "DELIVERY";
   const count = (state.addressBook || []).length;
-  // Delivery with 0 addresses (must add) or 2+ (must choose) — keep the address step.
-  if (delivery && count !== 1) {
+  // Delivery with 0 addresses (must add) or 2+ (must choose) — keep the address step,
+  // unless the address is already known (caller rang from that address's number).
+  if (delivery && count !== 1 && !addressChosen) {
     void openAddressPicker("address");
     return;
   }
@@ -5807,7 +5871,7 @@ function finishCustomerSelection({ stayInPicker = false } = {}) {
   }
 }
 
-function selectCustomer(customer, { stayInPicker = false } = {}) {
+function selectCustomer(customer, { stayInPicker = false, preferAddressId = "" } = {}) {
   const customerId = selectedCustomerId(customer);
   if (!customerId) return;
   const phone = customerContactPhone(customer);
@@ -5822,7 +5886,10 @@ function selectCustomer(customer, { stayInPicker = false } = {}) {
   state.fulfillment.customerPhone = phone;
   state.fulfillment.customerCode = customer.customerCode || "";
   normalizeFulfillmentCustomerFields();
-  applySavedAddress(preferredAddress(customer));
+  const preferred = preferAddressId
+    ? state.addressBook.find((row) => row.addressId === preferAddressId) || null
+    : null;
+  applySavedAddress(preferred || preferredAddress(customer));
   state._customerCardExpanded = false;
   const pickerSearch = $("picker-cust-search");
   if (pickerSearch) pickerSearch.value = "";
@@ -5837,7 +5904,7 @@ function selectCustomer(customer, { stayInPicker = false } = {}) {
   renderFulfillmentFields();
   renderCart();
   persistActiveCart();
-  finishCustomerSelection({ stayInPicker });
+  finishCustomerSelection({ stayInPicker, addressChosen: Boolean(preferred) });
 }
 
 function clearSelectedCustomer() {
@@ -6522,6 +6589,13 @@ function renderFulfillmentFields() {
       renderFulfillmentFields();
     });
     const block = $("dl-block");
+    $("dl-save-block")?.addEventListener("change", (event) => {
+      try {
+        window.localStorage.setItem("gtct.sales.saveBlockToAddress", event.target.checked ? "1" : "0");
+      } catch {
+        /* private mode */
+      }
+    });
     block?.addEventListener("change", () => commitBlockInput(block.value));
     block?.addEventListener("blur", () => commitBlockInput(block.value));
     $("dl-charge")?.addEventListener("input", (event) => {

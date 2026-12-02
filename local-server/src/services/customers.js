@@ -41,6 +41,46 @@ function parseOptionalPhone(value, label = "Address contact number") {
   return parsePhone(phone).phone;
 }
 
+/**
+ * Caller ID on a saved address contact number. Returns the customer with
+ * matchedBy "address" and matchedAddressId so Sales opens that address.
+ */
+function findCustomerByAddressPhone(shopId, phone, key, cc) {
+  const tail = String(key || "").slice(-7);
+  if (tail.length < 7) return null;
+  const rows = getDb()
+    .prepare(
+      `SELECT a.address_id, a.customer_id, a.phone
+       FROM shop_customer_addresses a
+       JOIN shop_customers c ON c.shop_id = a.shop_id AND c.customer_id = a.customer_id
+       WHERE a.shop_id = ? AND a.is_active = 1 AND a.phone != ''
+         AND replace(replace(replace(replace(replace(a.phone, ' ', ''), '-', ''), '+', ''), '(', ''), ')', '') LIKE ?
+       ORDER BY a.updated_at DESC
+       LIMIT 20`
+    )
+    .all(shopId, `%${tail}`);
+  if (!rows.length) return null;
+  const incoming = new Set(phoneVariants(phone, cc));
+  const hit = rows.find((r) => {
+    const digits = String(r.phone || "").replace(/\D/g, "").replace(/^00/, "");
+    if (digits === key) return true;
+    if (cc) return phoneVariants(r.phone, cc).some((v) => incoming.has(v));
+    const a = digits.replace(/^0+/, "");
+    const b = String(key).replace(/^0+/, "");
+    const shorter = a.length <= b.length ? a : b;
+    return shorter.length >= 7 && (a.endsWith(b) || b.endsWith(a));
+  });
+  if (!hit) return null;
+  const row = customerRow(shopId, hit.customer_id);
+  if (!row) return null;
+  return {
+    ...mapCustomer(row, listAddressRows(shopId, row.customer_id)),
+    matchedBy: "address",
+    matchedAddressId: hit.address_id,
+    matchedPhone: hit.phone,
+  };
+}
+
 function mapAddress(row) {
   if (!row) return null;
   return {
@@ -336,6 +376,10 @@ export function findCustomerByPhone(shopId, phone) {
     const row = matches[0];
     return mapCustomer(row, listAddressRows(shopId, row.customer_id));
   }
+  // Not a customer's main number: maybe the contact number of one of their
+  // saved addresses (second number, other house / office).
+  const viaAddress = findCustomerByAddressPhone(shopId, phone, key, cc);
+  if (viaAddress) return viaAddress;
   if (cc) return null;
   // No dialling code known: old suffix rule (shorter number of 7+ digits at the end).
   const loose = rows.filter((row) => {
@@ -418,7 +462,9 @@ function readAddressInput(input, { labelFallback = "Home", allowPhoneField = tru
     ? input.addressPhone ?? input.addressContactPhone ?? input.phone ?? ""
     : input.addressPhone ?? input.addressContactPhone ?? "";
   const phone = parseOptionalPhone(rawAddressPhone, "Address contact number");
-  const blockNumber = normalizeBlockNumber(input.blockNumber);
+  // Block is optional on a saved address (older addresses, imported lists): Sales asks
+  // for it when a delivery uses the address. When given, it must be a valid block.
+  const blockNumber = String(input.blockNumber ?? "").trim() ? normalizeBlockNumber(input.blockNumber) : "";
   let label = clipText(input.label, 40, "Address label");
   if (!label) label = labelFallback;
   return { label, buildingNumber, roadNumber, flatNumber, blockNumber, addressNote, phone };
@@ -481,8 +527,9 @@ export function createCustomer(shopId, input = {}) {
   const { phone, phoneKey } = parsePhone(input.phone);
   const existing = phoneOwner(shopId, phoneKey);
   if (existing) duplicatePhone(existing);
-  const withAddress = addressProvided(input);
-  // Do not treat customer `phone` as the address contact on create.
+  // Do not treat customer `phone` as the address contact on create
+  // (name + phone only must create a customer without an address).
+  const withAddress = addressProvided({ ...input, phone: "" });
   const fields = withAddress
     ? readAddressInput(input, { labelFallback: "Home", allowPhoneField: false })
     : null;

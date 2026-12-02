@@ -34,7 +34,9 @@
 .gtct-caller-bar button.gcb-primary{background:#1e3a8a;border-color:#1e3a8a;color:#fff}
 .gtct-caller-bar button.gcb-x{min-width:40px;padding:6px 10px}
 .gtct-caller-bar input{min-height:40px;padding:6px 10px;border-radius:10px;border:1px solid rgba(0,0,0,.25);font:inherit;width:180px}
-.gtct-caller-bar .gcb-err{color:#b91c1c;font-size:.85rem}`;
+.gtct-caller-bar .gcb-err{color:#b91c1c;font-size:.85rem}
+.gtct-caller-bar .gcb-second{background:#dbeafe;color:#1e3a8a}
+.gtct-caller-bar .gcb-addr{opacity:1;font-weight:700}`;
 
   const $ = (sel, root = bar) => root.querySelector(sel);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -88,12 +90,25 @@
       .filter(Boolean).join(" · ");
   }
 
+  /** Address shown for the caller: the one whose contact number rang, else the default. */
+  function callerAddressHtml(c) {
+    if (!c) return "";
+    if (c.matchedBy === "address" && c.matchedAddressId) {
+      const a = (c.addresses || []).find((row) => row.addressId === c.matchedAddressId);
+      const line = a ? [a.label, addressLine(a) || "No block"].filter(Boolean).join(": ") : "";
+      return `<span class="gcb-tag gcb-second">2nd number</span>
+        ${line ? `<span class="gcb-meta gcb-addr">${esc(line)}</span>` : ""}
+        ${c.phone ? `<span class="gcb-meta">main ${esc(c.phone)}</span>` : ""}`;
+    }
+    return addressLine(c) ? `<span class="gcb-meta">${esc(addressLine(c))}</span>` : "";
+  }
+
   function render() {
     if (!bar) return;
     // Redraw only when something changed: rebuilding the buttons every second
     // would swallow a tap that lands mid-redraw.
     const key = JSON.stringify([mode, pendingBehavior, payload?.call?.receivedAt || "", payload?.call?.phone || "",
-      payload?.customer?.customerId || "", payload?.customer?.name || ""]);
+      payload?.customer?.customerId || "", payload?.customer?.name || "", payload?.customer?.matchedAddressId || ""]);
     if (key === shownKey && !bar.hidden) return;
     shownKey = key;
     if (mode === "manual") {
@@ -122,7 +137,7 @@
         <span class="gcb-name">${esc(c ? c.name || "Saved customer" : "New caller")}</span>
         <span class="gcb-phone">${esc(phone)}</span>
         ${call.international ? '<span class="gcb-tag">International</span>' : ""}
-        ${c && addressLine(c) ? `<span class="gcb-meta">${esc(addressLine(c))}</span>` : ""}
+        ${callerAddressHtml(c)}
       </div>`;
     if (mode === "prompt") {
       const label = pendingBehavior === "DELIVERY" ? "Delivery" : "Takeaway";
