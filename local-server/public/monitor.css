@@ -1066,3 +1066,6 @@
 .ra-clear { border: 0; background: none; padding: 4px 2px; color: #0b539e; font: inherit; font-size: .85rem; font-weight: 700; cursor: pointer; text-decoration: underline; }
 .ra-actions .ra-unselect { flex: 0 0 auto; }
 .ra-actions .ra-unselect[hidden] { display: none; }
+.ra-order-chip .ra-chip-name { max-width: 13ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ra-order-chip .ra-chip-block { color: #5b6b7c; font-size: .8rem; white-space: nowrap; }
+.ra-order-chip.is-on .ra-chip-block { color: #185fa5; }

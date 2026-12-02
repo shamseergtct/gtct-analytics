@@ -181,7 +181,8 @@ export async function openRiderAssign(opts) {
     const list = selectedOrders();
     const total = list.reduce((n, o) => n + Number(o.totalCents || 0), 0);
     const tokens = list.map((o) => tokenText(o).replace(/^Token /, "")).join(", ");
-    sub.textContent = `${list.length === 1 ? tokenText(list[0]) : `Tokens ${tokens}`} · ${list.length} order${list.length === 1 ? "" : "s"} · ${money(order, total)}`;
+    const firstName = list.length === 1 ? String(list[0].customerName || "").trim() : "";
+    sub.textContent = `${list.length === 1 ? tokenText(list[0]) : `Tokens ${tokens}`}${firstName ? ` · ${firstName}` : ""} · ${list.length} order${list.length === 1 ? "" : "s"} · ${money(order, total)}`;
     if (changing) sub.textContent += ` · now with ${order.deliveryBoyName}`;
     go.textContent = chosen
       ? `Give ${list.length} order${list.length === 1 ? "" : "s"} to ${chosen.name}`
@@ -216,8 +217,13 @@ export async function openRiderAssign(opts) {
       chip.classList.toggle("is-on", on);
       chip.setAttribute("aria-pressed", on ? "true" : "false");
       chip.append(el("b", "", tokenText(o).replace(/^Token /, "#")));
-      const where = blockOf(o) ? `Block ${blockOf(o)}` : o.customerName || "";
-      if (where) chip.append(el("span", "", where));
+      const name = String(o.customerName || "").trim();
+      if (name) {
+        const nm = el("span", "ra-chip-name", name);
+        nm.title = name;
+        chip.append(nm);
+      }
+      if (blockOf(o)) chip.append(el("span", "ra-chip-block", `Blk ${blockOf(o)}`));
       if (block && blockOf(o) === block) chip.classList.add("is-near");
       chip.addEventListener("click", () => {
         if (selected.has(o.orderId)) selected.delete(o.orderId);
