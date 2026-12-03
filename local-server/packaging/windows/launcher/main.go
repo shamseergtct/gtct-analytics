@@ -112,15 +112,42 @@ func runHost() {
 		// Already running — success for Scheduled Task restarts.
 		os.Exit(0)
 	}
-	// Long-lived host: if the LAN address changes (new router / Wi-Fi) or the
-	// network comes back, hostCycle returns true and we start again on the
-	// current address. Returns only when the node server itself exits.
+	// Keep the PC awake while the restaurant host runs (no sleep / hibernate).
+	keepAwake()
+	// Always-on host: whenever the node server stops (crash, LAN address change,
+	// network back) start it again. Never give up; slow down only if it keeps
+	// failing right after start.
+	quickFails := 0
 	for {
-		if !hostCycle() {
-			return
+		started := time.Now()
+		_ = hostCycle()
+		if time.Since(started) < 60*time.Second {
+			quickFails++
+		} else {
+			quickFails = 0
 		}
-		time.Sleep(2 * time.Second)
+		wait := 3 * time.Second
+		if quickFails >= 5 {
+			wait = 60 * time.Second
+		} else if quickFails >= 2 {
+			wait = 15 * time.Second
+		}
+		time.Sleep(wait)
 	}
+}
+
+// keepAwake tells Windows the system is in use so it does not sleep while the
+// host runs (the screen can still turn off).
+func keepAwake() {
+	go func() {
+		runtime.LockOSThread()
+		const esContinuous = 0x80000000
+		const esSystemRequired = 0x00000001
+		for {
+			procSetThreadExecutionState.Call(uintptr(esContinuous | esSystemRequired))
+			time.Sleep(60 * time.Second)
+		}
+	}()
 }
 
 // hostCycle runs one server lifetime. It returns true when the host should be
@@ -209,7 +236,9 @@ func hostCycle() bool {
 		os.Exit(0)
 	}
 	if err := tryListen(host, port); err != nil {
-		hostFatal(fmt.Sprintf("Cannot listen on %s:%d.\n%v", host, port, err))
+		// Port still held (old server closing) — try again shortly.
+		logf("Cannot listen on %s:%d yet (%v); retrying", host, port, err)
+		return true
 	}
 
 	env := os.Environ()
@@ -240,7 +269,8 @@ func hostCycle() bool {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
-		hostFatal("Could not start the restaurant server:\n" + err.Error())
+		logf("Could not start the restaurant server: %v; retrying", err)
+		return true
 	}
 	logf("Started node pid=%d host=%s port=%d lan=%v", cmd.Process.Pid, host, port, useLAN)
 
@@ -249,9 +279,11 @@ func hostCycle() bool {
 		// Also expose loopback-friendly URL for local browser when possible.
 		// Health is on the LAN bind address.
 	}
-	if !waitHealthy(base+"/health", 60*time.Second) {
+	if !waitHealthy(base+"/health", 90*time.Second) {
+		logf("Server did not become ready in 90s; restarting it")
 		_ = cmd.Process.Kill()
-		hostFatal("The restaurant server did not become ready. See host.log.")
+		_, _ = cmd.Process.Wait()
+		return true
 	}
 
 	prefs = prefsWithURL(prefs, base, host, lanHostname, lanEnabled)
@@ -269,8 +301,8 @@ func hostCycle() bool {
 	for {
 		select {
 		case <-done:
-			logf("Node process exited")
-			return false
+			logf("Node process exited; starting it again")
+			return true
 		case <-ticker.C:
 			if useLAN && !ipOnThisPC(host) {
 				logf("LAN address %s is gone; restarting on the current address", host)
@@ -714,6 +746,7 @@ var (
 	procCreateMutexW   = modKernel32.NewProc("CreateMutexW")
 	procMessageBoxW    = modUser32.NewProc("MessageBoxW")
 	procGetLastError   = modKernel32.NewProc("GetLastError")
+	procSetThreadExecutionState = modKernel32.NewProc("SetThreadExecutionState")
 	errorAlreadyExists = uintptr(183)
 	mutexHandle        uintptr
 )

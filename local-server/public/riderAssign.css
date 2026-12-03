@@ -1,0 +1,110 @@
+/* Assign rider dialog (shared by Orders and Sales). Copy of the ra-* rules in monitor.css. */
+.ra-dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  width: min(560px, 94vw);
+  max-width: min(560px, 94vw);
+  max-height: 88vh;
+  margin: auto;
+}
+.ra-dialog::backdrop { background: rgba(15, 22, 33, 0.45); }
+.ra-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 88vh;
+  background: #fff;
+  color: #0c2144;
+  border: 1px solid #dce6f2;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 16px 40px rgba(15, 22, 33, 0.18);
+}
+.ra-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid #eef2f7;
+}
+.ra-title { margin: 0; font-size: 1.15rem; font-weight: 800; }
+.ra-sub { margin: 3px 0 0; color: #5b6b7c; font-size: .88rem; }
+.ra-close { width: 40px; height: 40px; min-height: 40px; padding: 0; flex: 0 0 auto; }
+.ra-body { padding: 12px 16px; overflow: auto; display: grid; gap: 10px; }
+.ra-label { margin: 0 0 6px; font-size: .78rem; font-weight: 700; color: #5b6b7c; text-transform: uppercase; letter-spacing: .03em; }
+.ra-order-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ra-order-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid #d7e0ea;
+  border-radius: 999px;
+  background: #fff;
+  color: #142033;
+  font: inherit;
+  font-size: .85rem;
+  cursor: pointer;
+}
+.ra-order-chip.is-near { border-style: dashed; border-color: #85b7eb; }
+.ra-order-chip.is-on { background: #e6f1fb; border: 1px solid #0b539e; color: #0c447c; }
+.ra-order-chip.is-on::before { content: "✓"; font-weight: 800; }
+.ra-find-input { width: 100%; min-height: 42px; }
+.ra-riders { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.ra-rider {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  text-align: left;
+  min-height: 62px;
+  padding: 8px 10px;
+  border: 1px solid #d7e0ea;
+  border-radius: 10px;
+  background: #fff;
+  color: #142033;
+  font: inherit;
+  cursor: pointer;
+}
+.ra-rider:hover { border-color: #85b7eb; }
+.ra-rider.is-on { border: 2px solid #0b539e; background: #f3f8fe; padding: 7px 9px; }
+.ra-rider.is-current { opacity: .6; cursor: default; }
+.ra-rider-name { font-weight: 800; font-size: .98rem; }
+.ra-rider-meta { font-size: .8rem; color: #b54708; }
+.ra-rider-meta.is-free { color: #027a48; }
+.ra-rider-tag { font-size: .7rem; color: #5b6b7c; }
+.ra-empty { margin: 0; color: #5b6b7c; font-size: .9rem; }
+.ra-error { margin: 0; color: #b42318; font-size: .88rem; font-weight: 600; }
+.ra-foot {
+  display: grid;
+  gap: 10px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid #eef2f7;
+}
+.ra-print { display: flex; justify-content: space-between; align-items: center; font-size: .92rem; }
+.ra-actions { display: flex; gap: 8px; }
+.ra-actions .btn { min-height: 46px; flex: 1 1 auto; }
+.ra-go.is-waiting { opacity: .75; }
+@media (max-width: 640px) {
+  .ra-dialog { width: 100vw; max-width: 100vw; margin: 0; }
+  .ra-dialog[open] { position: fixed; left: 0; right: 0; bottom: 0; top: auto; }
+  .ra-panel { border-radius: 16px 16px 0 0; }
+}
+.ra-print input { appearance: none; -webkit-appearance: none; width: 44px; height: 26px; border-radius: 99px; background: #cfd8e3; position: relative; margin: 0; cursor: pointer; transition: background .15s; flex: 0 0 auto; }
+.ra-print input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .15s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+.ra-print input:checked { background: #027a48; }
+.ra-print input:checked::after { left: 21px; }
+.ra-more { min-height: 36px; padding: 4px 12px; border-radius: 999px; border: 1px dashed #b4c3d4; background: #fff; color: #0b539e; font: inherit; font-size: .85rem; font-weight: 700; cursor: pointer; }
+.ra-find-input { box-sizing: border-box; padding: 0 12px; border: 1px solid #d7e0ea; border-radius: 10px; font: inherit; font-size: 1rem; background: #fff; color: #142033; }
+.ra-find-input:focus { outline: 2px solid #378add; outline-offset: 1px; border-color: #378add; }
+.ra-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.ra-label-row .ra-label { margin: 0; }
+.ra-clear { border: 0; background: none; padding: 4px 2px; color: #0b539e; font: inherit; font-size: .85rem; font-weight: 700; cursor: pointer; text-decoration: underline; }
+.ra-actions .ra-unselect { flex: 0 0 auto; }
+.ra-actions .ra-unselect[hidden] { display: none; }
+.ra-order-chip .ra-chip-name { max-width: 13ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ra-order-chip .ra-chip-block { color: #5b6b7c; font-size: .8rem; white-space: nowrap; }
+.ra-order-chip.is-on .ra-chip-block { color: #185fa5; }
+.ra-print.is-off { opacity: .5; }
+.ra-print.is-off input { cursor: not-allowed; }

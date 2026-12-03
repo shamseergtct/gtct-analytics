@@ -1,0 +1,57 @@
+/* Same top bar on every page (Sales included): same sizes, always one line. */
+.has-top-tools header.topbar { flex-wrap: nowrap; min-height: 60px; padding-top: 0.45rem; padding-bottom: 0.45rem; }
+.has-top-tools header.topbar .topbar-actions { flex-wrap: nowrap; min-width: 0; gap: 0.4rem; }
+.has-top-tools header.topbar > :first-child { flex-shrink: 0; }
+.has-top-tools header.topbar h1 { margin: 0; white-space: nowrap; line-height: 1.15; font-size: 1.3rem; }
+.has-top-tools header.topbar .brand-inline { margin: 0; font-size: 0.72rem; }
+.has-top-tools header.topbar .page-desc { display: none; }
+
+/* One control height, one text size. */
+.has-top-tools header.topbar :is(.shift-chip, .caller-id-btn, .pending-payments-btn, .nav-menu-label-btn, .nav-account-btn, .page-nav-btn) {
+  box-sizing: border-box; height: 40px; min-height: 40px; font-size: 0.84rem; white-space: nowrap;
+}
+.has-top-tools header.topbar .nav-link { min-height: 36px; font-size: 0.84rem; white-space: nowrap; }
+.has-top-tools header.topbar .print-jobs-btn { box-sizing: border-box; width: 40px; height: 40px; flex-shrink: 0; }
+.has-top-tools header.topbar .scroll-nav { height: 40px; flex-shrink: 0; }
+.has-top-tools header.topbar .scroll-nav-btn { min-height: 38px; height: 38px; }
+.has-top-tools header.topbar .shift-chip { padding: 0 0.8rem; display: inline-flex; align-items: center; }
+.has-top-tools header.topbar .caller-id-btn { padding: 0 0.8rem; font-size: 0.84rem; }
+.has-top-tools header.topbar .pending-payments-btn { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; }
+.has-top-tools header.topbar .pending-payments-btn[hidden] { display: none !important; }
+.has-top-tools header.topbar .shift-chip.is-stale { border-color: #f79009; background: #fffaeb; color: #93370d; }
+.unpaid-count-badge {
+  display: inline-flex; min-width: 1.15rem; padding: 0 0.3rem; border-radius: 999px; background: #9a3412; color: #fff;
+  font-size: 0.72rem; line-height: 1.15rem; justify-content: center;
+}
+.unpaid-count-badge[hidden] { display: none !important; }
+
+.tt-tools { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; flex-shrink: 0; }
+.tt-tools a { text-decoration: none; }
+.tt-tools .tt-print { display: inline-flex !important; }
+.tt-quick { display: none; }
+.tt-quick .tt-quick-link { display: block; width: 100%; text-align: left; border: 0; background: none; font: inherit; cursor: pointer; }
+.tt-quick .tt-quick-link[hidden] { display: none; }
+
+/* Fit step 1: TEST badge, currency pill and UP/DOWN words go (arrows stay). */
+.tt-fit-1.has-top-tools header.topbar .test-badge,
+.tt-fit-1.has-top-tools header.topbar .cash-test-badge,
+.tt-fit-1.has-top-tools header.topbar .pill,
+.tt-fit-1.has-top-tools header.topbar .scroll-nav-label { display: none !important; }
+.tt-fit-1.has-top-tools header.topbar .page-nav-btn span { display: none; }
+/* Fit step 2: shorter Shift chip (date stays, the rest is cut with …). */
+.tt-fit-2.has-top-tools header.topbar .shift-chip > span { display: inline-block; max-width: 9.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Fit step 3: Caller moves into Menu. */
+.tt-fit-3.has-top-tools header.topbar [data-tt-key="caller"]:not(.tt-force-show) { display: none !important; }
+/* Fit step 4: Shift and Unpaid move into Menu too. */
+.tt-fit-4.has-top-tools header.topbar .tt-collapsible:not(.tt-force-show) { display: none !important; }
+.tt-fit-3.has-top-tools .tt-quick { display: block; border-bottom: 1px solid var(--line, #e4e9f0); margin-bottom: 4px; padding-bottom: 4px; }
+.has-top-tools .tt-quick .tt-quick-link:is([data-mirror="shift"], [data-mirror="unpaid"]) { display: none; }
+.tt-fit-4.has-top-tools .tt-quick .tt-quick-link:is([data-mirror="shift"], [data-mirror="unpaid"]):not([hidden]) { display: block; }
+/* Fit step 5: smaller title. */
+.tt-fit-5.has-top-tools header.topbar h1 { font-size: 1.05rem; }
+.tt-fit-5.has-top-tools header.topbar .brand-inline { display: none; }
+/* Find order button: icon + "Find"; label hides when the bar is tight */
+.tt-find { gap: 0.3rem; font-weight: 700; }
+.tt-fit-1 .tt-find-label { display: none; }
+.tt-find { display: inline-flex !important; align-items: center; white-space: nowrap; }
+.tt-find svg { flex: 0 0 auto; display: block; }

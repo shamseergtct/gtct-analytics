@@ -567,6 +567,7 @@ export function listPendingPayments(shopId) {
     tokenNumber: row.token_number == null ? null : Number(row.token_number),
     businessDate: row.business_date || "",
     customerName: row.customer_name || "",
+    customerId: row.customer_id || "",
     customerCode: customerCodeFor(shopId, row.customer_id),
     customerPhone: row.customer_phone || "",
     orderTypeId: row.order_type_id || "",

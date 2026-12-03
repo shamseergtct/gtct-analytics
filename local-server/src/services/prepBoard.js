@@ -131,22 +131,47 @@ function removedPrepLines(previous, current) {
   return removed;
 }
 
-function loadStationLines(db, shopId, stationId, orderId = "") {
-  const rows = db
-    .prepare(
-      `SELECT o.order_id, o.order_number, o.token_number, o.order_type_name, o.order_type,
+const STATION_LINE_COLUMNS = `o.order_id, o.order_number, o.token_number, o.order_type_name, o.order_type,
               o.fulfillment_behavior, o.destination, o.customer_name, o.customer_phone,
               o.table_number, o.vehicle_number, o.parking_location,
               o.block_number, o.building_number, o.road_number, o.address_note,
               o.created_at, o.updated_at,
-              l.line_id, l.item_id, l.item_name, l.quantity, l.variant_name, l.line_index
-       FROM orders o
-       JOIN order_lines l ON l.order_id = o.order_id
-       WHERE o.tenant_id = ? AND o.status = 'OPEN' AND l.station_id = ?
-         AND (? = '' OR o.order_id = ?)
-       ORDER BY o.created_at, l.line_index`
-    )
-    .all(shopId, stationId, orderId, orderId);
+              l.line_id, l.item_id, l.item_name, l.quantity, l.variant_name, l.line_index`;
+
+/**
+ * Station lines of open orders.
+ * - orderId given: that one order only (indexed lookup — used for every order on
+ *   the Orders board, so it must not scan the whole order history).
+ * - finishedBefore given (Prep board): skip tickets already FINISHED before that
+ *   time and not edited since. ticketView/filters still decide what is shown;
+ *   this only keeps the database from reading months of finished tickets.
+ */
+function loadStationLines(db, shopId, stationId, orderId = "", finishedBefore = "") {
+  const rows = orderId
+    ? db
+        .prepare(
+          `SELECT ${STATION_LINE_COLUMNS}
+           FROM orders o
+           JOIN order_lines l ON l.order_id = o.order_id
+           WHERE o.order_id = ? AND o.tenant_id = ? AND o.status = 'OPEN' AND l.station_id = ?
+           ORDER BY o.created_at, l.line_index`
+        )
+        .all(orderId, shopId, stationId)
+    : db
+        .prepare(
+          `SELECT ${STATION_LINE_COLUMNS}
+           FROM orders o
+           JOIN order_lines l ON l.order_id = o.order_id
+           LEFT JOIN station_prep_tickets t
+             ON t.shop_id = o.tenant_id AND t.order_id = o.order_id AND t.station_id = l.station_id
+           WHERE o.tenant_id = ? AND o.status = 'OPEN' AND l.station_id = ?
+             AND NOT (
+               ? <> '' AND t.status = 'FINISHED' AND COALESCE(t.finished_at, '') <> ''
+               AND t.finished_at < ? AND o.updated_at <= t.updated_at
+             )
+           ORDER BY o.created_at, l.line_index`
+        )
+        .all(shopId, stationId, finishedBefore, finishedBefore);
   const instructions = db.prepare(
     `SELECT label FROM order_line_instructions WHERE line_id = ? ORDER BY sort_index`
   );
@@ -242,7 +267,6 @@ export function listPrepBoard(shopId, stationId, allowedStationIds = null) {
     return { station: null, stations, tickets: [] };
   }
   const db = getDb();
-  const orders = loadStationLines(db, shopId, selected.station_id);
   const storedRows = db
     .prepare(
       `SELECT * FROM station_prep_tickets WHERE shop_id = ? AND station_id = ?`
@@ -262,6 +286,7 @@ export function listPrepBoard(shopId, stationId, allowedStationIds = null) {
   if (openShift?.opened_at && (!dayStart || openShift.opened_at < dayStart)) {
     dayStart = openShift.opened_at;
   }
+  const orders = loadStationLines(db, shopId, selected.station_id, "", dayStart);
   const backfill = db.prepare(
     `UPDATE station_prep_tickets
      SET lines_snapshot_json = ?

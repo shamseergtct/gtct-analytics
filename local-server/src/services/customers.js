@@ -236,9 +236,10 @@ export function getCustomerAddress(shopId, customerId, addressId) {
   return mapAddress(row);
 }
 
-export function searchCustomers(shopId, query) {
+export function searchCustomers(shopId, query, { by = "" } = {}) {
   const q = String(query ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
   if (!q) return [];
+  if (by === "phone" || by === "name") return searchCustomersBy(shopId, q, by);
   const codeNo = parseCustomerCode(q) ?? -1;
   const digits = q.replace(/\D/g, "");
   const key = digits.startsWith("00") ? digits.slice(2) : digits;
@@ -260,6 +261,110 @@ export function searchCustomers(shopId, query) {
     shopId,
     rows.map((row) => row.customer_id)
   );
+  return rows.map((row) => mapCustomer(row, grouped.get(row.customer_id) || []));
+}
+
+/**
+ * Sales search with two boxes. "phone": main number, an address contact number
+ * (second number) or the C-number. "name": the name only (many names are
+ * building numbers, so a number typed here must not match phones).
+ */
+function searchCustomersBy(shopId, q, by) {
+  const db = getDb();
+  let rows;
+  if (by === "name") {
+    // Name only — customer number and phone are searched in the phone box.
+    rows = db
+      .prepare(
+        `SELECT * FROM shop_customers WHERE shop_id = ? AND name LIKE ? ESCAPE '\\'
+         ORDER BY (lower(name) = lower(?)) DESC, (name LIKE ? ESCAPE '\\') DESC, name COLLATE NOCASE
+         LIMIT 15`
+      )
+      .all(shopId, likeContains(q), q, `${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`);
+    // Building number (exact), optionally narrowed by block: "1930" or "1930 363".
+    const bm = q.match(/^\s*(\d+[a-z]?)(?:\s*[\s,\/]\s*(\d+))?\s*$/i);
+    if (bm) {
+      const building = bm[1].toLowerCase();
+      const block = bm[2] || "";
+      const hits = db
+        .prepare(
+          `SELECT a.customer_id, a.address_id FROM shop_customer_addresses a
+           JOIN shop_customers c ON c.shop_id = a.shop_id AND c.customer_id = a.customer_id
+           WHERE a.shop_id = ? AND a.is_active = 1
+             AND lower(trim(a.building_number)) = ?
+             AND (? = '' OR ltrim(trim(a.block_number), '0') = ltrim(?, '0'))
+           ORDER BY c.updated_at DESC
+           LIMIT 30`
+        )
+        .all(shopId, building, block, block);
+      if (hits.length) {
+        const byName = new Map(rows.map((row) => [row.customer_id, row]));
+        const out = [];
+        const seen = new Set();
+        const custStmt = db.prepare(`SELECT * FROM shop_customers WHERE shop_id = ? AND customer_id = ?`);
+        // Name matches first, then building matches (one row per matching address).
+        for (const row of rows) {
+          if (!hits.some((h) => h.customer_id === row.customer_id)) {
+            out.push({ row, matchedAddressId: "" });
+            seen.add(row.customer_id);
+          }
+        }
+        for (const h of hits) {
+          const key = `${h.customer_id}|${h.address_id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const row = byName.get(h.customer_id) || custStmt.get(shopId, h.customer_id);
+          if (row) out.push({ row, matchedAddressId: h.address_id });
+        }
+        const picked = out.slice(0, 20);
+        const grouped = addressesByCustomer(shopId, [...new Set(picked.map((p) => p.row.customer_id))]);
+        return picked.map(({ row, matchedAddressId }) => {
+          const addrs = grouped.get(row.customer_id) || [];
+          const customer = mapCustomer(row, addrs);
+          if (!matchedAddressId) return customer;
+          const a = customer.addresses.find((x) => x.addressId === matchedAddressId);
+          if (!a) return customer;
+          return {
+            ...customer,
+            matchedBy: "building",
+            matchedAddressId,
+            buildingNumber: a.buildingNumber,
+            roadNumber: a.roadNumber,
+            flatNumber: a.flatNumber,
+            blockNumber: a.blockNumber,
+            addressNote: a.addressNote,
+            addressPhone: a.phone,
+            addressId: a.addressId,
+          };
+        });
+      }
+    }
+  } else {
+    const codeNo = parseCustomerCode(q) ?? -1;
+    // "C-00072" is a customer number, not part of a phone.
+    const digits = /^c/i.test(q) ? "" : q.replace(/\D/g, "");
+    const key = digits.startsWith("00") ? digits.slice(2) : digits;
+    if (!key && codeNo < 0) return [];
+    const like = key ? `%${key}%` : "";
+    rows = db
+      .prepare(
+        `SELECT * FROM shop_customers c
+         WHERE c.shop_id = ?
+           AND (
+             c.customer_no = ?
+             OR (? != '' AND c.phone_key LIKE ?)
+             OR (? != '' AND EXISTS (
+               SELECT 1 FROM shop_customer_addresses a
+               WHERE a.shop_id = c.shop_id AND a.customer_id = c.customer_id AND a.is_active = 1
+                 AND a.phone != ''
+                 AND replace(replace(replace(replace(replace(a.phone, ' ', ''), '-', ''), '+', ''), '(', ''), ')', '') LIKE ?))
+           )
+         ORDER BY (c.customer_no = ?) DESC, (c.phone_key = ?) DESC, (c.phone_key LIKE ?) DESC, c.updated_at DESC
+         LIMIT 15`
+      )
+      .all(shopId, codeNo, key, like, key, like, codeNo, key, key ? `${key}%` : "");
+  }
+  const grouped = addressesByCustomer(shopId, rows.map((row) => row.customer_id));
   return rows.map((row) => mapCustomer(row, grouped.get(row.customer_id) || []));
 }
 

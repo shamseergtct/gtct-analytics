@@ -580,7 +580,7 @@ export function enqueuePrintJobsForOrder(orderId, ticketRevision, config, option
   return results;
 }
 
-function insertCashierJob(db, ctx) {
+function buildCashierPayload(ctx) {
   const {
     order,
     shopDisplayName,
@@ -594,16 +594,6 @@ function insertCashierJob(db, ctx) {
     riderSlip = null,
   } = ctx;
   const cashierStation = stationStmt.get("station_cashier");
-  const { printer: cashierPrinter, source: printerSource } = resolveCashierPrinter(db);
-  if (!cashierPrinter) {
-    throw Object.assign(
-      new Error(
-        "No cashier printer available. Assign a printer to the CASHIER station (or keep at least one active printer)."
-      ),
-      { status: 409, code: "CASHIER_PRINTER_MISSING" }
-    );
-  }
-
   const cashierPayload = {
     restaurantDisplayName: shopDisplayName,
     shopDisplayName,
@@ -699,7 +689,26 @@ function insertCashierJob(db, ctx) {
   }
 
   if (riderSlip) cashierPayload.riderSlip = riderSlip;
-  const paidSuffix = riderSlip
+  if (ctx.correctionId) cashierPayload.paymentCorrected = true;
+  return cashierPayload;
+}
+
+function insertCashierJob(db, ctx) {
+  const { order, ticketRevision, paymentSummary, riderSlip = null } = ctx;
+  const { printer: cashierPrinter, source: printerSource } = resolveCashierPrinter(db);
+  if (!cashierPrinter) {
+    throw Object.assign(
+      new Error(
+        "No cashier printer available. Assign a printer to the CASHIER station (or keep at least one active printer)."
+      ),
+      { status: 409, code: "CASHIER_PRINTER_MISSING" }
+    );
+  }
+
+  const cashierPayload = buildCashierPayload(ctx);
+  const paidSuffix = ctx.correctionId
+    ? `::payment-corrected::${ctx.correctionId}`
+    : riderSlip
     ? `::rider-slip::${Date.now()}::${Math.random().toString(36).slice(2, 8)}`
     : paymentSummary
     ? `::paid::${paymentSummary.paymentStatus}::${paymentSummary.paidCents}::${paymentSummary.creditCents}`
@@ -737,9 +746,7 @@ function insertCashierJob(db, ctx) {
  * Enqueue one cashier receipt only after payment/credit is fully confirmed.
  * Idempotent for the same paid/credit totals.
  */
-export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, config, options = {}) {
-  const db = getDb();
-  const cfg = config || loadConfig({ mode: "script" });
+function loadCashierSource(db, orderId, cfg) {
   const order = db.prepare(`SELECT * FROM orders WHERE order_id = ?`).get(orderId);
   if (!order) throw new Error(`Order not found: ${orderId}`);
 
@@ -793,20 +800,40 @@ export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, confi
         .get(orderId)?.n || 0
     ) || 1;
 
+  return { order, shopDisplayName, decorated, billMetaStmt, stationStmt, ticketRevision };
+}
+
+export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, config, options = {}) {
+  const db = getDb();
+  const cfg = config || loadConfig({ mode: "script" });
+  const src = loadCashierSource(db, orderId, cfg);
   return db.transaction(() =>
     insertCashierJob(db, {
-      order,
-      shopDisplayName,
-      decorated,
+      ...src,
       unmappedMeta: [],
-      billMetaStmt,
-      stationStmt,
-      ticketRevision,
       orderEdited: false,
       paymentSummary,
       riderSlip: options.riderSlip || null,
+      correctionId: options.correctionId || "",
     })
   )();
+}
+
+/**
+ * Reprint helper: the bill/receipt as the order stands NOW (items, note,
+ * customer, address, totals), not the copy saved at first print.
+ */
+export function rebuildCashierPayload(orderId, paymentSummary, options = {}) {
+  const db = getDb();
+  const src = loadCashierSource(db, orderId, loadConfig({ mode: "script" }));
+  return buildCashierPayload({
+    ...src,
+    db,
+    unmappedMeta: [],
+    orderEdited: false,
+    paymentSummary,
+    riderSlip: options.riderSlip || null,
+  });
 }
 
 export function listPrintJobs(filters = {}) {
@@ -975,15 +1002,13 @@ export function printAlertSummary(shopId, { printed = 0, recentHours = 12 } = {}
   const printedJobs = printed > 0 ? pick(PRINTED_STATUSES, "updated_at DESC", Math.min(50, printed)) : [];
   const since = Date.now() - recentHours * 3600 * 1000;
   const recentAttention = attention.filter((j) => new Date(j.createdAt).getTime() >= since);
+  // Latest job per printer: one indexed lookup per printer (this endpoint is polled
+  // every few seconds by every screen, so it must stay fast as print_jobs grows).
+  const lastStmt = db.prepare(
+    `SELECT status FROM print_jobs WHERE tenant_id = ? AND printer_id = ? ORDER BY updated_at DESC LIMIT 1`
+  );
   const lastByPrinter = new Map(
-    db
-      .prepare(
-        `SELECT printer_id, status FROM print_jobs p
-         WHERE tenant_id = ? AND updated_at = (
-           SELECT MAX(updated_at) FROM print_jobs q WHERE q.tenant_id = p.tenant_id AND q.printer_id = p.printer_id)`
-      )
-      .all(shopId)
-      .map((r) => [r.printer_id, r.status])
+    printerRows.map((p) => [p.printer_id, lastStmt.get(shopId, p.printer_id)?.status || ""])
   );
   const printers = printerRows
     .filter((p) => Number(p.is_active ?? 1) === 1)

@@ -4,7 +4,9 @@ import {
   formatSplitGroupTotalLabel,
   groupLinesBySplit,
 } from "./orderLineItems.js";
-import { openRiderAssign } from "./riderAssign.js";
+import { openRiderAssign } from "./riderAssign.js?v=p2";
+import { openPaymentEdit } from "./paymentEdit.js?v=2";
+import { openPayCollect } from "./payCollect.js?v=1";
 
 /** Pending delivery older than this (minutes) shows red "late" age. */
 export const DELIVERY_LATE_AFTER_MINUTES = 30;
@@ -581,6 +583,77 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     payBtn.href = `/?payOrder=${encodeURIComponent(order.orderId)}`;
     foot.append(payBtn);
   }
+  // Status in Details: Mark collected / Ready (same rules as the card), and
+  // "Pay + Collected" for unpaid takeaway / counter / car-hop orders.
+  {
+    const dispatch = order.dispatch || {};
+    const perms = ctx.session.permissions || [];
+    const handoff = isHandoffType(order);
+    const riderHolding = Boolean(order.deliveryBoyName) && !handoff;
+    if (order.fulfillmentStatus !== "VOID" && dispatch.canMarkReady && perms.includes("sales.orders.dispatch") && !riderHolding) {
+      const unpaid = Number(order.unallocatedCents ?? order.totalCents) > 0;
+      if (handoff && unpaid && perms.includes("sales.payment.receive") && ["admin", "cashier"].includes(ctx.session.role)) {
+        const pc = node("button", "btn primary board-detail-paycollect", "💰 Pay + Collected");
+        pc.type = "button";
+        pc.addEventListener("click", () => {
+          void openPayCollect({
+            order,
+            api: ctx.api,
+            onDone: async () => {
+              document.getElementById("board-detail-dialog")?.close();
+              await ctx.onRefresh();
+            },
+          });
+        });
+        foot.append(pc);
+      }
+      const label = handoff ? "Mark collected" : "Ready";
+      const st = node("button", `btn ${handoff && unpaid ? "ghost" : "primary"} board-detail-status`, label);
+      st.type = "button";
+      st.addEventListener("click", async () => {
+        const ok = await confirmNear(
+          st,
+          handoff ? `Confirm ${order.orderNumber} was handed to the customer?` : `Confirm all items packed for ${order.orderNumber}?`,
+          { confirmLabel: label, cancelLabel: "Cancel" }
+        );
+        if (!ok) return;
+        st.disabled = true;
+        const result = await ctx.api(`/v1/order-monitor/${encodeURIComponent(order.orderId)}/ready`, "POST", {
+          expectedRevision: dispatch.revision,
+        });
+        if (!result.ok) {
+          window.alert(result.json?.error || "Could not update. Refresh and try again.");
+          st.disabled = false;
+          return;
+        }
+        document.getElementById("board-detail-dialog")?.close();
+        await ctx.onRefresh();
+      });
+      foot.append(st);
+    }
+  }
+  // Edit payment: a payment is recorded (fully or partly) → admin/cashier can change the method.
+  const recorded = Number(order.totalCents || 0) - Number(order.unallocatedCents ?? order.totalCents);
+  if (
+    ["admin", "cashier"].includes(ctx.session.role) &&
+    (ctx.session.permissions || []).includes("sales.payment.receive") &&
+    order.fulfillmentStatus !== "VOID" &&
+    recorded > 0
+  ) {
+    const editBtn = node("button", "btn ghost board-detail-payedit", "✏️ Edit payment");
+    editBtn.type = "button";
+    editBtn.addEventListener("click", () => {
+      void openPaymentEdit({
+        orderId: order.orderId,
+        api: ctx.api,
+        onDone: async () => {
+          document.querySelector("dialog.board-detail-dialog[open], dialog[open].board-detail")?.close();
+          await ctx.onRefresh();
+        },
+      });
+    });
+    foot.append(editBtn);
+  }
   // Reprint uses the existing print-job reprint (admin only, same rule as the print queue).
   if (ctx.session.role === "admin" && order.fulfillmentStatus !== "VOID") {
     appendReprintButton(foot, order, ctx);
@@ -594,7 +667,13 @@ function reprintChoices(jobs) {
   const latest = new Map();
   for (const job of jobs || []) {
     if (Number(job.is_reprint || 0) === 1) continue;
-    const key = `${job.job_type}|${job.job_type === "CASHIER" ? "" : job.station_id || ""}`;
+    let rider = false;
+    try {
+      rider = Boolean(JSON.parse(job.payload_snapshot || "{}").riderSlip);
+    } catch {
+      rider = false;
+    }
+    const key = `${job.job_type}|${job.job_type === "CASHIER" ? (rider ? "rider" : "") : job.station_id || ""}`;
     const prev = latest.get(key);
     if (!prev || String(job.created_at) >= String(prev.created_at)) latest.set(key, job);
   }
@@ -610,7 +689,11 @@ function reprintChoices(jobs) {
     const nice = station ? station.charAt(0).toUpperCase() + station.slice(1).toLowerCase() : "";
     const label =
       job.job_type === "CASHIER"
-        ? (payload.paymentConfirmed ? "Receipt (paid)" : "Bill")
+        ? payload.riderSlip
+          ? "Rider copy"
+          : payload.paymentConfirmed
+          ? "Receipt (paid)"
+          : "Bill"
         : `Kitchen · ${nice || "ticket"}`;
     out.push({ job, label, ok: REPRINTABLE_JOB_STATUSES.has(job.status) });
   }
@@ -959,6 +1042,12 @@ function appendActionsRow(article, order, ctx) {
   });
   row4.append(detailsBtn);
   article.append(row4);
+  // Double-click anywhere on the card (not on a button/link) opens Details.
+  article.addEventListener("dblclick", (ev) => {
+    if (ev.target.closest("button, a, input, select, textarea")) return;
+    window.getSelection?.()?.removeAllRanges();
+    openBoardDetailModal(order, ctx, detailsBtn);
+  });
 }
 
 function deliveryAddressPlain(order) {
@@ -1666,4 +1755,9 @@ export function renderBoard(host, orders, ctx) {
     host.append(section);
   }
   return true;
+}
+
+/** Open the full order Details from anywhere (Find order search). */
+export function openOrderDetails(order, ctx, trigger = null) {
+  return openBoardDetailModal(order, ctx, trigger);
 }

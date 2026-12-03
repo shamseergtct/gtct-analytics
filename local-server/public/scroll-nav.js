@@ -60,9 +60,83 @@
     return Math.max(180, Math.floor(window.innerHeight * 0.75));
   }
 
+  /** Visible band of the scroll area (below a sticky page header for the whole page). */
+  function viewBand(target) {
+    const isPage = target === document.scrollingElement || target === document.documentElement || target === document.body;
+    if (!isPage) {
+      const r = target.getBoundingClientRect();
+      const top = r.top + target.clientTop;
+      return { top, bottom: top + target.clientHeight, left: r.left + target.clientLeft, right: r.left + target.clientLeft + target.clientWidth };
+    }
+    let top = 0;
+    for (const el of document.querySelectorAll("header.topbar, .test-mode-banner")) {
+      const st = getComputedStyle(el);
+      if (st.position === "sticky" || st.position === "fixed") top = Math.max(top, el.getBoundingClientRect().bottom);
+    }
+    return { top, bottom: window.innerHeight, left: 0, right: document.documentElement.clientWidth };
+  }
+
+  /** The card / row under a point: the largest block inside the scroll area that is still shorter than the view. */
+  function itemAt(target, x, y, band) {
+    const maxH = (band.bottom - band.top) * 0.85;
+    for (const hit of document.elementsFromPoint(x, y)) {
+      if (!target.contains(hit) || hit === target) continue;
+      let item = null;
+      for (let node = hit; node && node !== target; node = node.parentElement) {
+        const h = node.getBoundingClientRect().height;
+        if (h > maxH) break;
+        if (h >= 24) item = node;
+      }
+      if (item) return item.getBoundingClientRect();
+    }
+    return null;
+  }
+
+  /**
+   * Page by whole rows: Down puts the row that was cut at the bottom at the top;
+   * Up puts the row that was cut at the top at the bottom. Nothing is skipped.
+   */
+  function rowDelta(target, dir) {
+    const band = viewBand(target);
+    const height = band.bottom - band.top;
+    if (height < 80) return null;
+    const xs = [0.12, 0.3, 0.5, 0.7, 0.88].map((f) => band.left + (band.right - band.left) * f);
+    const pad = 6;
+    let best = null;
+    // Probe a little inside the edge too, in case the edge falls in the gap between rows.
+    const probe = (x, ys) => {
+      for (const y of ys) {
+        const r = itemAt(target, x, y, band);
+        if (r) return r;
+      }
+      return null;
+    };
+    for (const x of xs) {
+      if (dir === "down") {
+        const r = probe(x, [band.bottom - 3, band.bottom - 14, band.bottom - 28]);
+        if (!r) continue;
+        // Cut row → bring its top to the top. Fully shown row ending at the edge → start after it.
+        const d = r.top < band.bottom - 3 && r.bottom > band.bottom - 1 ? r.top - band.top - pad : r.bottom - band.top;
+        if (d > 40 && (best == null || d < best)) best = d;
+      } else {
+        const r = probe(x, [band.top + 3, band.top + 14, band.top + 28]);
+        if (!r) continue;
+        const d = r.top < band.top + 1 && r.bottom > band.top + 3 ? r.bottom - band.bottom + pad : r.top - band.bottom;
+        if (d < -40 && (best == null || d > best)) best = d;
+      }
+    }
+    if (best == null) return null;
+    // Never jump more than one screen.
+    return Math.max(-height, Math.min(height, best));
+  }
+
   function go(dir) {
     const target = scrollTarget();
-    const delta = step() * (dir === "up" ? -1 : 1);
+    const fallback = (() => {
+      const band = viewBand(target);
+      return Math.max(120, Math.floor((band.bottom - band.top) * 0.85));
+    })();
+    const delta = rowDelta(target, dir) ?? fallback * (dir === "up" ? -1 : 1);
     if (typeof target.scrollBy === "function") {
       target.scrollBy({ top: delta, behavior: "smooth" });
     } else {

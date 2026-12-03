@@ -405,10 +405,19 @@ function showMain() {
   // Opened from the print alert on another screen: show Print jobs.
   try {
     const url = new URL(window.location.href);
-    if (url.searchParams.get("printJobs") === "1") {
-      url.searchParams.delete("printJobs");
+    // Top bar on other pages: Shift / Unpaid / Print open here with the panel ready.
+    const openPanel = { printJobs: () => window.GTCTPrintHost?.open(),
+      unpaid: () => $("pending-payments-btn")?.click(),
+      shift: (tries = 0) => {
+        const m = $("shift-menu");
+        if (m && !m.hidden) m.open = true;
+        else if (tries < 10) setTimeout(() => openPanel.shift(tries + 1), 300);
+      } };
+    for (const key of Object.keys(openPanel)) {
+      if (url.searchParams.get(key) !== "1") continue;
+      url.searchParams.delete(key);
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-      setTimeout(() => window.GTCTPrintHost?.open(), 300);
+      setTimeout(openPanel[key], key === "shift" ? 900 : 300);
     }
   } catch {
     /* ignore */
@@ -5555,12 +5564,45 @@ function customerPickerHtml(required) {
     </button>
     <div class="customer-picker-body" hidden>
       <div class="customer-search-row">
-        <input id="cust-search" type="search" placeholder="Name or phone" autocomplete="off" enterkeyhint="search" inputmode="search" aria-label="Name or phone" />
+<span class="cust-split-search">
+          <input id="cust-search" class="cust-split-phone" type="search" placeholder="📞 Phone or C-no." autocomplete="off" enterkeyhint="search" inputmode="tel" data-vk="tel" aria-label="Search by phone or C-number" />
+          <input id="cust-search-name" class="cust-split-name" type="search" placeholder="👤 Name or building" autocomplete="off" enterkeyhint="search" aria-label="Search by name" />
+        </span>
         <button type="button" id="cust-add" class="btn ghost customer-new-btn">+ New</button>
       </div>
       <div id="cust-results" class="cust-results" hidden></div>
     </div>
   </div>`;
+}
+
+/** Change customer in place: the card becomes a search box (no pop-up). */
+function customerChangeHtml(f) {
+  const current = [f.customerCode, f.customerName, customerContactPhone(f)].filter(Boolean).join(" · ");
+  return `<div class="customer-picker wide customer-change-mode">
+    <p class="cust-change-now">Changing <strong>${escapeHtml(current || "customer")}</strong></p>
+    <div class="customer-search-row">
+<span class="cust-split-search">
+          <input id="cust-search" class="cust-split-phone" type="search" placeholder="📞 Phone or C-no." autocomplete="off" enterkeyhint="search" inputmode="tel" data-vk="tel" aria-label="Search by phone or C-number" />
+          <input id="cust-search-name" class="cust-split-name" type="search" placeholder="👤 Name or building" autocomplete="off" enterkeyhint="search" aria-label="Search by name" />
+        </span>
+      <button type="button" id="cust-change-cancel" class="btn ghost">Cancel</button>
+    </div>
+    <div id="cust-results" class="cust-results" hidden></div>
+    <div class="cust-change-actions">
+      <button type="button" id="cust-add" class="btn ghost customer-new-btn">+ New customer</button>
+      <button type="button" id="cust-remove" class="btn ghost cust-remove-btn">Remove customer</button>
+    </div>
+  </div>`;
+}
+
+function startCustomerChange() {
+  state._custChanging = true;
+  renderFulfillmentFields();
+  const input = $("cust-search");
+  if (input) {
+    input.focus();
+    input.select?.();
+  }
 }
 
 function deliveryBlockChargeStatus(f = state.fulfillment) {
@@ -5589,6 +5631,17 @@ function syncCustSearchInputMode(input) {
 function customerHitPlace(row) {
   const addr = preferredAddress(row);
   if (!addr) return "";
+  if (row.matchedBy === "building") {
+    // Found by building number: show the full address so the right one is picked.
+    return [
+      addr.blockNumber && `Block ${addr.blockNumber}`,
+      addr.roadNumber && `Road ${addr.roadNumber}`,
+      addr.buildingNumber && `Building ${addr.buildingNumber}`,
+      addr.flatNumber && `Flat ${addr.flatNumber}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   const bits = [];
   if (addr.blockNumber) bits.push(`Block ${addr.blockNumber}`);
   const label = String(addr.label || "").trim();
@@ -5630,7 +5683,7 @@ function deliveryCustomerCardHtml(f) {
     .join("");
   return `<div class="cust-summary wide cust-delivery-card ${toneClass}" data-cust-tone="${blockStatus.ok ? "ok" : "warn"}">
     <div class="cust-delivery-row">
-      <p class="cust-delivery-main"><span class="cust-status-icon" aria-hidden="true">✓</span> ${escapeHtml([f.customerCode, name, phone].filter(Boolean).join(" · "))}</p>
+      <p class="cust-delivery-main"><span class="cust-status-icon" aria-hidden="true">✓</span> ${escapeHtml([f.customerCode, name, phone].filter(Boolean).join(" · "))} <button type="button" class="cust-edit-icon" aria-label="Edit customer" title="Edit customer"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M15.2 4.2a2.5 2.5 0 0 1 3.6 3.6l-9.9 9.9-4.3 1 1-4.3 9.6-10.2zm1.4 1.4-9.4 9.9-.4 1.7 1.7-.4 9.5-9.8a.5.5 0 0 0-.7-.7z"/></svg></button></p>
       <button type="button" id="cust-change" class="btn ghost delivery-details-toggle" aria-label="Change customer">Change customer</button>
     </div>
     <div class="cust-delivery-row">
@@ -5775,10 +5828,13 @@ function customerSummaryHtml(f, { addresses = false, delivery = false } = {}) {
   if (canCompact) {
     const bits = [f.customerCode, name, phone].filter(Boolean);
     return `<div class="cust-summary wide cust-summary--compact ${toneClass}" data-cust-tone="${escapeHtml(status.tone)}">
-      <button type="button" id="cust-compact-toggle" class="cust-compact-row" aria-expanded="false">
-        <span class="cust-compact-text"><span class="cust-status-icon" aria-hidden="true">✓</span> ${escapeHtml(bits.join(" · "))}</span>
-        <span class="cust-compact-change">Change</span>
-      </button>
+      <div class="cust-compact-wrap">
+        <div class="cust-compact-row">
+          <span class="cust-compact-text"><span class="cust-status-icon" aria-hidden="true">✓</span> ${escapeHtml(bits.join(" · "))}</span>
+        </div>
+        <button type="button" class="cust-compact-change cust-compact-change-btn">Change</button>
+        <button type="button" class="cust-edit-icon" aria-label="Edit customer" title="Edit customer"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M15.2 4.2a2.5 2.5 0 0 1 3.6 3.6l-9.9 9.9-4.3 1 1-4.3 9.6-10.2zm1.4 1.4-9.4 9.9-.4 1.7 1.7-.4 9.5-9.8a.5.5 0 0 0-.7-.7z"/></svg></button>
+      </div>
     </div>`;
   }
   const phoneHtml = phone
@@ -5792,7 +5848,6 @@ function customerSummaryHtml(f, { addresses = false, delivery = false } = {}) {
     ${f.addressNote ? `<p class="muted cust-summary-note">${escapeHtml(f.addressNote)}</p>` : ""}`
     : "";
   const moreItems = [
-    `<button type="button" id="cust-edit" role="menuitem">Edit customer</button>`,
     addresses ? `<button type="button" id="cust-add-address" role="menuitem">+ Add address</button>` : "",
   ]
     .filter(Boolean)
@@ -5821,6 +5876,7 @@ function customerSummaryHtml(f, { addresses = false, delivery = false } = {}) {
         ${f.customerCode ? `<span class="cust-code">${escapeHtml(f.customerCode)}</span>` : ""}
         <strong class="cust-summary-name">${escapeHtml(name)}</strong>
         ${phoneHtml}
+        <button type="button" class="cust-edit-icon" aria-label="Edit customer" title="Edit customer"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M15.2 4.2a2.5 2.5 0 0 1 3.6 3.6l-9.9 9.9-4.3 1 1-4.3 9.6-10.2zm1.4 1.4-9.4 9.9-.4 1.7 1.7-.4 9.5-9.8a.5.5 0 0 0-.7-.7z"/></svg></button>
       </div>
       ${collapseAction}
     </div>
@@ -5829,10 +5885,10 @@ function customerSummaryHtml(f, { addresses = false, delivery = false } = {}) {
       <button type="button" id="cust-change" class="btn ghost small">Change customer</button>
       ${addressAction}
       ${phoneAction}
-      <div class="cust-more">
+      ${moreItems ? `<div class="cust-more">
         <button type="button" id="cust-more-btn" class="btn ghost small" aria-haspopup="menu" aria-expanded="false" aria-controls="cust-more-menu">More</button>
         <div id="cust-more-menu" class="cust-more-menu" role="menu" hidden>${moreItems}</div>
-      </div>
+      </div>` : ""}
     </div>
   </div>`;
 }
@@ -5843,6 +5899,10 @@ function activeAddresses(customer) {
 
 function preferredAddress(customer) {
   const rows = activeAddresses(customer);
+  if (customer?.matchedAddressId) {
+    const hit = rows.find((row) => row.addressId === customer.matchedAddressId);
+    if (hit) return hit;
+  }
   return rows.find((row) => row.isDefault) || rows[0] || null;
 }
 
@@ -5891,6 +5951,7 @@ function selectCustomer(customer, { stayInPicker = false, preferAddressId = "" }
     return;
   }
   hidePickerPhonePrompt();
+  state._custChanging = false;
   state.addressBook = activeAddresses(customer);
   state.fulfillment.customerId = customerId;
   state.fulfillment.customerName = customer.name || "";
@@ -5904,6 +5965,7 @@ function selectCustomer(customer, { stayInPicker = false, preferAddressId = "" }
   state._customerCardExpanded = false;
   const pickerSearch = $("picker-cust-search");
   if (pickerSearch) pickerSearch.value = "";
+  if ($("picker-cust-search-name")) $("picker-cust-search-name").value = "";
   const pickerResults = $("picker-cust-results");
   if (pickerResults) {
     pickerResults.hidden = true;
@@ -5915,6 +5977,10 @@ function selectCustomer(customer, { stayInPicker = false, preferAddressId = "" }
   renderFulfillmentFields();
   renderCart();
   persistActiveCart();
+  if ($("review-dialog")?.open) {
+    state._reviewCustChanging = false;
+    paintReview();
+  }
   finishCustomerSelection({ stayInPicker, addressChosen: Boolean(preferred) });
 }
 
@@ -5942,27 +6008,45 @@ function clearSelectedCustomer() {
   $("cust-search")?.focus();
 }
 
+/** Two search boxes: phone (also C-no.) and name. Returns what to search, by which box. */
+function splitSearchQuery(phoneId) {
+  const phone = $(phoneId)?.value.trim() || "";
+  const name = $(`${phoneId}-name`)?.value.trim() || "";
+  if (phone) return { q: phone, by: "phone", inputId: phoneId };
+  if (name) return { q: name, by: "name", inputId: `${phoneId}-name` };
+  return { q: "", by: "phone", inputId: phoneId };
+}
+
+/** Typing in one box clears the other (one search at a time). */
+document.addEventListener("input", (event) => {
+  const el = event.target;
+  if (!el?.closest?.(".cust-split-search")) return;
+  const pair = el.closest(".cust-split-search").querySelectorAll("input");
+  for (const other of pair) if (other !== el && other.value) other.value = "";
+}, true);
+
 function scheduleCustomerSearch() {
   clearTimeout(state._custTimer);
-  const q = $("cust-search")?.value.trim() || "";
-  state._custTimer = setTimeout(() => runCustomerSearch(q), 200);
+  const { q, by, inputId } = splitSearchQuery("cust-search");
+  state._custTimer = setTimeout(() => runCustomerSearch(q, { by, inputId }), 200);
 }
 
 function schedulePickerSearch() {
   clearTimeout(state._pickerTimer);
-  const q = $("picker-cust-search")?.value.trim() || "";
+  const { q, by, inputId } = splitSearchQuery("picker-cust-search");
   state._pickerTimer = setTimeout(
     () =>
       runCustomerSearch(q, {
         hostId: "picker-cust-results",
-        inputId: "picker-cust-search",
+        inputId,
+        by,
         stayInPicker: true,
       }),
     200
   );
 }
 
-async function runCustomerSearch(q, { hostId = "cust-results", inputId = "cust-search", stayInPicker = false } = {}) {
+async function runCustomerSearch(q, { hostId = "cust-results", inputId = "cust-search", stayInPicker = false, by = "" } = {}) {
   const host = $(hostId);
   if (!host) return;
   if (!q) {
@@ -5970,14 +6054,14 @@ async function runCustomerSearch(q, { hostId = "cust-results", inputId = "cust-s
     host.innerHTML = "";
     return;
   }
-  const res = await api(`/v1/customers?q=${encodeURIComponent(q)}`);
+  const res = await api(`/v1/customers?q=${encodeURIComponent(q)}${by ? `&by=${by}` : ""}`);
   if (($(inputId)?.value.trim() || "") !== q) return;
   const rows = res.ok ? res.json.customers || [] : [];
   if (!rows.length) {
     host.hidden = false;
     host.innerHTML = `<p class="muted cust-empty">No customer found - <button type="button" class="linkish" data-cust-empty-new="1">+ New customer</button></p>`;
     host.querySelector("[data-cust-empty-new]")?.addEventListener("click", () => {
-      openCustomerDialog("create", { prefill: q });
+      openCustomerDialog("create", { prefill: q, by });
     });
     return;
   }
@@ -5985,7 +6069,7 @@ async function runCustomerSearch(q, { hostId = "cust-results", inputId = "cust-s
   host.innerHTML = rows
     .map((row) => {
       const place = customerHitPlace(row);
-      return `<button type="button" class="cust-hit" data-id="${escapeHtml(row.customerId)}">
+      return `<button type="button" class="cust-hit" data-id="${escapeHtml(row.customerId)}" data-addr="${escapeHtml(row.matchedAddressId || "")}">
         <span class="cust-hit-main">
           ${row.customerCode ? `<span class="cust-code">${escapeHtml(row.customerCode)}</span>` : ""}
           <strong>${escapeHtml(row.name || "")}</strong>
@@ -5997,8 +6081,10 @@ async function runCustomerSearch(q, { hostId = "cust-results", inputId = "cust-s
     .join("");
   host.querySelectorAll(".cust-hit").forEach((button) => {
     button.addEventListener("click", () => {
-      const match = rows.find((row) => row.customerId === button.dataset.id);
-      if (match) selectCustomer(match, { stayInPicker });
+      const match = rows.find(
+        (row) => row.customerId === button.dataset.id && (row.matchedAddressId || "") === (button.dataset.addr || "")
+      );
+      if (match) selectCustomer(match, { stayInPicker, preferAddressId: match.matchedAddressId || "" });
     });
   });
 }
@@ -6015,7 +6101,272 @@ function closeCustomerDialog() {
   if (dup) dup.hidden = true;
 }
 
-function openCustomerDialog(mode = "create", { prefill = "" } = {}) {
+
+/* ---------- Edit customer: name, number and every saved address in one window ---------- */
+const CE_FIELDS = [
+  ["buildingNumber", "Building", 20],
+  ["flatNumber", "Flat", 20],
+  ["roadNumber", "Road", 20],
+  ["blockNumber", "Block", 20],
+];
+
+function ceAddressLine(a) {
+  return [
+    a.buildingNumber && `Bldg ${a.buildingNumber}`,
+    a.flatNumber && `Flat ${a.flatNumber}`,
+    a.roadNumber && `Road ${a.roadNumber}`,
+    a.blockNumber ? `Block ${a.blockNumber}` : "No block",
+    a.addressNote,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+async function openCustomerEditor() {
+  const customerId = state.fulfillment.customerId;
+  if (!customerId) return;
+  const dlg = $("cust-editor");
+  if (!dlg) return;
+  const res = await api(`/v1/customers/${encodeURIComponent(customerId)}`);
+  if (!res.ok) {
+    showToast(res.json?.error || "Could not open the customer.");
+    return;
+  }
+  const customer = res.json.customer;
+  const orderAddressId = state.fulfillment.addressId || "";
+  let n = 0;
+  const list = activeAddresses(customer).map((a) => ({
+    key: `a${n++}`,
+    addressId: a.addressId,
+    label: a.label || "",
+    buildingNumber: a.buildingNumber || "",
+    flatNumber: a.flatNumber || "",
+    roadNumber: a.roadNumber || "",
+    blockNumber: a.blockNumber || "",
+    addressNote: a.addressNote || "",
+    phone: a.phone || a.addressPhone || "",
+    isDefault: Boolean(a.isDefault),
+    removed: false,
+    dirty: false,
+    // The address on this order opens ready to edit; with one address, open that one.
+    open: a.addressId === orderAddressId,
+  }));
+  if (list.length && !list.some((a) => a.open)) (list.find((a) => a.isDefault) || list[0]).open = true;
+  state._ce = {
+    customerId,
+    customer,
+    list,
+    nextKey: n,
+    useKey: list.find((a) => a.addressId === orderAddressId)?.key || "",
+  };
+  $("ce2-title").textContent = `Edit customer${customer.customerCode ? ` · ${customer.customerCode}` : ""}`;
+  $("ce2-name").value = customer.name || "";
+  $("ce2-phone").value = customer.phone || "";
+  $("ce2-error").hidden = true;
+  renderCustomerEditor();
+  dlg.showModal();
+  $("ce2-name")?.focus();
+}
+
+function renderCustomerEditor() {
+  const ce = state._ce;
+  const host = $("ce2-addresses");
+  if (!ce || !host) return;
+  host.innerHTML = "";
+  const shown = ce.list.filter((a) => !a.removed);
+  $("ce2-count").textContent = shown.length ? `(${shown.length})` : "";
+  if (!shown.length) host.innerHTML = `<p class="muted ce2-empty">No saved address yet.</p>`;
+  for (const a of shown) {
+    const card = document.createElement("article");
+    card.className = `ce2-addr${a.open ? " is-open" : ""}${ce.useKey === a.key ? " is-used" : ""}`;
+    const tags = [
+      ce.useKey === a.key ? `<span class="ce2-tag is-order">On this order</span>` : "",
+      a.isDefault ? `<span class="ce2-tag">Default</span>` : "",
+      a.addressId ? "" : `<span class="ce2-tag is-new">New</span>`,
+    ].join("");
+    if (!a.open) {
+      card.innerHTML = `<div class="ce2-row">
+          <div class="ce2-summary"><strong>${escapeHtml(a.label || "Address")}</strong> ${tags}
+            <span class="ce2-line">${escapeHtml(ceAddressLine(a))}</span></div>
+          <div class="ce2-acts">
+            <button type="button" class="btn ghost small" data-ce="edit">Edit</button>
+            ${ce.useKey === a.key ? "" : `<button type="button" class="btn ghost small" data-ce="use">Use</button>`}
+            <button type="button" class="btn ghost small ce2-remove" data-ce="remove">Remove</button>
+          </div>
+        </div>`;
+    } else {
+      card.innerHTML = `<div class="ce2-row">
+          <input class="ce2-label-input" data-f="label" maxlength="40" placeholder="Label (Home, Office…)" value="${escapeHtml(a.label)}" aria-label="Address label" />
+          <span class="ce2-tags">${tags}</span>
+          ${ce.useKey === a.key ? "" : `<button type="button" class="btn ghost small" data-ce="use">Use</button>`}
+          <button type="button" class="btn ghost small ce2-remove" data-ce="remove">Remove</button>
+        </div>
+        <div class="ce2-grid">
+          ${CE_FIELDS.map(([f, label, max]) => `<label class="field"><span>${label}</span><input data-f="${f}" maxlength="${max}" value="${escapeHtml(a[f])}" autocomplete="off" /></label>`).join("")}
+        </div>
+        <label class="field"><span>Landmark / note</span><input data-f="addressNote" maxlength="120" value="${escapeHtml(a.addressNote)}" autocomplete="off" /></label>
+        <label class="field"><span>Contact number for this address <small class="field-optional">(optional · Caller ID finds it)</small></span><input data-f="phone" type="tel" inputmode="tel" data-vk="tel" maxlength="30" value="${escapeHtml(a.phone)}" autocomplete="off" /></label>`;
+    }
+    card.addEventListener("input", (event) => {
+      const f = event.target?.dataset?.f;
+      if (!f) return;
+      a[f] = event.target.value;
+      a.dirty = true;
+    });
+    card.addEventListener("click", (event) => {
+      const act = event.target.closest("[data-ce]")?.dataset.ce;
+      if (!act) return;
+      if (act === "edit") {
+        for (const other of ce.list) other.open = false;
+        a.open = true;
+      } else if (act === "use") {
+        ce.useKey = a.key;
+      } else if (act === "remove") {
+        if (a.addressId && !window.confirm(`Remove ${a.label || "this address"}? Past orders keep their copy.`)) return;
+        a.removed = true;
+        if (ce.useKey === a.key) ce.useKey = "";
+      }
+      renderCustomerEditor();
+    });
+    host.appendChild(card);
+  }
+}
+
+function addCustomerEditorAddress() {
+  const ce = state._ce;
+  if (!ce) return;
+  for (const other of ce.list) other.open = false;
+  const fresh = {
+    key: `a${ce.nextKey++}`,
+    addressId: "",
+    label: "",
+    buildingNumber: "",
+    flatNumber: "",
+    roadNumber: "",
+    blockNumber: "",
+    addressNote: "",
+    phone: "",
+    isDefault: ce.list.every((a) => a.removed),
+    removed: false,
+    dirty: true,
+    open: true,
+  };
+  ce.list.push(fresh);
+  renderCustomerEditor();
+  $("ce2-addresses")?.querySelector(".ce2-addr.is-open [data-f='buildingNumber']")?.focus();
+}
+
+function ceAddressBody(a) {
+  return {
+    label: a.label.trim(),
+    buildingNumber: a.buildingNumber.trim(),
+    flatNumber: a.flatNumber.trim(),
+    roadNumber: a.roadNumber.trim(),
+    blockNumber: a.blockNumber.trim(),
+    addressNote: a.addressNote.trim(),
+    addressPhone: a.phone.trim(),
+  };
+}
+
+async function saveCustomerEditor() {
+  const ce = state._ce;
+  if (!ce) return;
+  const err = $("ce2-error");
+  const saveBtn = $("ce2-save");
+  const fail = (text) => {
+    err.textContent = text;
+    err.hidden = false;
+    if (saveBtn) saveBtn.disabled = false;
+  };
+  err.hidden = true;
+  const name = $("ce2-name").value.trim();
+  const phone = $("ce2-phone").value.trim();
+  if (!name) return fail("Enter a customer name.");
+  if (!phone) return fail("Enter the main contact number.");
+  for (const a of ce.list) {
+    if (a.removed || !a.dirty) continue;
+    const body = ceAddressBody(a);
+    const filled = Object.values(body).some(Boolean);
+    if (!a.addressId && !filled) a.removed = true; // empty new card: ignore
+    if (body.blockNumber && !/^[A-Za-z0-9-]{1,20}$/.test(body.blockNumber.replace(/\s+/g, ""))) {
+      return fail(`${a.label || "Address"}: block uses letters, numbers or - (max 20).`);
+    }
+  }
+  if (saveBtn) saveBtn.disabled = true;
+  const id = encodeURIComponent(ce.customerId);
+  // 1 · Name / main number.
+  if (name !== (ce.customer.name || "") || phone !== (ce.customer.phone || "")) {
+    const r = await api(`/v1/customers/${id}`, { method: "PUT", body: JSON.stringify({ name, phone }) });
+    if (!r.ok) return fail(r.json?.error || "Could not save name or number.");
+  }
+  // 2 · Addresses: remove, update, add.
+  let created = new Map();
+  for (const a of ce.list) {
+    if (a.removed && a.addressId) {
+      const r = await api(`/v1/customers/${id}/addresses/${encodeURIComponent(a.addressId)}`, { method: "DELETE" });
+      if (!r.ok) return fail(r.json?.error || `Could not remove ${a.label || "the address"}.`);
+    }
+  }
+  for (const a of ce.list) {
+    if (a.removed || !a.dirty) continue;
+    if (a.addressId) {
+      const r = await api(`/v1/customers/${id}/addresses/${encodeURIComponent(a.addressId)}`, {
+        method: "PUT",
+        body: JSON.stringify(ceAddressBody(a)),
+      });
+      if (!r.ok) return fail(`${a.label || "Address"}: ${r.json?.error || "could not save."}`);
+    } else {
+      const before = new Set(activeAddresses((await api(`/v1/customers/${id}`)).json?.customer).map((x) => x.addressId));
+      const r = await api(`/v1/customers/${id}/addresses`, { method: "POST", body: JSON.stringify(ceAddressBody(a)) });
+      if (!r.ok) return fail(`New address: ${r.json?.error || "could not save."}`);
+      const added = activeAddresses(r.json.customer).find((x) => !before.has(x.addressId));
+      if (added) {
+        created.set(a.key, added.addressId);
+        a.addressId = added.addressId;
+      }
+    }
+  }
+  // 3 · Bring the order up to date.
+  const fresh = await api(`/v1/customers/${id}`);
+  if (saveBtn) saveBtn.disabled = false;
+  if (!fresh.ok) return fail("Saved, but could not reload the customer. Close and try again.");
+  const cust = fresh.json.customer;
+  const f = state.fulfillment;
+  f.customerName = cust.name || name;
+  f.customerPhone = cust.phone || phone;
+  f.customerCode = cust.customerCode || f.customerCode || "";
+  state.addressBook = activeAddresses(cust);
+  const used = ce.list.find((a) => a.key === ce.useKey && !a.removed);
+  const target = used?.addressId ? state.addressBook.find((x) => x.addressId === used.addressId) : null;
+  const current = state.addressBook.find((x) => x.addressId === f.addressId) || null;
+  const pick = target || current || (f.addressId ? preferredAddress(cust) : null);
+  if (pick) {
+    const sameBlock =
+      pick.addressId === f.addressId &&
+      String(pick.blockNumber || "").toUpperCase() === String(f.blockNumber || "").toUpperCase();
+    if (sameBlock) {
+      // Same address and block: refresh the text only, keep any delivery charge edit.
+      f.addressLabel = pick.label || "";
+      f.buildingNumber = pick.buildingNumber || "";
+      f.roadNumber = pick.roadNumber || "";
+      f.flatNumber = pick.flatNumber || "";
+      f.addressNote = pick.addressNote || "";
+      f.addressPhone = pick.phone || pick.addressPhone || "";
+    } else {
+      applySavedAddress(pick);
+    }
+  }
+  normalizeFulfillmentCustomerFields();
+  $("cust-editor")?.close();
+  state._ce = null;
+  renderFulfillmentFields();
+  renderCart();
+  persistActiveCart();
+  if ($("review-dialog")?.open) paintReview();
+  showToast("Customer saved");
+}
+
+function openCustomerDialog(mode = "create", { prefill = "", by = "" } = {}) {
   state._customerMode = mode;
   state._dupCustomer = null;
   const editing = mode === "edit";
@@ -6066,15 +6417,16 @@ function openCustomerDialog(mode = "create", { prefill = "" } = {}) {
       const el = $(id);
       if (el) el.value = "";
     }
-    const typed = String(prefill || $("cust-search")?.value || "").trim();
+    const typed = String(prefill || "").trim();
     if (typed) {
-      if (isDigitsHeavyQuery(typed)) $("cust-phone").value = typed;
-      else $("cust-name").value = typed;
+      const asPhone = by ? by === "phone" && !/^c-?\d+$/i.test(typed) : isDigitsHeavyQuery(typed);
+      if (asPhone) $("cust-phone").value = typed;
+      else if (by !== "phone") $("cust-name").value = typed;
     }
   }
   closeCustomerDialog();
   $("customer-dialog")?.showModal();
-  (isDigitsHeavyQuery(prefill || $("cust-search")?.value || "") ? $("cust-phone") : $("cust-name"))?.focus();
+  ($("cust-phone")?.value && !$("cust-name")?.value ? $("cust-name") : $("cust-phone"))?.focus();
 }
 
 function showCustomerError(message) {
@@ -6505,11 +6857,14 @@ function renderFulfillmentFields() {
   const summary = customerSummaryHtml(f, { addresses: delivery, delivery });
   // Never show "+ Add customer" alongside an already-selected customer card.
   const picker = hasCustomer ? "" : customerPickerHtml(delivery);
-  let html = deliveryCustomerOk
-    ? deliveryCustomerCardHtml(f)
-    : hasCustomer
-      ? summary
-      : picker;
+  if (!hasCustomer) state._custChanging = false;
+  let html = hasCustomer && state._custChanging
+    ? customerChangeHtml(f)
+    : deliveryCustomerOk
+      ? deliveryCustomerCardHtml(f)
+      : hasCustomer
+        ? summary
+        : picker;
   // Caller number without a saved customer (Takeaway etc.): goes on the bill and Orders.
   if (!hasCustomer && !delivery && f.customerPhone) {
     html =
@@ -6555,13 +6910,8 @@ function renderFulfillmentFields() {
     if (trigger) trigger.hidden = true;
     $("cust-search")?.focus();
   });
-  const custSearch = $("cust-search");
-  if (custSearch) {
-    syncCustSearchInputMode(custSearch);
-    custSearch.addEventListener("input", () => {
-      syncCustSearchInputMode(custSearch);
-      scheduleCustomerSearch();
-    });
+  for (const custSearch of [$("cust-search"), $("cust-search-name")].filter(Boolean)) {
+    custSearch.addEventListener("input", () => scheduleCustomerSearch());
     custSearch.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
       const hits = host.querySelectorAll("#cust-results .cust-hit");
@@ -6570,11 +6920,36 @@ function renderFulfillmentFields() {
       hits[0].click();
     });
   }
-  $("cust-add")?.addEventListener("click", () =>
-    openCustomerDialog("create", { prefill: $("cust-search")?.value || "" })
-  );
-  $("cust-change")?.addEventListener("click", () => openAddressPicker("customer"));
-  $("cust-edit")?.addEventListener("click", () => openCustomerDialog("edit"));
+  $("cust-add")?.addEventListener("click", () => {
+    const { q, by } = splitSearchQuery("cust-search");
+    openCustomerDialog("create", { prefill: q, by });
+  });
+  $("cust-change")?.addEventListener("click", startCustomerChange);
+  host.querySelectorAll(".cust-compact-change-btn").forEach((btn) => btn.addEventListener("click", startCustomerChange));
+  $("cust-change-cancel")?.addEventListener("click", () => {
+    state._custChanging = false;
+    renderFulfillmentFields();
+  });
+  $("cust-remove")?.addEventListener("click", () => {
+    state._custChanging = false;
+    clearSelectedCustomer();
+  });
+  $("cust-edit")?.addEventListener("click", () => void openCustomerEditor());
+  if (!state._ceBound) {
+    state._ceBound = true;
+    $("ce2-x")?.addEventListener("click", () => $("cust-editor")?.close());
+    $("ce2-cancel")?.addEventListener("click", () => $("cust-editor")?.close());
+    $("ce2-add")?.addEventListener("click", addCustomerEditorAddress);
+    $("ce2-save")?.addEventListener("click", () => void saveCustomerEditor());
+    // Pencil on the cart customer card (full, compact and delivery views).
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest?.(".cust-edit-icon")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void openCustomerEditor();
+    }, true);
+  }
+
   $("cust-pick-address")?.addEventListener("click", () => openAddressPicker("address"));
   $("cust-add-address")?.addEventListener("click", () => openAddressEditor(null));
   $("cust-add-phone")?.addEventListener("click", () => {
@@ -7003,7 +7378,35 @@ function paintReview() {
           }
           <button type="button" class="review-edit" id="review-change-customer">${hasCustomer ? "Change" : "Add customer"}</button>
         </span>
-      </div>`;
+      </div>
+      ${state._reviewCustChanging ? `<div class="customer-change-mode review-cust-change">
+        <div class="customer-search-row">
+<span class="cust-split-search">
+          <input id="rv-cust-search" class="cust-split-phone" type="search" placeholder="📞 Phone or C-no." autocomplete="off" enterkeyhint="search" inputmode="tel" data-vk="tel" aria-label="Search by phone or C-number" />
+          <input id="rv-cust-search-name" class="cust-split-name" type="search" placeholder="👤 Name or building" autocomplete="off" enterkeyhint="search" aria-label="Search by name" />
+        </span>
+          <button type="button" id="rv-cust-cancel" class="btn ghost">Cancel</button>
+        </div>
+        <div id="rv-cust-results" class="cust-results" hidden></div>
+        <div class="cust-change-actions">
+          <button type="button" id="rv-cust-new" class="btn ghost customer-new-btn">+ New customer</button>
+          ${hasCustomer ? `<button type="button" id="rv-cust-remove" class="btn ghost cust-remove-btn">Remove customer</button>` : ""}
+        </div>
+      </div>` : ""}`;
+    if (state._reviewCustChanging) {
+      const input = $("rv-cust-search");
+      for (const box of [input, $("rv-cust-search-name")].filter(Boolean)) {
+        box.addEventListener("input", () => {
+          clearTimeout(state._rvCustTimer);
+          const { q, by, inputId } = splitSearchQuery("rv-cust-search");
+          state._rvCustTimer = setTimeout(
+            () => runCustomerSearch(q, { hostId: "rv-cust-results", inputId, by }),
+            200
+          );
+        });
+      }
+      setTimeout(() => input?.focus(), 0);
+    }
   }
   const splitGroups = splitInUse()
     ? splitIds().filter((n) => linesForSplit(n).length)
@@ -7177,6 +7580,7 @@ function wantCashierPrint() {
 }
 
 async function openReview() {
+  state._reviewCustChanging = false;
   if (!state.cart.length) {
     setStatus("Add at least one item before sending.", false);
     return;
@@ -8240,18 +8644,19 @@ function renderCreditCustomer() {
   $("payment-credit-selected").hidden = !customer;
   $("payment-credit-lookup").hidden = Boolean(customer);
   $("payment-credit-selected-name").textContent = customer
-    ? [customer.name, customer.phone].filter(Boolean).join(" · ") : "";
+    ? [customer.customerCode, customer.name, customer.phone].filter(Boolean).join(" · ") : "";
   $("payment-credit-change").hidden = Boolean(state.payment.view?.customerId || state.payment.view?.creditCustomerId);
   const locked = state.payment.confirming || state.payment.uncertain;
-  for (const id of ["payment-credit-search", "payment-credit-create-toggle", "payment-credit-new-name", "payment-credit-new-phone", "payment-credit-create-save", "payment-credit-change"]) {
+  for (const id of ["payment-credit-search", "payment-credit-search-name", "payment-credit-create-toggle", "payment-credit-new-name", "payment-credit-new-phone", "payment-credit-create-save", "payment-credit-change"]) {
     const el = $(id); if (el && id !== "payment-credit-create-save") el.disabled = locked;
   }
 }
 function selectPaymentCreditCustomer(customer) {
   if (!customer?.customerId) return;
   state.payment.creditCustomer = { customerId: customer.customerId,
-    name: customer.name || "", phone: customer.phone || "" };
+    name: customer.name || "", phone: customer.phone || "", customerCode: customer.customerCode || "" };
   $("payment-credit-search").value = "";
+  if ($("payment-credit-search-name")) $("payment-credit-search-name").value = "";
   $("payment-credit-results").hidden = true;
   $("payment-credit-results").replaceChildren();
   $("payment-credit-create").hidden = true;
@@ -8261,21 +8666,29 @@ function selectPaymentCreditCustomer(customer) {
 let paymentCreditSearchSeq = 0;
 let paymentCreditSearchTimer = null;
 async function searchPaymentCreditCustomers() {
-  const input = $("payment-credit-search");
   const host = $("payment-credit-results");
-  const q = input?.value.trim() || "";
+  const split = splitSearchQuery("payment-credit-search");
+  const input = $(split.inputId);
+  const q = split.q;
   const seq = ++paymentCreditSearchSeq;
-  if (!host || q.length < 2 || !creditSelectionNeeded()) {
+  if (!host || q.length < 1 || !creditSelectionNeeded()) {
     if (host) { host.hidden = true; host.replaceChildren(); }
     return;
   }
   try {
-    const res = await api(`/v1/customers?q=${encodeURIComponent(q)}`);
+    const res = await api(`/v1/customers?q=${encodeURIComponent(q)}&by=${split.by}`);
     if (seq !== paymentCreditSearchSeq || input.value.trim() !== q || !$("payment-dialog")?.open) return;
     const customers = res.ok ? res.json?.customers || [] : [];
-    host.innerHTML = customers.length ? customers.map((customer) =>
-      `<button type="button" class="payment-credit-result" data-credit-customer-id="${escapeHtml(customer.customerId)}"><span>${escapeHtml(customer.name)}</span><small>${escapeHtml(customer.phone)}</small></button>`
-    ).join("") : '<p class="muted">No matching customers</p>';
+    host.innerHTML = customers.length ? customers.map((customer) => {
+      const place = customerHitPlace(customer);
+      return `<button type="button" class="cust-hit payment-credit-result" data-credit-customer-id="${escapeHtml(customer.customerId)}">
+        <span class="cust-hit-main">
+          ${customer.customerCode ? `<span class="cust-code">${escapeHtml(customer.customerCode)}</span>` : ""}
+          <strong>${escapeHtml(customer.name || "")}</strong>
+          <span class="cust-hit-phone">${escapeHtml(customer.phone || "")}</span>
+          ${place ? `<span class="cust-hit-place">${escapeHtml(place)}</span>` : ""}
+        </span></button>`;
+    }).join("") : '<p class="muted">No customer found. Use + New customer below.</p>';
     host.hidden = false;
     host.querySelectorAll("[data-credit-customer-id]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -8480,6 +8893,7 @@ async function openTakePayment(orderId, { fromPending = false, returnTo = "" } =
   clearTimeout(paymentCreditSearchTimer);
   delete $("payment-print-cashier")?.dataset.userTouched;
   $("payment-credit-search").value = "";
+  if ($("payment-credit-search-name")) $("payment-credit-search-name").value = "";
   $("payment-credit-results").hidden = true;
   $("payment-credit-results").replaceChildren();
   $("payment-credit-create").hidden = true;
@@ -8738,8 +9152,13 @@ function pendingQuery() {
 }
 
 function pendingSelectedTypeKeys() {
-  const key = state.pendingTypeKey || "";
-  return new Set(key ? [key] : []);
+  if (!(state.pendingTypeKeys instanceof Set)) state.pendingTypeKeys = new Set();
+  return state.pendingTypeKeys;
+}
+
+function pendingPicked() {
+  if (!(state.pendingPicked instanceof Set)) state.pendingPicked = new Set();
+  return state.pendingPicked;
 }
 
 function pendingOrderTypeKey(order) {
@@ -8784,13 +9203,14 @@ function renderPendingTypeFilters(orders = state.pendingOrders || []) {
     const key = pendingOrderTypeKey(order);
     counts.set(key, (counts.get(key) || 0) + 1);
   }
-  if (state.pendingTypeKey && !byKey.has(state.pendingTypeKey)) state.pendingTypeKey = "";
+  const chosenTypes = pendingSelectedTypeKeys();
+  for (const key of [...chosenTypes]) if (!byKey.has(key)) chosenTypes.delete(key);
   const options = [["", "All"], ...Array.from(byKey.entries())];
   wrap.hidden = byKey.size === 0;
   host.innerHTML = options
     .map(([key, label]) => {
       const n = key ? counts.get(key) || 0 : visible.length;
-      const on = (state.pendingTypeKey || "") === key;
+      const on = key ? chosenTypes.has(key) : chosenTypes.size === 0;
       return `<button type="button" class="pending-type-chip${on ? " is-on" : ""}" data-pending-type="${escapeHtml(key)}" aria-pressed="${on}">${escapeHtml(label)} <b>${n}</b></button>`;
     })
     .join("");
@@ -8877,6 +9297,12 @@ function renderPendingOrders() {
       if (day) return day;
       return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
     });
+  // Selection follows the filter: anything no longer visible is unselected.
+  const picked = pendingPicked();
+  const visibleIds = new Set(matched.map((o) => o.orderId));
+  for (const id of [...picked]) if (!visibleIds.has(id)) picked.delete(id);
+  state.pendingMatched = matched;
+  renderPendingBulkBar();
   const total = $("pending-total");
   if (total) {
     total.hidden = !matched.length;
@@ -8895,12 +9321,27 @@ function renderPendingOrders() {
     return;
   }
   let lastDay = null;
-  list.innerHTML = matched
+  const dayIds = new Map();
+  for (const o of matched) {
+    const k = pendingDayKey(o);
+    if (!dayIds.has(k)) dayIds.set(k, []);
+    dayIds.get(k).push(o.orderId);
+  }
+  const allOn = matched.every((o) => picked.has(o.orderId));
+  const scrollTop = list.scrollTop;
+  const selectAllRow = `<label class="pending-selall"><input type="checkbox" data-pending-all="1"${allOn ? " checked" : ""} /> <span>Select all (${matched.length})</span></label>`;
+  list.innerHTML = selectAllRow + matched
     .map((order) => {
       const money = paymentMoney(order);
       const day = pendingDayKey(order);
-      const dayHead = day !== lastDay ? `<p class="pending-day">${escapeHtml(pendingDayLabel(day))}</p>` : "";
+      const ids = dayIds.get(day) || [];
+      const dayOn = ids.length > 0 && ids.every((id) => picked.has(id));
+      const dayHead =
+        day !== lastDay
+          ? `<p class="pending-day"><label><input type="checkbox" data-pending-day="${escapeHtml(day)}"${dayOn ? " checked" : ""} /> ${escapeHtml(pendingDayLabel(day))}</label></p>`
+          : "";
       lastDay = day;
+      const isPicked = picked.has(order.orderId);
       const hasToken = order.tokenNumber != null && Number.isFinite(Number(order.tokenNumber));
       const tokenText = hasToken ? String(order.tokenNumber).padStart(3, "0") : "—";
       const behavior = String(order.fulfillmentBehavior || "").toUpperCase();
@@ -8912,8 +9353,9 @@ function renderPendingOrders() {
         ? `<p class="pending-cust">${order.customerCode ? `<span class="pending-code">${escapeHtml(order.customerCode)}</span>` : ""}${escapeHtml([name, phone].filter(Boolean).join(" · "))}</p>`
         : "";
       const partial = String(order.paymentStatus || "").toUpperCase() === "PARTIAL" || Number(order.paidCents || 0) > 0;
-      return `${dayHead}<article class="pending-payment-card">
+      return `${dayHead}<article class="pending-payment-card${isPicked ? " is-picked" : ""}" data-pending-card="${escapeHtml(order.orderId)}">
         <div class="pending-head">
+          <input type="checkbox" class="pending-pick" data-pending-pick="${escapeHtml(order.orderId)}"${isPicked ? " checked" : ""} aria-label="Select order" />
           <strong class="pending-token">${escapeHtml(tokenText)}</strong>
           <span class="pending-type ${PENDING_TYPE_CLASS[behavior] || "t-other"}">${escapeHtml(typeLabel)}</span>
           <span class="pending-time">${escapeHtml(pendingTime(order))}</span>
@@ -8931,6 +9373,261 @@ function renderPendingOrders() {
       </article>`;
     })
     .join("");
+  list.scrollTop = scrollTop;
+}
+
+/* ---------- Unpaid orders: multi-select actions ---------- */
+
+function selectedPendingOrders() {
+  const picked = pendingPicked();
+  return (state.pendingMatched || []).filter((o) => picked.has(o.orderId));
+}
+
+function renderPendingBulkBar() {
+  const drawer = $("pending-payments-drawer");
+  if (!drawer) return;
+  let bar = $("pending-bulk-bar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "pending-bulk-bar";
+    bar.className = "pending-bulk-bar";
+    drawer.append(bar);
+    bar.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-bulk]");
+      if (!btn) return;
+      if (btn.dataset.bulk === "clear") {
+        pendingPicked().clear();
+        renderPendingOrders();
+      } else if (btn.dataset.bulk === "pay") {
+        void openBulkPay();
+      } else if (btn.dataset.bulk === "assign") {
+        void openBulkAssign();
+      }
+    });
+  }
+  const orders = selectedPendingOrders();
+  bar.hidden = !orders.length;
+  drawer.classList.toggle("has-bulk", orders.length > 0);
+  if (!orders.length) {
+    bar.innerHTML = "";
+    return;
+  }
+  const money = paymentMoney(orders[0]);
+  const sum = orders.reduce((n, o) => n + Number(o.balanceCents || 0), 0);
+  const deliveries = orders.filter((o) => String(o.fulfillmentBehavior || "").toUpperCase() === "DELIVERY").length;
+  bar.innerHTML = `<div class="pending-bulk-info"><strong>${orders.length} selected</strong><span>${escapeHtml(money.format(sum))}</span></div>
+    <div class="pending-bulk-actions">
+      <button type="button" class="btn primary" data-bulk="pay">Take payment</button>
+      <button type="button" class="btn ghost" data-bulk="assign"${deliveries ? "" : " disabled"} title="${deliveries ? "Give the ready delivery orders to a rider" : "No delivery orders selected"}">🛵 Assign rider</button>
+      <button type="button" class="btn ghost" data-bulk="clear">Clear</button>
+    </div>`;
+}
+
+function pendingTokenShort(order) {
+  return order.tokenNumber != null && Number.isFinite(Number(order.tokenNumber))
+    ? String(order.tokenNumber).padStart(3, "0")
+    : order.orderNumber || "order";
+}
+
+async function openBulkPay() {
+  const orders = selectedPendingOrders();
+  if (!orders.length) return;
+  const money = paymentMoney(orders[0]);
+  const sum = orders.reduce((n, o) => n + Number(o.balanceCents || 0), 0);
+  const noCustomer = orders.filter((o) => !o.customerId).length;
+  let dlg = $("bulk-pay-dialog");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "bulk-pay-dialog";
+    dlg.className = "bulk-pay-dialog";
+    document.body.append(dlg);
+  }
+  const accountsRes = await api("/v1/bank-accounts");
+  const accounts = (accountsRes.ok ? accountsRes.json?.accounts || [] : []).filter(
+    (a) => a.accountType === "OPERATIONAL" && a.isActive
+  );
+  dlg.innerHTML = `<form method="dialog" class="bulk-pay-panel">
+    <header class="bulk-pay-head">
+      <div><h2>Pay ${orders.length} order${orders.length === 1 ? "" : "s"}</h2>
+      <p class="muted">Each order is paid in full by the method you choose.</p></div>
+      <button type="button" class="btn ghost small" data-bp="close" aria-label="Close">✕</button>
+    </header>
+    <div class="bulk-pay-total"><span>Total</span><strong>${escapeHtml(money.format(sum))}</strong></div>
+    <div class="bulk-pay-methods" role="radiogroup" aria-label="Payment method">
+      <label><input type="radio" name="bp-method" value="CASH" checked /> <span>Cash</span></label>
+      <label><input type="radio" name="bp-method" value="BANK" /> <span>Bank</span></label>
+      <label><input type="radio" name="bp-method" value="CREDIT" /> <span>Credit</span></label>
+    </div>
+    <label class="bulk-pay-bank" hidden>
+      <span>Bank account</span>
+      <select id="bp-bank">
+        <option value="">Select account</option>
+        ${accounts.map((a) => `<option value="${escapeHtml(a.accountId)}">${escapeHtml(a.displayName + " · " + a.bankName)}</option>`).join("")}
+      </select>
+    </label>
+    <p class="bulk-pay-credit-note muted" hidden>Each order goes on its own customer's credit.${noCustomer ? ` ${noCustomer} order${noCustomer === 1 ? " has" : "s have"} no customer and will be skipped.` : ""}</p>
+    <label class="bulk-pay-print"><span>Print receipts</span><input type="checkbox" id="bp-print" role="switch" /></label>
+    <p class="bulk-pay-error" role="alert" hidden></p>
+    <div class="bulk-pay-result" hidden></div>
+    <div class="bulk-pay-actions">
+      <button type="button" class="btn ghost" data-bp="close">Cancel</button>
+      <button type="button" class="btn primary" data-bp="go"></button>
+    </div>
+  </form>`;
+  const methodOf = () => dlg.querySelector('input[name="bp-method"]:checked')?.value || "CASH";
+  const goBtn = dlg.querySelector('[data-bp="go"]');
+  const errEl = dlg.querySelector(".bulk-pay-error");
+  const label = { CASH: "Cash", BANK: "Bank", CREDIT: "Credit" };
+  const paint = () => {
+    const m = methodOf();
+    dlg.querySelector(".bulk-pay-bank").hidden = m !== "BANK";
+    dlg.querySelector(".bulk-pay-credit-note").hidden = m !== "CREDIT";
+    goBtn.textContent = `Pay ${orders.length} · ${money.format(sum)} by ${label[m]}`;
+  };
+  paint();
+  dlg.querySelectorAll('input[name="bp-method"]').forEach((el) => el.addEventListener("change", paint));
+  let running = false;
+  let finished = false;
+  const finish = () => {
+    dlg.close();
+    if (finished) {
+      void refreshPendingCount();
+      void openPendingPayments();
+    }
+  };
+  dlg.querySelectorAll('[data-bp="close"]').forEach((el) =>
+    el.addEventListener("click", () => {
+      if (!running) finish();
+    })
+  );
+  dlg.oncancel = (event) => {
+    if (running) event.preventDefault();
+  };
+  goBtn.addEventListener("click", async () => {
+    if (finished) {
+      finish();
+      return;
+    }
+    if (running) return;
+    const method = methodOf();
+    const bankAccountId = method === "BANK" ? dlg.querySelector("#bp-bank").value : "";
+    if (method === "BANK" && !bankAccountId) {
+      errEl.textContent = "Select a bank account.";
+      errEl.hidden = false;
+      return;
+    }
+    errEl.hidden = true;
+    running = true;
+    const print = dlg.querySelector("#bp-print").checked;
+    dlg.querySelectorAll("input, select, [data-bp='close']").forEach((el) => (el.disabled = true));
+    goBtn.disabled = true;
+    const paid = [];
+    const skipped = [];
+    for (let i = 0; i < orders.length; i += 1) {
+      const o = orders[i];
+      const tok = pendingTokenShort(o);
+      goBtn.textContent = `Paying ${i + 1} of ${orders.length}…`;
+      if (method === "CREDIT" && !o.customerId) {
+        skipped.push(`${tok}: no customer for credit`);
+        continue;
+      }
+      let fresh;
+      try {
+        fresh = await readServerPayment(o.orderId);
+      } catch {
+        fresh = null;
+      }
+      if (!fresh?.ok || !fresh.json) {
+        skipped.push(`${tok}: could not check the order`);
+        continue;
+      }
+      const due = Number(fresh.json.unallocatedCents ?? fresh.json.balanceCents ?? 0);
+      if (!(due > 0)) {
+        skipped.push(`${tok}: already paid`);
+        continue;
+      }
+      let res;
+      try {
+        res = await api(`/v1/orders/${encodeURIComponent(o.orderId)}/payment-allocations`, {
+          method: "POST",
+          body: JSON.stringify({
+            submissionId: newSubmissionId(),
+            cashCents: method === "CASH" ? due : 0,
+            bankCents: method === "BANK" ? due : 0,
+            creditCents: method === "CREDIT" ? due : 0,
+            bankAccountId: bankAccountId || undefined,
+            creditCustomerId: method === "CREDIT" ? o.customerId : undefined,
+            currencyCode: fresh.json.currencyCode,
+            printCashier: print,
+          }),
+        });
+      } catch {
+        res = null;
+      }
+      if (res?.ok) {
+        paid.push(o);
+        pendingPicked().delete(o.orderId);
+      } else {
+        skipped.push(`${tok}: ${res?.json?.error || "connection problem - check this order"}`);
+      }
+    }
+    running = false;
+    finished = true;
+    const paidSum = paid.reduce((n, o) => n + Number(o.balanceCents || 0), 0);
+    const result = dlg.querySelector(".bulk-pay-result");
+    result.hidden = false;
+    result.innerHTML = `<p class="bulk-pay-ok">✓ ${paid.length} paid${paid.length ? ` · ${escapeHtml(money.format(paidSum))} by ${label[method]}` : ""}</p>${
+      skipped.length
+        ? `<p class="bulk-pay-skip">${skipped.length} not paid:</p><ul>${skipped.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>`
+        : ""
+    }`;
+    dlg.querySelectorAll("[data-bp='close']").forEach((el) => (el.disabled = false));
+    goBtn.disabled = false;
+    goBtn.textContent = "Done";
+  });
+  if (!dlg.open) dlg.showModal();
+}
+
+async function openBulkAssign() {
+  const deliveries = selectedPendingOrders().filter(
+    (o) => String(o.fulfillmentBehavior || "").toUpperCase() === "DELIVERY"
+  );
+  if (!deliveries.length) return;
+  const bar = $("pending-bulk-bar");
+  const btn = bar?.querySelector('[data-bulk="assign"]');
+  if (btn) btn.disabled = true;
+  try {
+    const details = await Promise.all(
+      deliveries.map((o) =>
+        api(`/v1/order-monitor/${encodeURIComponent(o.orderId)}`).then((r) => (r.ok ? r.json?.order : null)).catch(() => null)
+      )
+    );
+    const mod = await import("/riderAssign.js?v=p2");
+    let ready = mod.assignableOrders(details.filter(Boolean));
+    const notReady = deliveries.length - ready.length;
+    if (!ready.length) {
+      window.alert("None of the selected delivery orders is Ready without a rider.");
+      return;
+    }
+    let note = "";
+    if (ready.length > 20) {
+      note = `Only 20 orders can go at once. The first 20 are in this list.`;
+      ready = ready.slice(0, 20);
+    }
+    if (notReady > 0) note = `${notReady} selected delivery order${notReady === 1 ? " is" : "s are"} not Ready or already with a rider - left out. ${note}`;
+    if (note) window.alert(note.trim());
+    await mod.openRiderAssign({
+      order: ready[0],
+      onlyOrders: ready,
+      api: (path, method = "GET", body) => api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) }),
+      onRefresh: async () => {
+        await openPendingPayments();
+      },
+      formatMoney: (o, cents) => paymentMoney(o).format(cents),
+    });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function unpaidBillLineNotes(line) {
@@ -9176,11 +9873,29 @@ function bindUi() {
   $("review-meta")?.addEventListener("click", (e) => {
     if (e.target.closest("#review-edit-customer")) {
       if (!state.fulfillment.customerId) return;
-      openCustomerDialog("edit");
+      void openCustomerEditor();
       return;
     }
     if (e.target.closest("#review-change-customer")) {
-      openAddressPicker("customer");
+      state._reviewCustChanging = !state._reviewCustChanging;
+      paintReview();
+      return;
+    }
+    if (e.target.closest("#rv-cust-cancel")) {
+      state._reviewCustChanging = false;
+      paintReview();
+      return;
+    }
+    if (e.target.closest("#rv-cust-new")) {
+      const { q, by } = splitSearchQuery("rv-cust-search");
+      openCustomerDialog("create", { prefill: q, by });
+      return;
+    }
+    if (e.target.closest("#rv-cust-remove")) {
+      state._reviewCustChanging = false;
+      clearSelectedCustomer();
+      paintReview();
+      return;
     }
   });
   $("review-print-kitchen")?.addEventListener("change", () => {
@@ -9241,7 +9956,11 @@ function bindUi() {
   $("pending-type-filter-options")?.addEventListener("click", (event) => {
     const chip = event.target.closest("[data-pending-type]");
     if (!chip) return;
-    state.pendingTypeKey = chip.dataset.pendingType || "";
+    const key = chip.dataset.pendingType || "";
+    const keys = pendingSelectedTypeKeys();
+    if (!key) keys.clear();
+    else if (keys.has(key)) keys.delete(key);
+    else keys.add(key);
     if (state.pendingOrders) renderPendingOrders();
   });
   $("pending-token")?.addEventListener("input", () => {
@@ -9251,7 +9970,34 @@ function bindUi() {
     if (state.pendingOrders) renderPendingOrders();
   });
   $("pending-backdrop")?.addEventListener("click", () => setPendingDrawer(false));
+  $("pending-payments-list")?.addEventListener("change", (event) => {
+    const box = event.target.closest('input[type="checkbox"]');
+    if (!box) return;
+    const picked = pendingPicked();
+    const matched = state.pendingMatched || [];
+    let ids = [];
+    if (box.dataset.pendingAll) ids = matched.map((o) => o.orderId);
+    else if (box.dataset.pendingDay != null) ids = matched.filter((o) => pendingDayKey(o) === box.dataset.pendingDay).map((o) => o.orderId);
+    else if (box.dataset.pendingPick) ids = [box.dataset.pendingPick];
+    for (const id of ids) {
+      if (box.checked) picked.add(id);
+      else picked.delete(id);
+    }
+    renderPendingOrders();
+  });
   $("pending-payments-list")?.addEventListener("click", (event) => {
+    // Tap on the card's empty space selects it (buttons, checkboxes and links keep their own action).
+    if (!event.target.closest("button, a, input, label, select")) {
+      const card = event.target.closest("[data-pending-card]");
+      if (card) {
+        const picked = pendingPicked();
+        const id = card.dataset.pendingCard;
+        if (picked.has(id)) picked.delete(id);
+        else picked.add(id);
+        renderPendingOrders();
+        return;
+      }
+    }
     const viewBtn = event.target.closest("[data-view-bill]");
     if (viewBtn) {
       void openUnpaidBillDetails(viewBtn.dataset.viewBill);
@@ -9313,10 +10059,12 @@ function bindUi() {
     });
   }
   $("payment-bank-account")?.addEventListener("change", () => renderPaymentEntry());
-  $("payment-credit-search")?.addEventListener("input", () => {
-    clearTimeout(paymentCreditSearchTimer);
-    paymentCreditSearchTimer = setTimeout(searchPaymentCreditCustomers, 200);
-  });
+  for (const id of ["payment-credit-search", "payment-credit-search-name"]) {
+    $(id)?.addEventListener("input", () => {
+      clearTimeout(paymentCreditSearchTimer);
+      paymentCreditSearchTimer = setTimeout(searchPaymentCreditCustomers, 200);
+    });
+  }
   $("payment-credit-change")?.addEventListener("click", () => {
     if (state.payment.confirming || state.payment.uncertain || (state.payment.view?.customerId || state.payment.view?.creditCustomerId)) return;
     state.payment.creditCustomer = null;
@@ -9326,7 +10074,12 @@ function bindUi() {
   $("payment-credit-create-toggle")?.addEventListener("click", () => {
     const box = $("payment-credit-create");
     box.hidden = !box.hidden;
-    if (!box.hidden) $("payment-credit-new-name").focus();
+    if (box.hidden) return;
+    // What was typed in the search goes into the right box.
+    const split = splitSearchQuery("payment-credit-search");
+    if (split.q && split.by === "phone" && !/^c-?\d+$/i.test(split.q)) $("payment-credit-new-phone").value ||= split.q;
+    else if (split.q && split.by === "name") $("payment-credit-new-name").value ||= split.q;
+    $("payment-credit-new-name").focus();
   });
   $("payment-credit-create-save")?.addEventListener("click", () => void createPaymentCreditCustomer());
   $("payment-renew")?.addEventListener("click", () => {
@@ -9419,6 +10172,7 @@ function bindUi() {
     saveAddressEditor();
   });
   $("picker-cust-search")?.addEventListener("input", schedulePickerSearch);
+  $("picker-cust-search-name")?.addEventListener("input", schedulePickerSearch);
   $("picker-show-customer")?.addEventListener("click", () => {
     $("address-picker-dialog")?.classList.add("show-customer-search");
     $("picker-cust-search")?.focus();

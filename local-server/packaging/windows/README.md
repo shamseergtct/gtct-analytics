@@ -7,7 +7,9 @@ Bundled **Node.js 24** + **NSIS** multi-architecture setup for the existing Loca
 
 After install (**one Setup EXE — no manual CMD**):
 
-1. A **Scheduled Task** (`GTCT Restaurant Host`) starts `GTCTRestaurantPilot.exe --host` at **Windows logon**.
+1. A **Scheduled Task** (`GTCT Restaurant Host`) starts `GTCTRestaurantPilot.exe --host` at **Windows logon**, and again every **5 minutes** if it is not running (watchdog). No 3-day time limit, runs on battery, restarts on failure (`register-host-task.ps1`).
+   - The host restarts the Node server by itself whenever it stops (crash, Wi‑Fi change).
+   - While the host runs, Windows is told not to sleep; the boot task also sets sleep/hibernate to **Never** and keeps network adapters powered.
 2. The host binds **LAN HTTPS** on this PC’s private Wi‑Fi/Ethernet IP (self-signed cert under `%LOCALAPPDATA%\GTCT\RestaurantPilot\tls\`).
 3. The **desktop shortcut** only opens the browser. Closing the browser does **not** stop the server.
 4. Install runs **Prepare LAN Access** automatically, and registers a **SYSTEM startup task** (`GTCT Restaurant LAN Prepare`) so LAN stays open after reboot:

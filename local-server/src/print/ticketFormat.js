@@ -390,6 +390,9 @@ export function renderCashierReceipt(payload, options = {}) {
   if (payload.orderEdited) {
     lines.push(center("*** ORDER UPDATED ***", width));
   }
+  if (payload.paymentCorrected) {
+    lines.push(center("*** PAYMENT CORRECTED ***", width));
+  }
   if (payload.isReprint) {
     lines.push(center("Duplicate of original", width));
   }

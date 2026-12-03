@@ -8,6 +8,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# Only ONE copy of this script may run: several copies fight over port 8787 and
+# keep restarting each other (the page then "cannot be found" at random times).
+LOCK_FILE="${TMPDIR:-/tmp}/gtct-pos-start.pid"
+if [[ -f "$LOCK_FILE" ]]; then
+  OTHER="$(cat "$LOCK_FILE" 2>/dev/null || true)"
+  if [[ -n "$OTHER" && "$OTHER" != "$$" ]] && kill -0 "$OTHER" 2>/dev/null \
+     && ps -p "$OTHER" -o command= 2>/dev/null | grep -q "start-mac-lan.sh"; then
+    echo "GTCT POS is already running (pid ${OTHER}). Not starting a second copy."
+    echo "To restart it: bash scripts/restart-pos.sh (from the gtct-analytics folder)"
+    exit 0
+  fi
+fi
+echo "$$" > "$LOCK_FILE"
+
 HOST_NAME="${GTCT_LAN_HOSTNAME:-gtct-pos}"
 TLS_DIR="${GTCT_TLS_DIR:-$HOME/Library/Application Support/GTCT/RestaurantLocalServer/tls}"
 CERT="${GTCT_TLS_CERT_FILE:-$TLS_DIR/${HOST_NAME}.crt}"
@@ -64,6 +78,9 @@ cleanup() {
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
+  if [[ "$(cat "$LOCK_FILE" 2>/dev/null || true)" == "$$" ]]; then
+    rm -f "$LOCK_FILE"
+  fi
 }
 trap cleanup EXIT INT TERM
 
@@ -79,8 +96,7 @@ start_loopback() {
   export GTCT_ALLOW_LAN_BIND=false
   export GTCT_ENABLE_LAN_LISTENER=false
 
-  npm start &
-  SERVER_PID=$!
+  run_server
   CURRENT_MODE="loopback"
   CURRENT_IP=""
 }
@@ -117,20 +133,59 @@ start_lan() {
   echo "  network watch: every ${WATCH_SECS}s (auto-reconnect on router/Wi-Fi change)"
   echo
 
-  npm start &
-  SERVER_PID=$!
+  run_server
   CURRENT_MODE="lan"
   CURRENT_IP="$lan_ip"
+}
+
+# Node runs directly (not through npm) so SERVER_PID is the real server and
+# stopping it never leaves an old server behind holding the port.
+run_server() {
+  wait_port_free
+  node src/index.js &
+  SERVER_PID=$!
+}
+
+# Before starting, make sure nothing else still holds the port (old server).
+wait_port_free() {
+  local i pids
+  for i in $(seq 1 20); do
+    pids="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
+    [[ -z "$pids" ]] && return 0
+    if [[ "$i" == "10" ]]; then
+      echo "Port ${PORT} still busy (pid ${pids}) — stopping the old server"
+      # shellcheck disable=SC2086
+      kill $pids 2>/dev/null || true
+    fi
+    if [[ "$i" == "18" ]]; then
+      # shellcheck disable=SC2086
+      kill -9 $pids 2>/dev/null || true
+    fi
+    sleep 0.5
+  done
 }
 
 stop_server() {
   if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
     echo "Stopping server (pid ${SERVER_PID}) to rebind…"
     kill "$SERVER_PID" 2>/dev/null || true
+    local i
+    for i in $(seq 1 20); do
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    kill -9 "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   SERVER_PID=""
 }
+
+# Keep this Mac awake while the POS server runs (no idle/system sleep;
+# the screen may still turn off). Stops automatically when this script ends.
+if command -v caffeinate >/dev/null 2>&1; then
+  caffeinate -i -s -m -w $$ &
+  echo "Sleep: blocked while the POS runs (caffeinate)"
+fi
 
 # First boot
 FIRST_IP="$(detect_lan_ip)"

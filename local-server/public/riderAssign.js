@@ -78,10 +78,14 @@ export async function openRiderAssign(opts) {
   const dlg = ensureDialog();
   const returnFocus = document.activeElement;
   const selected = new Set([order.orderId]);
+  // Bulk mode (Unpaid orders list): exactly these orders, all pre-selected, any day.
+  const fixed = Array.isArray(opts.onlyOrders) ? assignableOrders(opts.onlyOrders) : null;
   // Other ready orders of the same business day: same block first, then oldest token.
   const day = String(order.businessDate || "").slice(0, 10);
   const extras = changing
     ? []
+    : fixed
+    ? fixed.filter((o) => o.orderId !== order.orderId)
     : assignableOrders(opts.boardOrders).filter(
         (o) => o.orderId !== order.orderId && (!day || String(o.businessDate || "").slice(0, 10) === day)
       );
@@ -93,7 +97,8 @@ export async function openRiderAssign(opts) {
     return Number(a.tokenNumber || 0) - Number(b.tokenNumber || 0);
   });
   const FIRST_SHOWN = 8;
-  let showAll = false;
+  let showAll = Boolean(fixed);
+  if (fixed) for (const o of extras) selected.add(o.orderId);
   const allOrders = [order, ...extras];
   let riders = [];
   let chosen = null;
@@ -132,7 +137,8 @@ export async function openRiderAssign(opts) {
 
   const foot = el("footer", "ra-foot");
   const printRow = el("label", "ra-print");
-  printRow.append(el("span", "", "Print rider copy"));
+  const printLabel = el("span", "", "Print rider copy");
+  printRow.append(printLabel);
   const printSw = el("input", "");
   printSw.type = "checkbox";
   printSw.setAttribute("role", "switch");
@@ -179,29 +185,39 @@ export async function openRiderAssign(opts) {
 
   function paintSummary() {
     const list = selectedOrders();
+    // Rider copy only for a single order: off and locked when more are selected.
+    const many = list.length > 1;
+    printSw.disabled = many;
+    printSw.checked = many ? false : printSlip;
+    printRow.classList.toggle("is-off", many);
+    printLabel.textContent = many ? "Print rider copy (1 order only)" : "Print rider copy";
     const total = list.reduce((n, o) => n + Number(o.totalCents || 0), 0);
     const tokens = list.map((o) => tokenText(o).replace(/^Token /, "")).join(", ");
     const firstName = list.length === 1 ? String(list[0].customerName || "").trim() : "";
     sub.textContent = `${list.length === 1 ? tokenText(list[0]) : `Tokens ${tokens}`}${firstName ? ` · ${firstName}` : ""} · ${list.length} order${list.length === 1 ? "" : "s"} · ${money(order, total)}`;
     if (changing) sub.textContent += ` · now with ${order.deliveryBoyName}`;
-    go.textContent = chosen
+    if (!list.length) sub.textContent = "No order selected · tap an order below";
+    go.textContent = !list.length
+      ? "Select an order"
+      : chosen
       ? `Give ${list.length} order${list.length === 1 ? "" : "s"} to ${chosen.name}`
       : "Choose a rider";
     changeRider.hidden = !chosen;
-    go.classList.toggle("is-waiting", !chosen);
+    go.classList.toggle("is-waiting", !chosen || !list.length);
   }
 
   function paintOrders() {
     ordersBox.replaceChildren();
-    if (!extras.length) return;
+    if (changing) return;
+    // One list: the order you pressed (ticked) + other ready orders without a rider.
     const labelRow = el("div", "ra-label-row");
-    labelRow.append(el("p", "ra-label", "Also give (ready, no rider)"));
-    const picked = extras.filter((o) => selected.has(o.orderId)).length;
+    labelRow.append(el("p", "ra-label", "Orders (ready, no rider)"));
+    const picked = allOrders.filter((o) => selected.has(o.orderId)).length;
     if (picked) {
       const clear = el("button", "ra-clear", `Unselect all (${picked})`);
       clear.type = "button";
       clear.addEventListener("click", () => {
-        for (const o of extras) selected.delete(o.orderId);
+        for (const o of allOrders) selected.delete(o.orderId);
         paintOrders();
         paintSummary();
       });
@@ -209,7 +225,7 @@ export async function openRiderAssign(opts) {
     }
     ordersBox.append(labelRow);
     const chips = el("div", "ra-order-chips");
-    const shown = showAll ? extras : extras.filter((o, i) => i < FIRST_SHOWN || selected.has(o.orderId));
+    const shown = showAll ? allOrders : allOrders.filter((o, i) => i < FIRST_SHOWN + 1 || selected.has(o.orderId));
     for (const o of shown) {
       const chip = el("button", "ra-order-chip");
       chip.type = "button";
@@ -224,7 +240,7 @@ export async function openRiderAssign(opts) {
         chip.append(nm);
       }
       if (blockOf(o)) chip.append(el("span", "ra-chip-block", `Blk ${blockOf(o)}`));
-      if (block && blockOf(o) === block) chip.classList.add("is-near");
+      if (o !== order && block && blockOf(o) === block) chip.classList.add("is-near");
       chip.addEventListener("click", () => {
         if (selected.has(o.orderId)) selected.delete(o.orderId);
         else selected.add(o.orderId);
@@ -233,8 +249,8 @@ export async function openRiderAssign(opts) {
       });
       chips.append(chip);
     }
-    if (shown.length < extras.length) {
-      const more = el("button", "ra-more", `+${extras.length - shown.length} more`);
+    if (shown.length < allOrders.length) {
+      const more = el("button", "ra-more", `+${allOrders.length - shown.length} more`);
       more.type = "button";
       more.addEventListener("click", () => {
         showAll = true;
@@ -297,13 +313,18 @@ export async function openRiderAssign(opts) {
       return;
     }
     const list = selectedOrders();
+    if (!list.length) {
+      error.textContent = "Select at least one order.";
+      error.hidden = false;
+      return;
+    }
     busy = true;
     go.disabled = true;
     go.textContent = "Giving…";
     const res = await api("/v1/delivery-assign", "POST", {
       riderUserId: chosen.userId,
       orderIds: list.map((o) => o.orderId),
-      printSlip,
+      printSlip: printSlip && selectedOrders().length === 1,
     });
     busy = false;
     go.disabled = false;

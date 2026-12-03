@@ -1069,3 +1069,5 @@
 .ra-order-chip .ra-chip-name { max-width: 13ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .ra-order-chip .ra-chip-block { color: #5b6b7c; font-size: .8rem; white-space: nowrap; }
 .ra-order-chip.is-on .ra-chip-block { color: #185fa5; }
+.ra-print.is-off { opacity: .5; }
+.ra-print.is-off input { cursor: not-allowed; }

@@ -107,6 +107,7 @@ function summary(row) {
     fulfillmentBehavior: row.fulfillment_behavior || "",
     fulfillmentStatus: row.status || "",
     customerName: row.customer_name || "",
+    customerId: row.customer_id || "",
     customerCode: customerCodeFor(row.tenant_id, row.customer_id),
     customerPhone: row.customer_phone || "",
     totalCents: Number(row.total_cents || 0),

@@ -1,0 +1,43 @@
+/* Find order (top bar 🔍 / F2) */
+.qf-dialog { border: 0; border-radius: 16px; padding: 0; width: min(640px, 96vw); max-height: 86vh; margin-top: 6vh; box-shadow: 0 18px 48px rgba(15, 22, 33, 0.3); color: #142033; }
+.qf-dialog::backdrop { background: rgba(15, 22, 33, 0.45); }
+.qf-panel { display: flex; flex-direction: column; max-height: 86vh; }
+.qf-head { display: flex; gap: 0.5rem; padding: 0.9rem 0.9rem 0.4rem; align-items: center; }
+.qf-box { flex: 1 1 auto; display: flex; align-items: center; gap: 0.4rem; border: 2px solid #378add; border-radius: 12px; padding: 0 0.7rem; background: #fff; }
+.qf-icon { font-size: 1.05rem; }
+.qf-input { flex: 1 1 auto; min-height: 50px; border: 0; outline: 0; font: inherit; font-size: 1.15rem; background: transparent; color: inherit; }
+.qf-close { width: 46px; height: 46px; min-height: 46px; padding: 0; flex: 0 0 auto; }
+.qf-opts { display: flex; justify-content: space-between; align-items: center; padding: 0.1rem 1rem 0.5rem; color: #5b6b7c; font-size: .88rem; font-weight: 600; }
+.qf-days { display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer; }
+.qf-days input { appearance: none; -webkit-appearance: none; width: 40px; height: 24px; border-radius: 99px; background: #cfd8e3; position: relative; margin: 0; cursor: pointer; transition: background .15s; }
+.qf-days input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left .15s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+.qf-days input:checked { background: #0c447c; }
+.qf-days input:checked::after { left: 19px; }
+.qf-list { overflow: auto; padding: 0 0.9rem 0.9rem; display: grid; gap: 0.45rem; align-content: start; }
+.qf-empty { margin: 0.6rem 0.2rem; color: #5b6b7c; }
+.qf-hit { display: grid; gap: 0.2rem; text-align: left; width: 100%; border: 1px solid #dfe6ee; border-radius: 12px; background: #fff; padding: 0.6rem 0.75rem; font: inherit; color: inherit; cursor: pointer; }
+.qf-hit:hover, .qf-hit:focus-visible { border-color: #378add; background: #f3f8fe; outline: none; }
+.qf-top { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+.qf-token { font-size: 1.35rem; font-weight: 800; min-width: 2.6ch; }
+.qf-type { font-size: .82rem; font-weight: 700; color: #3c3489; background: #eeedfe; border-radius: 99px; padding: 0.1rem 0.55rem; }
+.qf-chip { font-size: .78rem; font-weight: 700; border-radius: 99px; padding: 0.1rem 0.55rem; background: #f1f4f8; color: #44546a; }
+.qf-chip.is-unpaid { background: #faeeda; color: #854f0b; }
+.qf-chip.is-paid { background: #e1f5ee; color: #0f6e56; }
+.qf-chip.is-ready { background: #e6f1fb; color: #0c447c; }
+.qf-chip.is-out { background: #eeedfe; color: #3c3489; }
+.qf-chip.is-done { background: #e1f5ee; color: #0f6e56; }
+.qf-chip.is-void { background: #fcebeb; color: #a32d2d; }
+.qf-total { margin-left: auto; font-size: 1.02rem; }
+.qf-sub { color: #5b6b7c; font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Details opened from search sit above the search window */
+.pc-due { display: flex; justify-content: space-between; align-items: baseline; background: #f6eedf; border-radius: 10px; padding: 0.65rem 0.8rem; font-weight: 700; color: #633806; }
+.pc-due strong { font-size: 1.35rem; }
+.pc-methods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.45rem; }
+.pc-methods label { display: flex; align-items: center; justify-content: center; gap: 0.4rem; min-height: 48px; border: 1px solid #d7e0ea; border-radius: 10px; font-weight: 700; cursor: pointer; }
+.pc-methods label:has(input:checked) { border: 2px solid #0c447c; background: #e6f1fb; color: #0c447c; }
+.pc-methods label.is-off { opacity: .45; cursor: default; }
+.pc-change { margin: 0; font-weight: 800; color: #b54708; min-height: 1.2em; }
+.pc-change.is-ok { color: #027a48; }
+.pe-row[hidden], .pc-change[hidden], .pe-hint[hidden] { display: none; }
+/* top bar button */
+.tt-find { display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; }

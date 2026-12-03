@@ -87,6 +87,7 @@ Section "Install" SecInstall
   File /oname=trust-lan-cert.ps1 "..\scripts\trust-lan-cert.ps1"
   File /oname=Trust-LAN-Certificate.cmd "..\scripts\Trust-LAN-Certificate.cmd"
   File /oname=prepare-lan-access.ps1 "..\scripts\prepare-lan-access.ps1"
+  File /oname=register-host-task.ps1 "..\scripts\register-host-task.ps1"
   File /oname=Prepare-LAN-Access.cmd "..\scripts\Prepare-LAN-Access.cmd"
   File /oname=Reset-Staff-Password.cmd "..\scripts\Reset-Staff-Password.cmd"
   File /oname=caller-id-modem.ps1 "..\scripts\caller-id-modem.ps1"
@@ -127,10 +128,11 @@ Section "Install" SecInstall
   nsExec::ExecToLog 'schtasks /Delete /TN "${CALLER_ID_TASK_NAME}" /F'
   nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\caller-id-modem.ps1" -StopAll'
 
-  ; Always-on host at user logon (LAN HTTPS when private IP + cert ready).
+  ; Always-on host: at logon + 5-minute watchdog, no 3-day limit, battery OK,
+  ; restart on failure (register-host-task.ps1; falls back to schtasks).
   DetailPrint "Registering Scheduled Task: ${HOST_TASK_NAME}"
   nsExec::ExecToLog 'schtasks /Delete /TN "${HOST_TASK_NAME}" /F'
-  nsExec::ExecToLog 'schtasks /Create /F /TN "${HOST_TASK_NAME}" /SC ONLOGON /RL LIMITED /TR "\"$INSTDIR\GTCTRestaurantPilot.exe\" --host"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\register-host-task.ps1" -InstallDir "$INSTDIR" -TaskName "${HOST_TASK_NAME}"'
   ; Start host now so other devices can connect without reboot
   DetailPrint "Starting always-on host..."
   Exec '"$INSTDIR\GTCTRestaurantPilot.exe" --host'
@@ -165,6 +167,7 @@ Section "Uninstall"
   ; Stop host / app (best-effort).
   nsExec::ExecToLog 'schtasks /End /TN "${HOST_TASK_NAME}"'
   nsExec::ExecToLog 'schtasks /Delete /TN "${HOST_TASK_NAME}" /F'
+  nsExec::ExecToLog 'schtasks /Delete /TN "${HOST_TASK_NAME} Watchdog" /F'
   nsExec::ExecToLog 'schtasks /End /TN "${LAN_TASK_NAME}"'
   nsExec::ExecToLog 'schtasks /Delete /TN "${LAN_TASK_NAME}" /F'
   nsExec::ExecToLog 'schtasks /End /TN "${CALLER_ID_TASK_NAME}"'

@@ -14,7 +14,8 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=print3" />
+    <link rel="stylesheet" href="/styles.css?v=bulk1" />
+    <link rel="stylesheet" href="/riderAssign.css?v=2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
@@ -276,6 +277,29 @@
 
     <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
+    <dialog id="cust-editor" class="cust-editor-dialog" aria-labelledby="ce2-title">
+      <div class="ce2-panel">
+        <header class="ce2-head">
+          <h3 id="ce2-title">Edit customer</h3>
+          <button type="button" id="ce2-x" class="btn ghost small" aria-label="Close">✕</button>
+        </header>
+        <div class="ce2-body">
+          <div class="ce2-profile">
+            <label class="field"><span>Name</span><input id="ce2-name" type="text" maxlength="80" autocomplete="off" /></label>
+            <label class="field"><span>Main number</span><input id="ce2-phone" type="tel" inputmode="tel" data-vk="tel" maxlength="30" autocomplete="off" /></label>
+          </div>
+          <p class="ce2-label">Saved addresses <span id="ce2-count"></span></p>
+          <div id="ce2-addresses" class="ce2-addresses"></div>
+          <button type="button" id="ce2-add" class="ce2-add">+ Add another address</button>
+          <p id="ce2-error" class="error" role="alert" hidden></p>
+        </div>
+        <footer class="ce2-foot">
+          <button type="button" id="ce2-cancel" class="btn ghost">Cancel</button>
+          <button type="button" id="ce2-save" class="btn primary">Save</button>
+        </footer>
+      </div>
+    </dialog>
+
     <dialog id="customer-dialog" class="customer-dialog" aria-labelledby="customer-dialog-title">
       <div class="hold-form">
         <h3 id="customer-dialog-title">Add customer</h3>
@@ -350,14 +374,10 @@
         <div id="picker-customer-section" class="picker-search">
           <label class="field">
             <span>Search customer</span>
-            <input
-              id="picker-cust-search"
-              type="search"
-              placeholder="Search name or phone"
-              autocomplete="off"
-              enterkeyhint="search"
-              inputmode="tel"
-            />
+            <span class="cust-split-search">
+              <input id="picker-cust-search" class="cust-split-phone" type="search" placeholder="📞 Phone or C-no." autocomplete="off" enterkeyhint="search" inputmode="tel" data-vk="tel" aria-label="Search by phone or C-number" />
+              <input id="picker-cust-search-name" class="cust-split-name" type="search" placeholder="👤 Name or building" autocomplete="off" enterkeyhint="search" aria-label="Search by name" />
+            </span>
           </label>
           <div id="picker-cust-results" class="cust-results" hidden></div>
           <div id="picker-phone-prompt" class="picker-phone-prompt" hidden>
@@ -837,9 +857,12 @@
                 <button type="button" id="payment-credit-change" class="btn ghost payment-credit-small">Change</button>
               </div>
               <div id="payment-credit-lookup">
-                <input id="payment-credit-search" type="search" autocomplete="off" placeholder="Search name or phone" />
+                <span class="cust-split-search">
+                  <input id="payment-credit-search" class="cust-split-phone" type="search" autocomplete="off" inputmode="tel" data-vk="tel" placeholder="📞 Phone or C-no." aria-label="Search credit customer by phone or C-number" />
+                  <input id="payment-credit-search-name" class="cust-split-name" type="search" autocomplete="off" placeholder="👤 Name or building" aria-label="Search credit customer by name" />
+                </span>
                 <div id="payment-credit-results" class="payment-credit-results" hidden></div>
-                <button type="button" id="payment-credit-create-toggle" class="btn ghost payment-credit-small">Add new customer</button>
+                <button type="button" id="payment-credit-create-toggle" class="btn ghost payment-credit-small">+ New customer</button>
                 <div id="payment-credit-create" class="payment-credit-create" hidden>
                   <input id="payment-credit-new-name" type="text" maxlength="120" autocomplete="name" placeholder="Customer name" aria-label="Customer name" />
                   <input id="payment-credit-new-phone" type="tel" maxlength="30" autocomplete="tel" placeholder="Phone number" aria-label="Customer phone" />
@@ -902,7 +925,8 @@
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=2"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/app.js?v=print3"></script>
-      <script defer src="/scroll-nav.js"></script>
+    <script type="module" src="/app.js?v=p2"></script>
+      <script defer src="/scroll-nav.js?v=3"></script>
+      <script defer src="/top-tools.js?v=7"></script>
   </body>
 </html>

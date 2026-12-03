@@ -12,6 +12,27 @@ import { startCloudDeliveryBridgeLoop } from "./services/cloudDeliveryBridge.js"
 import { startCallerIdAgent } from "./services/callerIdAgent.js";
 import { assignMissingCustomerNumbers } from "./services/customers.js";
 
+// One bad request or background job must not take the whole POS down.
+// Promise errors are logged and the server keeps running; a truly broken state
+// (uncaught exception) is logged and the process exits so the host restarts it.
+process.on("unhandledRejection", (reason) => {
+  try {
+    log.error("Unhandled promise error (server kept running)", {
+      error: reason instanceof Error ? reason.stack || reason.message : String(reason),
+    });
+  } catch {
+    console.error("Unhandled promise error", reason);
+  }
+});
+process.on("uncaughtException", (err) => {
+  try {
+    log.error("Uncaught error - restarting server", { error: err?.stack || String(err) });
+  } catch {
+    console.error("Uncaught error", err);
+  }
+  setTimeout(() => process.exit(1), 300).unref();
+});
+
 async function boot() {
   const config = loadConfig({ mode: "http" });
   inspectExistingTestDatabase(config);
@@ -55,6 +76,7 @@ async function boot() {
   // (http://127.0.0.1) with the normal loopback-only rules, so the cashier PC keeps
   // working when Wi-Fi drops or the LAN address changes. Only this PC can reach it.
   let loopbackServer = null;
+  const shuttingDownFlag = { value: false };
   if (!config.loopback && config.lanAccessReady === true) {
     const loopbackConfig = {
       ...config,
@@ -67,19 +89,35 @@ async function boot() {
       lanPeer: { host: config.host, port: config.port, lanHostname: config.lanHostname || "" },
     };
     loopbackServer = createServer(loopbackConfig);
-    await new Promise((resolve) => {
-      loopbackServer.once("error", (err) => {
-        log.warn("Loopback listener not started; this PC must use the LAN address", {
-          error: err.message,
+    // If 127.0.0.1:8787 is still held (e.g. an old server is shutting down after a
+    // Wi-Fi change), keep retrying so http://127.0.0.1 comes back by itself.
+    let loopbackWarned = false;
+    const tryLoopback = () =>
+      new Promise((resolve) => {
+        const onError = (err) => {
+          if (!loopbackWarned) {
+            log.warn("Loopback listener not started yet; retrying every 5s", { error: err.message });
+            loopbackWarned = true;
+          }
+          resolve(false);
+        };
+        loopbackServer.once("error", onError);
+        loopbackServer.listen(config.port, "127.0.0.1", () => {
+          loopbackServer.off("error", onError);
+          log.info("This computer can also use http://127.0.0.1", { port: config.port });
+          resolve(true);
         });
-        loopbackServer = null;
-        resolve();
       });
-      loopbackServer.listen(config.port, "127.0.0.1", () => {
-        log.info("This computer can also use http://127.0.0.1", { port: config.port });
-        resolve();
-      });
-    });
+    if (!(await tryLoopback())) {
+      const retry = setInterval(async () => {
+        if (shuttingDownFlag.value) {
+          clearInterval(retry);
+          return;
+        }
+        if (await tryLoopback()) clearInterval(retry);
+      }, 5000);
+      retry.unref();
+    }
   }
 
   // USB caller ID modem listener (Windows): runs hidden, managed by the POS.
@@ -99,6 +137,7 @@ async function boot() {
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    shuttingDownFlag.value = true;
     log.info("Shutting down", { signal });
     dispatcher.stop();
     cloudBridge.stop();

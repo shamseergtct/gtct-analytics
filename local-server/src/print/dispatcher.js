@@ -3,7 +3,8 @@ import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { log } from "../util/logger.js";
 import { renderTicketText } from "./ticketFormat.js";
-import { applyCashierCategories } from "../services/printQueue.js";
+import { applyCashierCategories, rebuildCashierPayload } from "../services/printQueue.js";
+import { readAllocationSummary } from "../services/paymentAllocations.js";
 import {
   getPrintSettings,
   isPhysicalPrintEffectivelyEnabled,
@@ -332,6 +333,34 @@ export function settlePrintJob(
 /**
  * Authorized reprint: creates a new job with is_reprint=1 and new idempotency key.
  */
+function freshCashierPayload(db, job, oldPayload) {
+  const order = db
+    .prepare(`SELECT tenant_id, total_cents FROM orders WHERE order_id = ? AND tenant_id = ?`)
+    .get(job.order_id, job.tenant_id);
+  const pay = readAllocationSummary(db, order.tenant_id, job.order_id, order.total_cents);
+  let paymentSummary = null;
+  if (pay.paymentStatus === "PAID" || pay.paymentStatus === "CREDIT") {
+    paymentSummary = {
+      paymentStatus: pay.paymentStatus,
+      paidCents: pay.paidCents,
+      creditCents: pay.creditCents,
+      cashCents: pay.cashCents,
+      bankCents: pay.bankCents,
+    };
+  } else if (oldPayload?.paymentConfirmed && oldPayload.paymentSummary) {
+    paymentSummary = oldPayload.paymentSummary;
+  }
+  let riderSlip = null;
+  if (oldPayload?.riderSlip) {
+    const covered = Number(pay.paidCents || 0) + Number(pay.creditCents || 0);
+    riderSlip = {
+      ...oldPayload.riderSlip,
+      collectCents: Math.max(0, Number(order.total_cents || 0) - covered),
+    };
+  }
+  return rebuildCashierPayload(job.order_id, paymentSummary, { riderSlip });
+}
+
 export function requestReprint(jobId) {
   const db = getDb();
   const job = db.prepare(`SELECT * FROM print_jobs WHERE job_id = ?`).get(jobId);
@@ -350,6 +379,18 @@ export function requestReprint(jobId) {
   }
 
   let payload = JSON.parse(job.payload_snapshot);
+  if (job.job_type === "CASHIER") {
+    // Bill / receipt: print the order as it is now (latest items, note,
+    // customer, address, payment), not the copy saved at the first print.
+    try {
+      payload = freshCashierPayload(db, job, payload);
+    } catch (err) {
+      log.warn("Reprint: could not rebuild receipt, using saved copy", {
+        jobId: job.job_id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
   payload = {
     ...payload,
     isReprint: true,

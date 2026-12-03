@@ -3,6 +3,7 @@
 #
 # 1) Adds inbound allow rules for TCP 8787 + bundled node.exe (x64 + arm64)
 # 2) Marks Wi‑Fi/Ethernet as Private when possible
+# 0) Power: sleep / hibernate Never, network adapters stay powered
 # 3) If Group Policy blocks local firewall rules (or a prior pilot lock file exists),
 #    turns Windows Firewall OFF permanently for this TEST pilot so phones keep working
 #    across reboots even if someone turns Firewall back on.
@@ -115,6 +116,30 @@ if (-not $InstallDir) {
 Write-Log "=== GTCT LAN prepare (TEST plug & play) ==="
 Write-Log "InstallDir=$InstallDir  Port=$Port  User=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
+# Restaurant server PC must never sleep: the POS, tablets and riders depend on it.
+# (Screen may still turn off.) Re-applied at every boot by the SYSTEM task.
+function Set-NeverSleep {
+  try {
+    foreach ($arg in @(
+      "standby-timeout-ac 0", "standby-timeout-dc 0",
+      "hibernate-timeout-ac 0", "hibernate-timeout-dc 0"
+    )) {
+      & powercfg.exe /change $arg.Split(" ")[0] $arg.Split(" ")[1] 2>$null | Out-Null
+    }
+    Write-Log "Power: sleep and hibernate set to Never (plugged in and on battery)."
+  } catch {
+    Write-Log "Power: could not change sleep settings: $($_.Exception.Message)"
+  }
+  # Network cards: do not let Windows switch them off to save power.
+  try {
+    Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
+      Set-NetAdapterPowerManagement -Name $_.Name -AllowComputerToTurnOffDevice Disabled -ErrorAction SilentlyContinue | Out-Null
+    }
+    Write-Log "Power: network adapters stay on."
+  } catch {}
+}
+
+Set-NeverSleep
 Add-PortRule
 Add-ProgramRule $RuleNodeX64 (Join-Path $InstallDir "runtime\win-x64\node.exe")
 Add-ProgramRule $RuleNodeArm (Join-Path $InstallDir "runtime\win-arm64\node.exe")

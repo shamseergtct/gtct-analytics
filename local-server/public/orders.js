@@ -1,6 +1,7 @@
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js";
+import { renderBoard } from "./orderBoard.js?v=p2";
+import { openPaymentEdit } from "./paymentEdit.js?v=2";
 registerPwa();
 
 const VIEW_KEY = "gtct.orders.view";
@@ -687,6 +688,11 @@ async function openOrder(orderId) {
     ${order.fulfillmentStatus !== 'VOID' && state.staff && state.permissions.includes('sales.payment.receive') && Number(order.unallocatedCents ?? order.totalCents) > 0
       ? `<div class="detail-actions"><a class="btn primary" href="/?payOrder=${encodeURIComponent(order.orderId)}">Take Payment</a></div>`
       : ''}
+    ${order.fulfillmentStatus !== 'VOID' && state.staff && ['admin', 'cashier'].includes(state.role)
+      && state.permissions.includes('sales.payment.receive')
+      && Number(order.totalCents || 0) - Number(order.unallocatedCents ?? order.totalCents) > 0
+      ? `<div class="detail-actions"><button type="button" id="edit-payment-btn" class="btn ghost">✏️ Edit payment</button></div>`
+      : ''}
     ${canEditOpenOrder(order)
       ? `<div class="detail-actions"><a class="btn ghost" href="/?editOrder=${encodeURIComponent(order.orderId)}">Edit order</a></div>`
       : ''}
@@ -710,6 +716,16 @@ async function openOrder(orderId) {
          </section>` : ''}
   `;
   if (!$('order-detail').open) $('order-detail').showModal();
+  $('edit-payment-btn')?.addEventListener('click', () => {
+    void openPaymentEdit({
+      orderId: order.orderId,
+      api: boardApi,
+      onDone: async () => {
+        await openOrder(order.orderId);
+        await loadOrders();
+      },
+    });
+  });
   const voidBtn = $('void-invoice-btn');
   if (voidBtn) {
     const panel=$('void-panel'), reason=$('void-reason'), word=$('void-word');

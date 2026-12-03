@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { getPaymentEditInfo, editOrderPayment } from "../services/paymentEdit.js";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -1116,7 +1117,8 @@ export function createServer(config) {
           return;
         }
         // POS typeahead: empty query returns [].
-        sendJson(res, 200, { customers: searchCustomers(config.testTenantId, q) });
+        const by = url.searchParams.get("by") || "";
+        sendJson(res, 200, { customers: searchCustomers(config.testTenantId, q, { by }) });
         return;
       }
 
@@ -3287,6 +3289,28 @@ export function createServer(config) {
         } catch(err) {
           const safe=toPublicSettlementError(err);
           sendJson(res,safe.status || 400,{error:safe.message,...(safe.code?{code:safe.code}:{})});
+        }
+        return;
+      }
+
+      // Edit payment: change how a paid order was paid (admin + cashier, reason required).
+      const payEditRoute = path.match(/^\/v1\/orders\/([^/]+)\/payment-edit$/);
+      if (payEditRoute && (method === 'GET' || method === 'POST')) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !authAllows(auth, 'sales.payment.receive') ||
+          !['admin', 'cashier'].includes(auth.role)) {
+          sendJson(res, 403, { error: 'Cashier/Admin payment permission required.' }); return;
+        }
+        const orderId = decodeURIComponent(payEditRoute[1]);
+        try {
+          if (method === 'GET') sendJson(res, 200, getPaymentEditInfo(config.testTenantId, orderId));
+          else {
+            const body = await readBody(req);
+            sendJson(res, 200, editOrderPayment(config.testTenantId, orderId, body, auth));
+          }
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
         }
         return;
       }
