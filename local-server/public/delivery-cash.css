@@ -712,3 +712,8 @@
 }
 
 .cash-split-note { display:block; font-size:0.82rem; color:#8a5a00; font-weight:600; }
+
+/* Payment history: opens from the "Payment history" button, closes with ✕ Close */
+#payment-history-panel[hidden] { display: none !important; }
+.cash-history-head-actions { display: flex; align-items: center; gap: 0.5rem; }
+.cash-history-close { min-height: 40px; white-space: nowrap; }

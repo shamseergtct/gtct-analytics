@@ -1,0 +1,61 @@
+/* Admin invoice void — unpaid, or paid with cash / bank / store-credit refund. */
+.void-bill-dialog {
+  border: none;
+  border-radius: 16px;
+  padding: 0;
+  max-width: min(460px, 94vw);
+  background: transparent;
+}
+.void-bill-dialog::backdrop { background: rgba(20, 28, 40, 0.45); }
+.void-bill-dialog .void-confirm-panel { margin: 0; }
+.void-confirm-panel[hidden] { display: none !important; }
+.void-confirm-panel { margin: 12px 0 4px; padding: 16px; border: 1px solid #e4b6b6; border-radius: 14px; background: #fff9f9; }
+.void-confirm-panel h3 { font-size: .95rem; margin: 0 0 12px; color: #9a2222; }
+.void-confirm-panel label.field,
+.void-confirm-panel > label { display: block; font-size: .84rem; font-weight: 650; color: #48596c; margin: 10px 0; }
+.void-confirm-panel label.field input,
+.void-confirm-panel label.field select,
+.void-confirm-panel > label > input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 9px 12px;
+  margin-top: 6px;
+  border: 1px solid #cfd9e5;
+  border-radius: 10px;
+  font: inherit;
+  background: #fff;
+}
+.void-confirm-panel input:focus-visible,
+.void-confirm-panel select:focus-visible { outline: 2px solid #8bb5ec; outline-offset: 2px; }
+.void-confirm-panel .field-label { font-size: .84rem; font-weight: 650; color: #48596c; margin: 4px 0 8px; }
+.void-refund-box[hidden],
+.void-split[hidden],
+#void-bank-wrap[hidden],
+#void-credit-hint[hidden] { display: none !important; }
+.void-refund-modes { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; }
+.void-mode {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 !important;
+  font-size: .88rem;
+  font-weight: 550 !important;
+  color: #334155;
+  cursor: pointer;
+}
+.void-mode input[type="radio"] {
+  display: inline-block !important;
+  width: auto !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none;
+  accent-color: #9a2222;
+}
+.void-split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 420px) { .void-split { grid-template-columns: 1fr; } }
+.void-confirm-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 12px; }
+.void-confirm-actions .btn { min-height: 42px; min-width: 122px; }
+.void-error { color: #b42318; font-size: .83rem; margin: 8px 0 0; }

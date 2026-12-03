@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import { getPaymentEditInfo, editOrderPayment } from "../services/paymentEdit.js";
+import { quickAddItems } from "../services/quickAdd.js";
+import { setOrderDiscount } from "../services/orderDiscount.js";
+import { getCustomerCredit, createCreditReceipt, cancelCreditReceipt, creditOpenByCustomer, listCreditCustomers, listRecentReceipts, printCreditReceipt } from "../services/creditReceipts.js";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -133,7 +136,7 @@ import {
   runDataCleaning,
 } from "../services/dataCleaning.js";
 import { listOrderRegister, getOrderRegisterDetail, countOrdersByType } from "../services/orderRegister.js";
-import { voidUnpaidTestOrder } from "../services/orderVoid.js";
+import { voidTestOrder } from "../services/orderVoid.js";
 import {
   getBusinessShift,
   openBusinessShift,
@@ -227,7 +230,7 @@ import {
   isPhysicalPrintEffectivelyEnabled,
   envPhysicalPrintOverride,
 } from "../services/printSettings.js";
-import { getShopReports, listReportShifts } from "../services/reports.js";
+import { getShopReports, listReportShifts, getCustomerStatement } from "../services/reports.js";
 import {
   listTerminals,
   upsertTerminal,
@@ -1113,6 +1116,8 @@ export function createServer(config) {
             limit: url.searchParams.get("limit"),
             offset: url.searchParams.get("offset"),
           });
+          const open = creditOpenByCustomer(config.testTenantId, (result.customers || []).map((c) => c.customerId));
+          for (const c of result.customers || []) c.creditOpenCents = open.get(c.customerId) || 0;
           sendJson(res, 200, result);
           return;
         }
@@ -1265,6 +1270,51 @@ export function createServer(config) {
             ...(err.code ? { code: err.code } : {}),
             ...(err.customer ? { customer: err.customer } : {}),
           });
+        }
+        return;
+      }
+
+      // Receipts page: credit customers list, recent receipts, print a receipt.
+      const receiptPrintRoute = path.match(/^\/v1\/credit-receipts\/([^/]+)\/print$/);
+      if ((method === "GET" && (path === "/v1/credit-customers" || path === "/v1/credit-receipts")) || (method === "POST" && receiptPrintRoute)) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !authAllows(auth, "sales.payment.receive") || !["admin", "cashier"].includes(auth.role)) {
+          sendJson(res, 403, { error: "Cashier/Admin payment permission required." }); return;
+        }
+        try {
+          if (receiptPrintRoute) sendJson(res, 200, printCreditReceipt(config.testTenantId, decodeURIComponent(receiptPrintRoute[1])));
+          else if (path === "/v1/credit-customers") sendJson(res, 200, { customers: listCreditCustomers(config.testTenantId, url.searchParams.get("q") || "") });
+          else sendJson(res, 200, { receipts: listRecentReceipts(config.testTenantId, url.searchParams.get("limit") || 50) });
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
+      // Credit receipts: collect money from a credit customer (admin + cashier).
+      const creditRoute = path.match(/^\/v1\/customers\/([^/]+)\/(credit|credit-receipts)$/);
+      const receiptCancelRoute = path.match(/^\/v1\/credit-receipts\/([^/]+)\/cancel$/);
+      if ((creditRoute && ((creditRoute[2] === "credit" && method === "GET") || (creditRoute[2] === "credit-receipts" && method === "POST"))) ||
+          (receiptCancelRoute && method === "POST")) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !authAllows(auth, "sales.payment.receive") || !["admin", "cashier"].includes(auth.role)) {
+          sendJson(res, 403, { error: "Cashier/Admin payment permission required." }); return;
+        }
+        try {
+          if (receiptCancelRoute) {
+            if (auth.role !== "admin") { sendJson(res, 403, { error: "Only Admin can cancel a receipt." }); return; }
+            const body = await readBody(req);
+            sendJson(res, 200, cancelCreditReceipt(config.testTenantId, decodeURIComponent(receiptCancelRoute[1]), body, auth));
+          } else if (creditRoute[2] === "credit") {
+            sendJson(res, 200, getCustomerCredit(config.testTenantId, decodeURIComponent(creditRoute[1])));
+          } else {
+            const body = await readBody(req);
+            sendJson(res, 200, createCreditReceipt(config.testTenantId, decodeURIComponent(creditRoute[1]), body, auth));
+          }
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
         }
         return;
       }
@@ -3126,6 +3176,54 @@ export function createServer(config) {
         return;
       }
 
+      // Quick add: append a few menu items to an open order (order Details → + Add item).
+      const quickAddMatch = path.match(/^\/v1\/orders\/([^/]+)\/quick-add$/);
+      if (method === "POST" && quickAddMatch) {
+        const auth = requireAuth(req, res, config);
+        if (!auth || forbidUnless(auth, res, "sales.order.create")) return;
+        try {
+          const body = await readBody(req);
+          const result = quickAddItems(config.testTenantId, decodeURIComponent(quickAddMatch[1]), body, config, {
+            role: auth.role,
+            deviceId: auth.deviceId || "",
+            userId: auth.userId || "",
+            permissions: auth.staff ? auth.permissions || [] : null,
+            terminalId: auth.terminalId || "",
+            terminalName: auth.terminalName || "",
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
+      // Whole-bill discount on a saved order (order Details → 🏷 Discount). Admin + cashier.
+      const discountMatch = path.match(/^\/v1\/orders\/([^/]+)\/discount$/);
+      if (method === "POST" && discountMatch) {
+        const auth = requireAuth(req, res, config);
+        if (!auth || forbidUnless(auth, res, "sales.order.create")) return;
+        if (!["admin", "cashier"].includes(auth.role)) {
+          sendJson(res, 403, { error: "Only a cashier or admin can give a discount.", code: "DISCOUNT_FORBIDDEN" });
+          return;
+        }
+        try {
+          const body = await readBody(req);
+          const result = setOrderDiscount(config.testTenantId, decodeURIComponent(discountMatch[1]), body, config, {
+            role: auth.role,
+            deviceId: auth.deviceId || "",
+            userId: auth.userId || "",
+            permissions: auth.staff ? auth.permissions || [] : null,
+            terminalId: auth.terminalId || "",
+            terminalName: auth.terminalName || "",
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       const editDraftMatch = path.match(/^\/v1\/orders\/([^/]+)\/edit-draft$/);
       if (method === "GET" && editDraftMatch) {
         const auth = requireAuth(req, res, config);
@@ -3371,6 +3469,24 @@ export function createServer(config) {
         return;
       }
 
+      if (method === "GET" && path === "/v1/reports/customer-statement") {
+        const auth = requireAuth(req, res, config, ["admin", "cashier"]);
+        if (!auth) return;
+        if (!auth.staff || !(auth.role === "admin" || authAllows(auth, "sales.orders.view") || authAllows(auth, "sales.payment.receive"))) {
+          sendJson(res, 403, { error: "You do not have permission for reports." });
+          return;
+        }
+        try {
+          sendJson(res, 200, getCustomerStatement(config.testTenantId, url.searchParams.get("customerId") || "", {
+            from: url.searchParams.get("from") || "",
+            to: url.searchParams.get("to") || "",
+          }));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       if (method === "GET" && path === "/v1/reports/summary") {
         const auth = requireAuth(req, res, config, ["admin", "cashier"]);
         if (!auth) return;
@@ -3390,7 +3506,8 @@ export function createServer(config) {
             from: url.searchParams.get("from") || "",
             to: url.searchParams.get("to") || "",
             shiftId: url.searchParams.get("shiftId") || "",
-          });
+            riderId: url.searchParams.get("riderId") || "",
+          }, { actor: auth });
           if (auth.role !== "admin") {
             delete report.items;
             delete report.categories;
@@ -3399,6 +3516,7 @@ export function createServer(config) {
             delete report.hourly;
             delete report.opsAudit;
             delete report.riderCash;
+            delete report.riderDays;
             delete report.commission;
             delete report.deliveryMix;
           }
@@ -3466,7 +3584,7 @@ export function createServer(config) {
         return;
       }
 
-      // P2-E2E: ADMIN-only TEST invoice void, not delivery cancellation or a refund.
+      // ADMIN-only TEST invoice void. Paid bills need a refund plan until collected/delivered.
       const invoiceVoidMatch = path.match(/^\/v1\/orders\/([^/]+)\/void$/);
       if (method === 'POST' && invoiceVoidMatch) {
         const auth = requireAuth(req, res, config, ['admin']);
@@ -3478,7 +3596,7 @@ export function createServer(config) {
         try {
           const body = await readBody(req);
           const orderId = decodeURIComponent(invoiceVoidMatch[1]);
-          sendJson(res, 200, voidUnpaidTestOrder(config.testTenantId, orderId, body, auth));
+          sendJson(res, 200, voidTestOrder(config.testTenantId, orderId, body, auth));
         } catch (err) {
           sendJson(res, err.status || 400, { error: err.message || 'Could not void invoice.',
             ...(err.code ? { code: err.code } : {}) });

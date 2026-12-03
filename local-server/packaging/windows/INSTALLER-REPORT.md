@@ -7,12 +7,12 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-Pilot-Setup-0.1.34.exe` after build (built 2026-12-02 from `b91681c`).
+See `dist/GTCT-Restaurant-Pilot-Setup-0.1.35.exe` after build.
 
 Includes:
-- DB migrations `056_order_note.js` and `057_delivery_claim_assigned_by.js`
-- Shop rider assign UI `public/riderAssign.js`
-- Cloud bridge publish prioritization for the open shift day
+- Paid invoice void with cash / bank / both / store-credit refund (until collected or delivered)
+- Credit payment receipts, order discounts, quick-add
+- Reports / customer credit due fixes from the same floor drop
 
 ## First-run
 Launcher opens `/setup.html` when no Admin exists. Collects shop, BHD, Admin (no default password), backup folder. Printers via existing `/settings.html` after sign-in.
@@ -36,3 +36,4 @@ Program files replaced/removed. `%LOCALAPPDATA%\GTCT\RestaurantPilot` and backup
 - WINDOWS_SPOOLER not wired; use NETWORK_TCP / MJ330_RASTER
 - Windows runtime verification pending on real/UTM Windows
 - Not live-ready for unrestricted production billing
+- Store-credit void option is recorded; redeem-on-later-bill UI still pending

@@ -1,0 +1,18 @@
+/* Receipts page — uses the standard report look (reports-panel / stat grid / table) */
+.rc-main { max-width: 1200px; margin: 0 auto; padding: 1rem; display: grid; gap: 1rem; }
+.rc-panel { display: grid; gap: 0.2rem; }
+.rc-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap; }
+.rc-panel-head h2 { margin: 0 !important; font-size: 1.15rem; }
+.rc-search { flex: 0 1 380px; min-height: 42px; border: 1px solid var(--line, #d7e0ea); border-radius: 10px; padding: 0 0.75rem; font: inherit; font-size: .95rem; background: #fff; }
+.rc-search:focus { outline: 2px solid #378add; outline-offset: 0; border-color: #378add; }
+.rc-panel .reports-stat-grid { margin: 0.6rem 0 0.8rem; }
+.rc-panel .reports-stat-grid strong { font-size: 1.15rem; }
+.rc-table th.num, .rc-table td.num { text-align: right !important; }
+.rc-table th.act, .rc-table td.act { text-align: right !important; width: 1%; }
+.rc-table td { vertical-align: middle; }
+.rc-table .btn.small { min-height: 32px; padding: 0 0.75rem; font-size: .82rem; border-radius: 8px; }
+.rc-due { color: #b54708; }
+.rc-clear { color: #027a48; }
+.rc-cancelled td { color: #8a96a6; }
+.rc-cancelled td strong { text-decoration: line-through; }
+.rc-main { width: 100%; box-sizing: border-box; }

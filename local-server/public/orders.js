@@ -1,7 +1,9 @@
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=p2";
+import { renderBoard } from "./orderBoard.js?v=dc1";
 import { openPaymentEdit } from "./paymentEdit.js?v=2";
+import { openQuickAdd } from "./quickAdd.js?v=2";
+import { openDiscount } from "./discount.js?v=1";
 registerPwa();
 
 const VIEW_KEY = "gtct.orders.view";
@@ -353,8 +355,19 @@ function escapeHtml(value) {
 function paymentBadge(order) {
   if (order.fulfillmentStatus === 'VOID') return '<span class="pay-badge unpaid">VOID</span>';
   const status = String(order.paymentStatus || 'UNPAID');
-  const label = ({PAID:'Paid', CREDIT:'Credit', PARTIAL:'Partial',UNPAID:'Unpaid'})[status] || status;
-  return `<span class="pay-badge ${status === 'PAID' ? 'paid' : 'unpaid'}">${label}</span>`;
+  let label = ({PAID:'Paid', CREDIT:'Credit', PARTIAL:'Partial',UNPAID:'Unpaid'})[status] || status;
+  if (status === 'PAID') {
+    // Paid · Cash / Paid · Benefit (short bank name) / Paid · Cash + Benefit
+    const ways = [];
+    if (Number(order.cashCents || 0) > 0) ways.push('Cash');
+    if (Number(order.bankCents || 0) > 0) {
+      const names = Array.isArray(order.bankNames) ? order.bankNames.filter(Boolean) : [];
+      ways.push(...(names.length ? names : [String(order.bankAccountLabel || '').split(' · ')[0] || 'Bank']));
+    }
+    if (Number(order.creditCents || 0) > 0) ways.push('Credit');
+    if (ways.length) label = `Paid · ${ways.join(' + ')}`;
+  }
+  return `<span class="pay-badge ${status === 'PAID' ? 'paid' : 'unpaid'}">${escapeHtml(label)}</span>`;
 }
 
 function tokenLabel(order) {
@@ -673,7 +686,9 @@ async function openOrder(orderId) {
       <ul class="detail-lines">${lines}</ul>
     </section>
     <section class="detail-section detail-summary">
-      <div class="detail-summary-row"><span>Subtotal</span><span>${escapeHtml(money.format(order.goodsCents))}</span></div>
+      ${Number(order.discountCents || 0) > 0 ? `<div class="detail-summary-row"><span>Items</span><span>${escapeHtml(money.format(Number(order.goodsCents || 0) + Number(order.discountCents || 0)))}</span></div>
+      <div class="detail-summary-row detail-discount"><span>🏷 Discount${order.discountType === 'PERCENT' ? ` ${(Number(order.discountValue || 0) / 100).toFixed(2).replace(/\.?0+$/, '')}%` : ''}${order.discountReason ? ` · ${escapeHtml(order.discountReason)}` : ''}</span><span>−${escapeHtml(money.format(order.discountCents))}</span></div>` : ''}
+      <div class="detail-summary-row"><span>${Number(order.discountCents || 0) > 0 ? 'After discount' : 'Subtotal'}</span><span>${escapeHtml(money.format(order.goodsCents))}</span></div>
       ${taxRow}${deliveryRow}
       <div class="detail-total"><span>Total</span><strong>${escapeHtml(money.format(order.totalCents))}</strong></div>
       <div class="detail-payment">${order.fulfillmentStatus === 'VOID' ? '<span class="fulfill-badge is-warning">VOID</span>' : paymentBadge(order)}${order.fulfillmentStatus === 'VOID' ? '' : tender}${order.fulfillmentStatus === 'VOID' ? '' : paymentObservation}</div>
@@ -694,14 +709,34 @@ async function openOrder(orderId) {
       ? `<div class="detail-actions"><button type="button" id="edit-payment-btn" class="btn ghost">✏️ Edit payment</button></div>`
       : ''}
     ${canEditOpenOrder(order)
-      ? `<div class="detail-actions"><a class="btn ghost" href="/?editOrder=${encodeURIComponent(order.orderId)}">Edit order</a></div>`
+      ? `<div class="detail-actions"><a class="btn ghost" href="/?editOrder=${encodeURIComponent(order.orderId)}">Edit order</a> <button type="button" id="quick-add-btn" class="btn ghost">＋ Add item</button>${['admin', 'cashier'].includes(state.role) ? ` <button type="button" id="discount-btn" class="btn ghost">🏷 Discount${Number(order.discountCents || 0) > 0 ? ' ✓' : ''}</button>` : ''}</div>`
       : ''}
-    ${state.role === 'admin' && order.fulfillmentStatus === 'OPEN' && order.paymentStatus === 'UNPAID'
-      && !order.hasAllocations && Number(order.paidCents || 0) === 0
-      && Number(order.creditCents || 0) === 0
+    ${canShowVoid(order)
       ? `<div class="detail-actions"><button type="button" id="void-invoice-btn" class="btn ghost">Void Bill</button></div>
          <section id="void-panel" class="void-confirm-panel" hidden>
            <h3>Void this invoice</h3>
+           <p class="muted hold-hint" id="void-pay-hint"></p>
+           <div id="void-refund-box" hidden>
+             <p class="field-label">How do you return the shop payment to the customer?</p>
+             <div class="void-refund-modes" role="radiogroup" aria-label="Refund method">
+               <label class="void-mode"><input type="radio" name="void-refund-mode" value="cash" checked /> Cash</label>
+               <label class="void-mode"><input type="radio" name="void-refund-mode" value="bank" /> Bank</label>
+               <label class="void-mode"><input type="radio" name="void-refund-mode" value="both" /> Cash + Bank</label>
+               <label class="void-mode"><input type="radio" name="void-refund-mode" value="credit" /> Balance to customer (redeem later)</label>
+             </div>
+             <label id="void-bank-wrap" class="field" hidden>Bank account
+               <select id="void-bank-account"></select>
+             </label>
+             <div id="void-split-wrap" class="void-split" hidden>
+               <label class="field">Cash return
+                 <input id="void-refund-cash" type="text" inputmode="decimal" autocomplete="off" />
+               </label>
+               <label class="field">Bank return
+                 <input id="void-refund-bank" type="text" inputmode="decimal" autocomplete="off" />
+               </label>
+             </div>
+             <p id="void-credit-hint" class="muted hold-hint" hidden>The paid amount is kept as store credit on this customer for a later bill.</p>
+           </div>
            <label for="void-reason">Reason
              <input id="void-reason" type="text" maxlength="240" autocomplete="off" placeholder="Reason for voiding" />
            </label>
@@ -716,6 +751,33 @@ async function openOrder(orderId) {
          </section>` : ''}
   `;
   if (!$('order-detail').open) $('order-detail').showModal();
+  $('quick-add-btn')?.addEventListener('click', () => {
+    void openQuickAdd({
+      order,
+      api: boardApi,
+      onDone: async () => {
+        await openOrder(order.orderId);
+        await loadOrders();
+      },
+    });
+  });
+  $('discount-btn')?.addEventListener('click', () => {
+    const has = Number(order.discountCents || 0) > 0;
+    openDiscount({
+      itemsCents: Number(order.goodsCents || 0) + Number(order.discountCents || 0),
+      current: has ? { type: order.discountType, value: Number(order.discountValue || 0), reason: order.discountReason || '', note: order.discountNote || '' } : null,
+      money: { label: order.currencyLabel || order.currencyCode || 'BD', decimals: Number(order.currencyDecimals ?? 3) },
+      sub: [order.orderNumber, order.customerName].filter(Boolean).join(' · '),
+      onApply: async (d) => {
+        const sid = globalThis.crypto?.randomUUID ? `dc_${crypto.randomUUID()}` : `dc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+        const res = await boardApi(`/v1/orders/${encodeURIComponent(order.orderId)}/discount`, 'POST', { submissionId: sid, ...(d || { type: '' }) });
+        if (!res.ok) return { ok: false, error: res.status === 404 && !res.json?.code ? 'Restart the POS server, then try again.' : res.json?.error || 'Could not save the discount.' };
+        await openOrder(order.orderId);
+        await loadOrders();
+        return { ok: true };
+      },
+    });
+  });
   $('edit-payment-btn')?.addEventListener('click', () => {
     void openPaymentEdit({
       orderId: order.orderId,
@@ -726,39 +788,206 @@ async function openOrder(orderId) {
       },
     });
   });
-  const voidBtn = $('void-invoice-btn');
-  if (voidBtn) {
-    const panel=$('void-panel'), reason=$('void-reason'), word=$('void-word');
-    const confirmBtn=$('void-confirm-btn'), cancelBtn=$('void-cancel-btn');
-    const error=$('void-error');
-    voidBtn.addEventListener('click', () => {
-      panel.hidden=false; voidBtn.hidden=true; reason.focus();
-    });
-    cancelBtn.addEventListener('click', () => {
-      panel.hidden=true; voidBtn.hidden=false; reason.value=''; word.value='';
-      confirmBtn.disabled=true; error.hidden=true;
-    });
-    const validate = () => {
-      confirmBtn.disabled=reason.value.trim().length<5 || word.value !== 'VOID';
-      error.hidden=true;
-    };
-    reason.addEventListener('input',validate);
-    word.addEventListener('input',validate);
-    confirmBtn.addEventListener('click', async () => {
-      if (confirmBtn.disabled) return;
-      confirmBtn.disabled=true; cancelBtn.disabled=true;
-      const result = await api(`/v1/orders/${encodeURIComponent(order.orderId)}/void`, {
-        method:'POST',body:JSON.stringify({reason:reason.value.trim(),expectedUpdatedAt:order.updatedAt})
-      });
-      if (!result.ok) {
-        error.textContent=result.json?.error || 'Void failed. Refresh invoice before retrying.';
-        error.hidden=false;cancelBtn.disabled=false;validate();error.hidden=false;
-        return;
-      }
-      await loadOrders();
-      await openOrder(order.orderId);
+  bindVoidPanel(order, money);
+}
+
+/** Admin may void until collected (takeaway) or delivered (delivery). */
+function canShowVoid(order) {
+  if (state.role !== "admin" || order.fulfillmentStatus !== "OPEN") return false;
+  if (order.dispatchStatus === "COLLECTED" || order.operationalStatus === "COLLECTED") return false;
+  if (String(order.operationalStatus || "").includes("DELIVERED")) return false;
+  return true;
+}
+
+function parseMoneyToCents(raw, decimals) {
+  const text = String(raw || "").trim().replace(/,/g, "");
+  if (!text) return 0;
+  const n = Number(text);
+  if (!Number.isFinite(n) || n < 0) return NaN;
+  return Math.round(n * 10 ** decimals);
+}
+
+async function bindVoidPanel(order, money) {
+  const voidBtn = $("void-invoice-btn");
+  if (!voidBtn) return;
+  const panel = $("void-panel");
+  const reason = $("void-reason");
+  const word = $("void-word");
+  const confirmBtn = $("void-confirm-btn");
+  const cancelBtn = $("void-cancel-btn");
+  const error = $("void-error");
+  const refundBox = $("void-refund-box");
+  const payHint = $("void-pay-hint");
+  const bankWrap = $("void-bank-wrap");
+  const bankSelect = $("void-bank-account");
+  const splitWrap = $("void-split-wrap");
+  const creditHint = $("void-credit-hint");
+  const cashIn = $("void-refund-cash");
+  const bankIn = $("void-refund-bank");
+  const shopMoney = Number(order.cashCents || 0) + Number(order.bankCents || 0);
+  const decimals = Number(order.currencyDecimals ?? money.decimals ?? 3);
+  const fmt = (c) => money.format(c);
+
+  if (shopMoney > 0) {
+    payHint.textContent = `Shop received ${fmt(shopMoney)} (cash ${fmt(order.cashCents || 0)} · bank ${fmt(order.bankCents || 0)}). Choose how to return it.`;
+    refundBox.hidden = false;
+  } else if (Number(order.creditCents || 0) > 0) {
+    payHint.textContent = `This bill is on credit (${fmt(order.creditCents)}). Voiding clears that credit — no cash to return.`;
+    refundBox.hidden = true;
+  } else {
+    payHint.textContent = "Unpaid bill — no payment to return.";
+    refundBox.hidden = true;
+  }
+
+  let banks = [];
+  if (shopMoney > 0) {
+    const res = await api("/v1/bank-accounts");
+    banks = (res.ok ? res.json?.accounts || res.json || [] : []).filter(
+      (a) => a.isActive !== false && String(a.accountType || "OPERATIONAL").toUpperCase() === "OPERATIONAL"
+    );
+    bankSelect.innerHTML = banks.length
+      ? banks.map((a) => `<option value="${escapeHtml(a.accountId)}">${escapeHtml(a.displayName || a.bankName || a.accountId)}</option>`).join("")
+      : `<option value="">No operational bank account</option>`;
+  }
+
+  const modeOf = () =>
+    document.querySelector('input[name="void-refund-mode"]:checked')?.value || "cash";
+
+  const syncRefundUi = () => {
+    const mode = modeOf();
+    if (mode === "both" && cashIn && bankIn && !cashIn.value && !bankIn.value) {
+      cashIn.value = (shopMoney / 10 ** decimals).toFixed(decimals);
+      bankIn.value = "0";
+    }
+    const bankCents = mode === "both" ? parseMoneyToCents(bankIn?.value, decimals) : 0;
+    const needBank = mode === "bank" || (mode === "both" && bankCents > 0);
+    bankWrap.hidden = !needBank;
+    splitWrap.hidden = mode !== "both";
+    creditHint.hidden = mode !== "credit";
+  };
+
+  for (const el of document.querySelectorAll('input[name="void-refund-mode"]')) {
+    el.addEventListener("change", () => {
+      syncRefundUi();
+      validate();
     });
   }
+  cashIn?.addEventListener("input", () => {
+    syncRefundUi();
+    validate();
+  });
+  bankIn?.addEventListener("input", () => {
+    syncRefundUi();
+    validate();
+  });
+  bankSelect?.addEventListener("change", () => validate());
+  syncRefundUi();
+
+  const buildRefundBody = () => {
+    if (shopMoney <= 0) return {};
+    const mode = modeOf();
+    if (mode === "cash") {
+      return { refundCashCents: shopMoney, refundBankCents: 0, refundStoreCreditCents: 0 };
+    }
+    if (mode === "bank") {
+      return {
+        refundCashCents: 0,
+        refundBankCents: shopMoney,
+        refundBankAccountId: bankSelect.value || "",
+        refundStoreCreditCents: 0,
+      };
+    }
+    if (mode === "credit") {
+      return {
+        refundCashCents: 0,
+        refundBankCents: 0,
+        refundStoreCreditCents: shopMoney,
+        refundCustomerId: order.customerId || "",
+      };
+    }
+    const cashCents = parseMoneyToCents(cashIn?.value, decimals);
+    const bankCents = parseMoneyToCents(bankIn?.value, decimals);
+    return {
+      refundCashCents: cashCents,
+      refundBankCents: bankCents,
+      ...(bankCents > 0 ? { refundBankAccountId: bankSelect.value || "" } : {}),
+      refundStoreCreditCents: 0,
+    };
+  };
+
+  voidBtn.addEventListener("click", () => {
+    panel.hidden = false;
+    voidBtn.hidden = true;
+    reason.focus();
+    validate();
+  });
+  cancelBtn.addEventListener("click", () => {
+    panel.hidden = true;
+    voidBtn.hidden = false;
+    reason.value = "";
+    word.value = "";
+    confirmBtn.disabled = true;
+    error.hidden = true;
+  });
+  const validate = () => {
+    error.hidden = true;
+    let ok = reason.value.trim().length >= 5 && word.value === "VOID";
+    if (ok && shopMoney > 0) {
+      const mode = modeOf();
+      if (mode === "bank" && !bankSelect.value) ok = false;
+      if (mode === "credit" && !order.customerId) {
+        ok = false;
+        error.textContent = "This bill has no customer. Add a customer before keeping a balance.";
+        error.hidden = false;
+      }
+      if (mode === "both") {
+        const cashCents = parseMoneyToCents(cashIn?.value, decimals);
+        const bankCents = parseMoneyToCents(bankIn?.value, decimals);
+        if (!Number.isFinite(cashCents) || !Number.isFinite(bankCents) || cashCents + bankCents !== shopMoney) {
+          ok = false;
+        } else if (bankCents > 0 && !bankSelect.value) {
+          ok = false;
+        }
+      }
+    }
+    confirmBtn.disabled = !ok;
+  };
+  reason.addEventListener("input", validate);
+  word.addEventListener("input", validate);
+  confirmBtn.addEventListener("click", async () => {
+    if (confirmBtn.disabled) return;
+    confirmBtn.disabled = true;
+    cancelBtn.disabled = true;
+    const body = {
+      reason: reason.value.trim(),
+      expectedUpdatedAt: order.updatedAt,
+      ...buildRefundBody(),
+    };
+    if (shopMoney > 0 && modeOf() === "both") {
+      const cashCents = parseMoneyToCents(cashIn?.value, decimals);
+      const bankCents = parseMoneyToCents(bankIn?.value, decimals);
+      if (!Number.isFinite(cashCents) || !Number.isFinite(bankCents) || cashCents + bankCents !== shopMoney) {
+        error.textContent = `Cash + bank must equal ${fmt(shopMoney)}.`;
+        error.hidden = false;
+        cancelBtn.disabled = false;
+        validate();
+        return;
+      }
+    }
+    const result = await api(`/v1/orders/${encodeURIComponent(order.orderId)}/void`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (!result.ok) {
+      error.textContent = result.json?.error || "Void failed. Refresh invoice before retrying.";
+      error.hidden = false;
+      cancelBtn.disabled = false;
+      validate();
+      return;
+    }
+    await loadOrders();
+    await openOrder(order.orderId);
+  });
 }
 
 function showLogin(message = "") {

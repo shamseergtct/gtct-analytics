@@ -939,6 +939,9 @@ async function confirmItem(o, button) {
 async function refresh(showMessage = true) {
   if (refreshBusy) return;
   refreshBusy = true; $('refresh').disabled = true;
+  const refreshBtn = $('refresh');
+  if (showMessage && refreshBtn) refreshBtn.textContent = '↻ Refreshing…';
+  let refreshedOk = false;
   try {
     const result = await api('/v1/delivery-cash-handovers');
     if (result.status === 401) { location.replace('/monitor.html'); return; }
@@ -964,9 +967,19 @@ async function refresh(showMessage = true) {
       syncHistoryRangeFromBusinessDates();
       await Promise.all([loadBatch(), loadRiderDaySummaries(), loadPaymentHistory()]);
     }
-    if (showMessage) notice('Rider cash list refreshed. Select a rider to settle.');
+    refreshedOk = true;
+    if (showMessage) {
+      const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+      notice(`Refreshed at ${at}. Select a rider to settle.`, 'good');
+    }
   } catch { notice('Cannot load rider cash. Check local server connection.', 'bad'); }
-  finally { refreshBusy = false; $('refresh').disabled = false; }
+  finally {
+    refreshBusy = false; $('refresh').disabled = false;
+    if (showMessage && refreshBtn) {
+      refreshBtn.textContent = refreshedOk ? '✓ Updated' : '↻ Refresh';
+      if (refreshedOk) setTimeout(() => { refreshBtn.textContent = '↻ Refresh'; }, 2000);
+    }
+  }
 }
 
 function summaryCommissionMinor(entry, riderUserId) {
@@ -1396,10 +1409,8 @@ function renderPaymentHistory() {
   if (!host) return;
   host.replaceChildren();
   const riderId = paymentHistoryRiderId();
-  const items = (paymentHistoryRows.length
-    ? paymentHistoryRows
-    : batchSnapshot?.history || []
-  ).filter((entry) => !riderId || entry.riderUserId === riderId);
+  // Only what was loaded for the chosen range (never the whole history).
+  const items = paymentHistoryRows.filter((entry) => !riderId || entry.riderUserId === riderId);
   if ($('collections-count')) $('collections-count').textContent = String(items.length);
   if (!items.length) {
     host.append(
@@ -1457,7 +1468,12 @@ async function loadPaymentHistory() {
 }
 
 function focusPaymentHistory() {
+  // Opens on the page's selected range (the active shift date by default).
+  for (const id of ['history-day-from', 'history-day-to']) {
+    if ($(id)) delete $(id).dataset.touched;
+  }
   syncHistoryRangeFromBusinessDates();
+  if ($('payment-history-panel')) $('payment-history-panel').hidden = false;
   if (selectedRiderId && $('history-rider')) $('history-rider').value = selectedRiderId;
   const panel = $('payment-history-panel');
   panel?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2151,6 +2167,11 @@ $('batch-day-from')?.addEventListener('change', onBatchDateChange);
 $('batch-day').addEventListener('change', onBatchDateChange);
 $('view-payment-history')?.addEventListener('click', () => focusPaymentHistory());
 $('history-refresh')?.addEventListener('click', () => void loadPaymentHistory());
+$('payment-history-close')?.addEventListener('click', () => {
+  if ($('payment-history-panel')) $('payment-history-panel').hidden = true;
+  $('view-payment-history')?.focus();
+  $('view-payment-history')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+});
 $('history-rider')?.addEventListener('change', () => void loadPaymentHistory());
 $('history-day-from')?.addEventListener('change', () => {
   if ($('history-day-from')) $('history-day-from').dataset.touched = '1';

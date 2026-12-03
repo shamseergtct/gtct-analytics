@@ -138,6 +138,24 @@ function wipeOrderChildren(db, shopId, orderIds) {
   byOrder("order_delivery_claims");
   byOrder("order_void_events");
   byOrder("station_prep_tickets");
+  if (tableExists(db, "customer_store_credits")) byOrder("customer_store_credits", "source_order_id");
+  // Credit receipts may cover several bills — drop lines for wiped orders, then empty receipts.
+  if (tableExists(db, "credit_receipt_lines")) {
+    summary.credit_receipt_lines = deleteWhere(
+      db,
+      "credit_receipt_lines",
+      `order_id IN (${placeholders})`,
+      ...orderIds
+    );
+  }
+  if (tableExists(db, "credit_receipts")) {
+    summary.credit_receipts = deleteWhere(
+      db,
+      "credit_receipts",
+      `shop_id = ? AND NOT EXISTS (SELECT 1 FROM credit_receipt_lines l WHERE l.receipt_id = credit_receipts.receipt_id)`,
+      shopId
+    );
+  }
 
   // Print jobs: events then jobs
   if (tableExists(db, "print_jobs")) {

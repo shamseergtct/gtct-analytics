@@ -380,15 +380,18 @@ export function requestReprint(jobId) {
 
   let payload = JSON.parse(job.payload_snapshot);
   if (job.job_type === "CASHIER") {
-    // Bill / receipt: print the order as it is now (latest items, note,
-    // customer, address, payment), not the copy saved at the first print.
-    try {
-      payload = freshCashierPayload(db, job, payload);
-    } catch (err) {
-      log.warn("Reprint: could not rebuild receipt, using saved copy", {
-        jobId: job.job_id,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    // Credit payment receipts are not rebuildable from the order — keep the saved copy.
+    if (!payload?.creditReceipt) {
+      // Bill / receipt: print the order as it is now (latest items, note,
+      // customer, address, payment), not the copy saved at the first print.
+      try {
+        payload = freshCashierPayload(db, job, payload);
+      } catch (err) {
+        log.warn("Reprint: could not rebuild receipt, using saved copy", {
+          jobId: job.job_id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
   payload = {

@@ -5,7 +5,7 @@
  * without leaving the page.
  */
 
-const CSS = ["/quickFind.css?v=1", "/monitor.css?v=p1", "/paymentEdit.css?v=2", "/riderAssign.css?v=2"];
+const CSS = ["/quickFind.css?v=1", "/monitor.css?v=p1", "/paymentEdit.css?v=7", "/riderAssign.css?v=2"];
 let session = null;
 let dlg = null;
 let input = null;
@@ -217,7 +217,7 @@ function paint() {
 }
 
 async function openDetails(order, trigger) {
-  const mod = await import("/orderBoard.js?v=p2");
+  const mod = await import("/orderBoard.js?v=dc1");
   await mod.openOrderDetails(order, {
     api,
     session,

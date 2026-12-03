@@ -1,3 +1,4 @@
+import { openCreditReceipt } from "./creditReceipt.js?v=3";
 const state = {
   role: null,
   permissions: [],
@@ -106,6 +107,14 @@ function formatAddress(customer) {
     .join(" · ");
 }
 
+function canReceivePayment() {
+  return state.role === "admin" || (state.role === "cashier" && (state.permissions || []).includes("sales.payment.receive"));
+}
+function creditMoney(cents) {
+  const d = Number(state.currencyDecimals ?? 3);
+  return `${state.currencyLabel || "BD"} ${(Number(cents || 0) / 10 ** d).toFixed(d)}`;
+}
+
 function renderRows() {
   const host = $("customer-rows");
   if (!host) return;
@@ -121,8 +130,11 @@ function renderRows() {
           <td>${escapeHtml(row.phone || "")}</td>
           <td><div class="customers-addr">${escapeHtml(formatAddress(row) || "—")}</div></td>
           <td>${count}</td>
-          <td>
+          <td class="customers-actions">
             <button type="button" class="btn ghost small" data-edit="${escapeHtml(row.customerId)}">Edit</button>
+            ${Number(row.creditOpenCents) > 0 && canReceivePayment()
+              ? `<button type="button" class="btn primary small" data-receive="${escapeHtml(row.customerId)}" title="Credit due">💰 ${escapeHtml(creditMoney(row.creditOpenCents))}</button>`
+              : ""}
           </td>
         </tr>`;
       })
@@ -130,6 +142,18 @@ function renderRows() {
   }
   host.querySelectorAll("[data-edit]").forEach((btn) => {
     btn.addEventListener("click", () => openEdit(btn.getAttribute("data-edit")));
+  });
+  host.querySelectorAll("[data-receive]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      void openCreditReceipt({
+        customerId: btn.getAttribute("data-receive"),
+        isAdmin: state.role === "admin",
+        api: (path, method = "GET", body) => api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) }),
+        onDone: async () => {
+          await loadCustomers?.();
+        },
+      });
+    });
   });
   const from = state.total ? state.offset + 1 : 0;
   const to = Math.min(state.offset + state.customers.length, state.total);
@@ -465,6 +489,14 @@ function applySession(data) {
   state.permissions = Array.isArray(data?.permissions) ? data.permissions : [];
 }
 
+async function loadShopMoney() {
+  const shop = await api("/v1/shop-settings");
+  if (!shop.ok) return;
+  const s = shop.json?.shop || shop.json || {};
+  state.currencyLabel = s.currencyLabel || s.currencyCode || state.currencyLabel || "BD";
+  state.currencyDecimals = Number(s.currencyDecimals ?? state.currencyDecimals ?? 3);
+}
+
 async function bootstrap() {
   const me = await api("/v1/session/me");
   if (!me.ok || !me.json?.authenticated) {
@@ -472,6 +504,7 @@ async function bootstrap() {
     return;
   }
   applySession(me.json);
+  await loadShopMoney();
   showMain();
 }
 
@@ -493,6 +526,7 @@ async function login() {
     return;
   }
   applySession(me.json);
+  await loadShopMoney();
   showMain();
 }
 

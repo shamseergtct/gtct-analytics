@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>GTCT Customers</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
+    <link rel="stylesheet" href="/paymentEdit.css?v=7" />
     <link rel="stylesheet" href="/date-picker.css?v=ok-date-1" />
   </head>
   <body class="customers-page">
@@ -14,7 +15,7 @@
           <p class="brand">GTCT Restaurant</p>
           <h1>Customers</h1>
           <p class="banner">TEST MODE — CUSTOMER DIRECTORY</p>
-          <p class="hint">Sign in with permission to manage customers.</p>
+          <p class="hint helper">Sign in with permission to manage customers.</p>
           <div class="login-form">
             <div class="field">
               <label for="login-username">Username</label>
@@ -60,6 +61,7 @@
                   <a id="settings-link" class="nav-dropdown-link" href="/settings.html" hidden>Printer Settings</a>
                   <a class="nav-dropdown-link" href="/reports.html">Reports</a>
                   <a class="nav-dropdown-link" href="/customers.html" aria-current="page">Customers</a>
+                  <a class="nav-dropdown-link" href="/receipts.html">Receipts</a>
                   <a id="users-link" class="nav-dropdown-link" href="/users.html" hidden>User Management</a>
                   <a id="terminals-link" class="nav-dropdown-link" href="/terminals.html" hidden>Terminals</a>
                 </div>
@@ -117,7 +119,7 @@
     <dialog id="customer-edit-dialog" class="customer-dialog">
       <form method="dialog" id="customer-edit-form" class="hold-form">
         <h3 id="customer-edit-title">Add customer</h3>
-        <p class="muted hold-hint">Contact number is unique in this shop.</p>
+        <p class="muted hold-hint helper">Contact number is unique in this shop.</p>
         <label class="field">
           <span>Customer name</span>
           <input id="ce-name" type="text" maxlength="80" required autocomplete="name" />
@@ -134,7 +136,7 @@
           <ul id="ce-saved-list" class="ce-saved-list"></ul>
         </div>
         <div id="ce-address-fields">
-          <p id="ce-address-heading" class="muted hold-hint" hidden>Add a new address (optional). Leave blank to only update name and number.</p>
+          <p id="ce-address-heading" class="muted hold-hint helper" hidden>Add a new address (optional). Leave blank to only update name and number.</p>
           <label class="field">
             <span>Address label</span>
             <input id="ce-label" type="text" maxlength="40" placeholder="Home" />
@@ -177,7 +179,7 @@
     <dialog id="customer-import-dialog" class="customer-dialog">
       <div class="hold-form">
         <h3>Import customers</h3>
-        <p class="muted hold-hint">
+        <p class="muted hold-hint helper">
           CSV columns: name, phone, label, buildingNumber, flatNumber, roadNumber, blockNumber, addressNote, addressPhone, isDefault.
           Existing phones update the name and can add another address.
         </p>
@@ -198,9 +200,9 @@
       </div>
     </dialog>
 
-    <script type="module" src="/customers.js"></script>
+    <script type="module" src="/customers.js?v=cr1"></script>
     <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=7"></script>
+    <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

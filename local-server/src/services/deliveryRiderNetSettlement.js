@@ -522,3 +522,37 @@ export function correctRiderSettlementTender(shopId,settlementId,input,actor){
     return {settlementId,tender:{...next,version:version+1,kind:'CORRECTION',changedAt:evt.at},replayed:false};
   }).immediate();
 }
+
+/**
+ * Reports (read-only): one rider's delivery day — delivered bills, shop paid,
+ * credit, settlements (commission deducted, cash / bank received per account)
+ * and cash still with the rider. Never writes anything.
+ */
+export function riderDayReport(shopId,riderId,day){
+  const db=getDb();
+  const ov=dailySummary(db,shopId,riderId,day);
+  const settlements=db.prepare(`SELECT * FROM delivery_rider_net_settlements
+    WHERE shop_id=? AND rider_user_id=? AND business_date=? ORDER BY created_at`).all(shopId,riderId,day);
+  let commission=0,cash=0,bank=0,gross=0;
+  const banks=new Map();
+  for(const s of settlements){
+    commission+=Number(s.commission_minor||0);
+    gross+=Number(s.gross_minor||0);
+    const t=currentTender(db,shopId,s);
+    cash+=Number(t.cashMinor||0);
+    bank+=Number(t.bankMinor||0);
+    if(t.bankMinor>0){
+      const id=t.bankAccountId||'';
+      banks.set(id,(banks.get(id)||0)+Number(t.bankMinor));
+    }
+  }
+  const stillWithRider=ov.bills.filter(b=>!b.settled).reduce((n,b)=>n+Number(b.cashWithRiderMinor||0),0);
+  return {riderUserId:riderId,businessDate:day,
+    bills:ov.bills,billCount:ov.totalDeliveredBills,totalMinor:ov.totalDeliveredMinor,
+    shopPaidMinor:ov.directShopPaidMinor,creditMinor:ov.customerCreditAllocatedMinor,
+    settlementCount:settlements.length,settledGrossMinor:gross,
+    commissionSettledMinor:commission,cashReceivedMinor:cash,bankReceivedMinor:bank,
+    bankParts:[...banks.entries()].map(([accountId,minor])=>({accountId,minor})),
+    stillWithRiderMinor:stillWithRider,
+    lastSettledAt:settlements.length?settlements[settlements.length-1].created_at:null};
+}

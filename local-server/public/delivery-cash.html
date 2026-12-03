@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>GTCT — Rider Cash (TEST)</title>
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/delivery-cash.css?v=print-sections1">
+  <link rel="stylesheet" href="/styles.css?v=dc1">
+  <link rel="stylesheet" href="/delivery-cash.css?v=hist1">
   <link rel="stylesheet" href="/delivery-navigation.css">
 </head>
 <body class="cash-page">
@@ -100,13 +100,16 @@
       </div>
     </section>
 
-    <section class="card-panel cash-collections-panel" id="payment-history-panel" aria-label="Payment history">
+    <section class="card-panel cash-collections-panel" id="payment-history-panel" aria-label="Payment history" hidden>
       <div class="cash-panel-title-row">
         <div>
           <div class="cash-panel-title">Payment history</div>
-          <p class="cash-panel-sub">Confirmed rider collections in the selected business date range.</p>
+          <p class="cash-panel-sub helper">Confirmed rider collections in the selected business date range.</p>
         </div>
-        <span id="collections-count" class="cash-pill">0</span>
+        <div class="cash-history-head-actions">
+          <span id="collections-count" class="cash-pill">0</span>
+          <button type="button" id="payment-history-close" class="btn ghost cash-history-close" aria-label="Close payment history">✕ Close</button>
+        </div>
       </div>
       <div class="cash-history-toolbar" role="group" aria-label="Payment history filters">
         <label class="cash-date-pill cash-history-range">
@@ -271,9 +274,9 @@
   </div>
 
   <script defer src="/delivery-navigation.js"></script>
-  <script type="module" src="/delivery-cash.js?v=print-sections1"></script>
+  <script type="module" src="/delivery-cash.js?v=hist2"></script>
     <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=7"></script>
+    <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

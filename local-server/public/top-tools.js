@@ -43,7 +43,7 @@
 
   /** Find order: one search for any order (token / invoice / customer / building). F2 opens it. */
   function openFind() {
-    import("/quickFind.js?v=3")
+    import("/quickFind.js?v=9")
       .then((m) => m.openQuickFind())
       .catch(() => window.alert("Find order could not load. Refresh the page."));
   }
@@ -125,6 +125,7 @@
         ["Printer Settings", "/settings.html", isAdmin()],
         ["Reports", "/reports.html", isAdmin() || has("sales.orders.view") || has("sales.payment.receive")],
         ["Customers", "/customers.html", isAdmin() || has("customers.manage")],
+        ["Receipts", "/receipts.html", ["admin", "cashier"].includes(me?.role) && has("sales.payment.receive")],
         ["User Management", "/users.html", has("staff.manage")],
         ["Terminals", "/terminals.html", has("staff.manage")],
         ["Delivery", null, ["admin", "cashier"].includes(me?.role) && has("sales.payment.receive")],

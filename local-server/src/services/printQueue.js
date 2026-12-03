@@ -620,6 +620,7 @@ function buildCashierPayload(ctx) {
     nontaxableGoodsCents: Number(order.nontaxable_goods_cents || 0),
     netCents: Number(order.net_cents ?? order.total_cents ?? 0),
     taxCents: Number(order.tax_cents || 0),
+    ...discountFields(order),
     taxEnabled: Boolean(order.tax_enabled),
     taxMode: order.tax_mode || "",
     taxRateBps: Number(order.tax_rate_bps || 0),
@@ -1028,5 +1029,19 @@ export function printAlertSummary(shopId, { printed = 0, recentHours = 12 } = {}
     printed: printedJobs,
     printers,
     recentHours,
+  };
+}
+
+
+/** Whole-bill discount for receipts / payloads. */
+export function discountFields(order) {
+  const cents = Number(order?.discount_cents || 0);
+  if (!cents || !order?.discount_type) return { discountCents: 0 };
+  return {
+    discountCents: cents,
+    discountType: order.discount_type,
+    discountValue: Number(order.discount_value || 0),
+    discountReason: order.discount_reason || "",
+    discountNote: order.discount_note || "",
   };
 }

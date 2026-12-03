@@ -5,6 +5,11 @@
 import { getDb } from "../db/db.js";
 import { getShopSettings } from "./shopSettings.js";
 import { readAllocationSummary } from "./paymentAllocations.js";
+import { formatCustomerCode } from "./customers.js";
+import { riderDayReport } from "./deliveryRiderNetSettlement.js";
+import { creditCollectedForOrder, listReceiptsInRange, creditOpenByCustomer } from "./creditReceipts.js";
+import { previewCommissionAccrual } from "./deliveryCommissionAccruals.js";
+import { listShopRiders } from "./deliveryShopAssign.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -273,7 +278,43 @@ function buildOpsAudit(db, shopId, filters) {
       };
     });
 
+  // Discounts: bills in range that carry a whole-bill discount now.
+  let discounts = [];
+  try {
+    const dScope = orderScopeSql(filters);
+    discounts = db
+      .prepare(
+        `SELECT o.order_id, o.order_number, o.token_number, ${orderDateExpr()} AS d, o.order_type_name, o.order_type,
+                o.customer_name, o.total_cents, o.discount_type, o.discount_value, o.discount_cents,
+                o.discount_reason, o.discount_note, o.discount_at,
+                COALESCE(NULLIF(u.full_name, ''), u.username, '') AS by_name
+         FROM orders o LEFT JOIN staff_users u ON u.user_id = o.discount_by_user_id
+         WHERE ${dScope.sql} AND o.discount_cents > 0
+         ORDER BY o.discount_at DESC`
+      )
+      .all(shopId, ...dScope.params)
+      .map((r) => ({
+        orderId: r.order_id,
+        orderNumber: r.order_number,
+        tokenNumber: r.token_number == null || r.token_number === "" ? null : Number(r.token_number),
+        businessDate: r.d || "",
+        orderType: r.order_type_name || r.order_type || "",
+        customerName: r.customer_name || "",
+        totalCents: Number(r.total_cents || 0),
+        discountType: r.discount_type,
+        discountValue: Number(r.discount_value || 0),
+        discountCents: Number(r.discount_cents || 0),
+        reason: r.discount_reason || "",
+        note: r.discount_note || "",
+        at: r.discount_at || "",
+        by: r.by_name || "",
+      }));
+  } catch {
+    discounts = [];
+  }
+
   return {
+    discounts,
     voidCount: voids.length,
     editCount: edits.length,
     voids,
@@ -541,7 +582,7 @@ function listScopedOrders(db, shopId, filters) {
               o.net_cents, o.tax_cents, o.delivery_charge_cents,
               o.currency_code, o.currency_label, o.currency_decimals,
               o.customer_name, o.customer_phone, o.created_at, o.business_date,
-              o.business_shift_id, o.token_number,
+              o.business_shift_id, o.token_number, o.customer_id, o.discount_cents,
               ${orderDateExpr()} AS report_date
        FROM orders o
        WHERE ${scope.sql}
@@ -601,7 +642,222 @@ export function listReportShifts(shopId, limit = 30) {
   }));
 }
 
-export function getShopReports(shopId, query = {}) {
+/** Short names ("Ila", "Al salam") for the Payment mode column; filled with the labels. */
+let bankShortLabels = new Map();
+
+/** Bank account names for this shop: "BBK · Shop current". */
+function bankAccountLabels(db, shopId) {
+  const map = new Map();
+  bankShortLabels = new Map();
+  try {
+    for (const r of db
+      .prepare(`SELECT account_id, display_name, bank_name FROM shop_bank_accounts WHERE shop_id = ?`)
+      .all(shopId)) {
+      const label = [r.bank_name, r.display_name].map((x) => String(x || "").trim()).filter(Boolean);
+      map.set(r.account_id, [...new Set(label)].join(" · ") || "Bank");
+      bankShortLabels.set(r.account_id, String(r.bank_name || r.display_name || "Bank").trim());
+    }
+  } catch {
+    /* older DB */
+  }
+  return map;
+}
+
+/** Bank money of one order, per bank account (split allocations + legacy one-shot payment). */
+function makeOrderBankParts(db, shopId) {
+  const alloc = db.prepare(
+    `SELECT bank_account_id, SUM(bank_cents) AS cents FROM order_payment_allocations
+     WHERE shop_id = ? AND order_id = ? AND bank_cents > 0 GROUP BY bank_account_id`
+  );
+  const legacy = db.prepare(
+    `SELECT bank_account_id, amount_cents FROM order_settlements
+     WHERE shop_id = ? AND order_id = ? AND tender = 'BANK'`
+  );
+  return (orderId) => {
+    const parts = new Map();
+    for (const r of alloc.all(shopId, orderId)) {
+      const id = r.bank_account_id || "";
+      parts.set(id, (parts.get(id) || 0) + Number(r.cents || 0));
+    }
+    const l = legacy.get(shopId, orderId);
+    if (l && Number(l.amount_cents) > 0) {
+      const id = l.bank_account_id || "";
+      parts.set(id, (parts.get(id) || 0) + Number(l.amount_cents || 0));
+    }
+    return [...parts.entries()].map(([accountId, cents]) => ({ accountId, cents }));
+  };
+}
+
+/** Rider settlements paid by bank (latest tender version), in the report scope. */
+function riderBankTransfers(db, shopId, filters) {
+  try {
+    let where = `s.shop_id = ? AND s.business_date >= ? AND s.business_date <= ?`;
+    let params = [shopId, filters.from, filters.to];
+    if (filters.shiftId) {
+      const sh = db
+        .prepare(`SELECT business_date FROM shop_business_shifts WHERE shop_id = ? AND shift_id = ?`)
+        .get(shopId, filters.shiftId);
+      if (!sh?.business_date) return [];
+      where = `s.shop_id = ? AND s.business_date = ?`;
+      params = [shopId, sh.business_date];
+    }
+    return db
+      .prepare(
+        `SELECT s.settlement_id, s.business_date, s.created_at,
+                COALESCE(NULLIF(u.full_name, ''), u.username, s.rider_user_id) AS rider_name,
+                t.bank_minor, t.bank_account_id, t.created_at AS tender_at
+         FROM delivery_rider_net_settlements s
+         JOIN delivery_rider_tender_events t ON t.settlement_id = s.settlement_id AND t.shop_id = s.shop_id
+         LEFT JOIN staff_users u ON u.user_id = s.rider_user_id AND u.shop_id = s.shop_id
+         WHERE ${where}
+           AND t.version = (SELECT MAX(version) FROM delivery_rider_tender_events x WHERE x.settlement_id = s.settlement_id)
+           AND t.bank_minor > 0
+         ORDER BY s.business_date, s.created_at`
+      )
+      .all(...params)
+      .map((r) => ({
+        settlementId: r.settlement_id,
+        businessDate: r.business_date,
+        riderName: r.rider_name || "",
+        cents: Number(r.bank_minor || 0),
+        accountId: r.bank_account_id || "",
+        at: r.tender_at || r.created_at || "",
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Rider cash (standard report): one row per rider per delivery day, from the
+ * daily rider settlements — bills, total, shop paid, credit, commission
+ * (deducted at settlement; for unsettled days the commission earned so far),
+ * cash / bank received and cash still with the rider.
+ */
+function buildRiderDays(db, shopId, filters, actor, riderFilter) {
+  const scope = filters.shiftId
+    ? { sql: "o.business_shift_id = ?", params: [filters.shiftId] }
+    : { sql: "o.business_date >= ? AND o.business_date <= ?", params: [filters.from, filters.to] };
+  let pairs = [];
+  try {
+    pairs = db
+      .prepare(
+        `SELECT DISTINCT c.driver_user_id AS rider, o.business_date AS day
+         FROM orders o
+         JOIN order_delivery_claims c ON c.shop_id = o.tenant_id AND c.order_id = o.order_id
+         JOIN delivery_order_lifecycle l ON l.shop_id = o.tenant_id AND l.order_id = o.order_id
+         WHERE o.tenant_id = ? AND o.is_test = 1 AND o.status = 'OPEN'
+           AND o.fulfillment_behavior = 'DELIVERY' AND l.status = 'DELIVERED'
+           AND o.business_date IS NOT NULL AND ${scope.sql}
+         UNION
+         SELECT s.rider_user_id AS rider, s.business_date AS day
+         FROM delivery_rider_net_settlements s
+         WHERE s.shop_id = ? AND ${
+           filters.shiftId
+             ? "s.business_date = (SELECT business_date FROM shop_business_shifts WHERE shift_id = ?)"
+             : "s.business_date >= ? AND s.business_date <= ?"
+         }`
+      )
+      .all(shopId, ...scope.params, shopId, ...(filters.shiftId ? [filters.shiftId] : [filters.from, filters.to]));
+  } catch {
+    pairs = [];
+  }
+  const names = new Map();
+  try {
+    for (const r of db.prepare(`SELECT user_id, full_name, username FROM staff_users WHERE shop_id = ?`).all(shopId)) {
+      names.set(r.user_id, r.full_name || r.username || r.user_id);
+    }
+  } catch {
+    /* ignore */
+  }
+  const bankLabels = bankAccountLabels(db, shopId);
+  let riders = [];
+  try {
+    riders = (listShopRiders(shopId).riders || []).map((r) => ({ userId: r.userId, name: r.name }));
+  } catch {
+    riders = [];
+  }
+  for (const p of pairs) {
+    if (!riders.some((r) => r.userId === p.rider)) riders.push({ userId: p.rider, name: names.get(p.rider) || p.rider });
+  }
+  riders.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const rows = [];
+  for (const p of pairs) {
+    if (riderFilter && p.rider !== riderFilter) continue;
+    let day;
+    try {
+      day = riderDayReport(shopId, p.rider, p.day);
+    } catch (err) {
+      rows.push({ riderUserId: p.rider, riderName: names.get(p.rider) || p.rider, businessDate: p.day, error: err.message });
+      continue;
+    }
+    let commission = day.commissionSettledMinor;
+    let commissionPending = false;
+    if (day.stillWithRiderMinor > 0 || day.settlementCount === 0) {
+      // Not (fully) settled: show the commission earned so far for that day.
+      try {
+        const pv = previewCommissionAccrual(shopId, p.rider, p.day, actor);
+        const earned = Number(pv.earnedCommissionMinor || 0);
+        if (earned > commission) {
+          commission = earned;
+          commissionPending = true;
+        }
+      } catch {
+        /* no commission rule / no permission: keep settled commission */
+      }
+    }
+    const status = day.billCount === 0 ? "No deliveries" : day.stillWithRiderMinor > 0 ? (day.settlementCount ? "Part settled" : "Pending") : "Settled";
+    rows.push({
+      riderUserId: p.rider,
+      riderName: names.get(p.rider) || p.rider,
+      businessDate: p.day,
+      billCount: day.billCount,
+      totalCents: day.totalMinor,
+      shopPaidCents: day.shopPaidMinor,
+      creditCents: day.creditMinor,
+      commissionCents: commission,
+      commissionPending,
+      cashCents: day.cashReceivedMinor,
+      bankCents: day.bankReceivedMinor,
+      bankParts: day.bankParts.map((b) => ({ ...b, label: bankShortLabels.get(b.accountId) || bankLabels.get(b.accountId) || "Bank" })),
+      netReceivedCents: day.cashReceivedMinor + day.bankReceivedMinor,
+      stillWithRiderCents: day.stillWithRiderMinor,
+      status,
+      lastSettledAt: day.lastSettledAt,
+      bills: day.bills.map((b) => ({
+        tokenNumber: b.tokenNumber,
+        orderNumber: b.orderNumber,
+        customerName: b.customerName || "",
+        blockNumber: b.blockNumber || "",
+        totalCents: b.orderTotalMinor,
+        shopPaidCents: b.shopPaidMinor,
+        creditCents: b.creditMinor,
+        cashWithRiderCents: b.cashWithRiderMinor,
+        settled: Boolean(b.settled),
+      })),
+    });
+  }
+  rows.sort((a, b) => String(b.businessDate).localeCompare(String(a.businessDate)) || String(a.riderName).localeCompare(String(b.riderName)));
+  const sum = (k) => rows.reduce((n, r) => n + Number(r[k] || 0), 0);
+  return {
+    riders,
+    riderFilter: riderFilter || "",
+    rows,
+    totals: {
+      billCount: sum("billCount"),
+      totalCents: sum("totalCents"),
+      shopPaidCents: sum("shopPaidCents"),
+      creditCents: sum("creditCents"),
+      commissionCents: sum("commissionCents"),
+      cashCents: sum("cashCents"),
+      bankCents: sum("bankCents"),
+      netReceivedCents: sum("netReceivedCents"),
+      stillWithRiderCents: sum("stillWithRiderCents"),
+    },
+  };
+}
+
+export function getShopReports(shopId, query = {}, options = {}) {
   const filters = parseFilters(shopId, query);
   const db = getDb();
   const money = moneyMeta(shopId);
@@ -619,13 +875,104 @@ export function getShopReports(shopId, query = {}) {
   };
   const unpaid = [];
   const paymentBills = [];
+  // Bank money per account (counter bills + rider bank transfers).
+  const bankLabels = bankAccountLabels(db, shopId);
+  const orderBankParts = makeOrderBankParts(db, shopId);
+  const bankMap = new Map();
+  const bankRow = (accountId) => {
+    if (!bankMap.has(accountId)) {
+      bankMap.set(accountId, {
+        accountId,
+        label: bankLabels.get(accountId) || (accountId ? "Bank account" : "Bank (no account)"),
+        counterBills: 0,
+        counterCents: 0,
+        riderCount: 0,
+        riderCents: 0,
+        receiptCents: 0,
+        totalCents: 0,
+        bills: [],
+        riderTransfers: [],
+        receipts: [],
+      });
+    }
+    return bankMap.get(accountId);
+  };
   let goodsCents = 0;
+  let discountCents = 0;
   let taxCents = 0;
   let deliveryCents = 0;
   let totalCents = 0;
 
+  // Customer for each bill: the order's customer, or (sold without one) the
+  // customer the credit was given to at payment time.
+  const creditCustomerStmt = db.prepare(
+    `SELECT c.name, c.phone, c.customer_no FROM order_payment_allocations a
+     JOIN shop_customers c ON c.customer_id = a.credit_customer_id AND c.shop_id = a.shop_id
+     WHERE a.shop_id = ? AND a.order_id = ? AND a.credit_cents > 0
+     ORDER BY a.created_at LIMIT 1`
+  );
+  const orderCustomerStmt = db.prepare(
+    `SELECT c.customer_no FROM orders o JOIN shop_customers c ON c.customer_id = o.customer_id AND c.shop_id = o.tenant_id
+     WHERE o.order_id = ?`
+  );
+  const customerOf = (order, pay) => {
+    let name = String(order.customer_name || "").trim();
+    let phone = String(order.customer_phone || "").trim();
+    let code = "";
+    try {
+      const own = orderCustomerStmt.get(order.order_id);
+      if (own?.customer_no != null) code = formatCustomerCode(own.customer_no);
+      if (!name && pay.creditCents > 0) {
+        const c = creditCustomerStmt.get(shopId, order.order_id);
+        if (c) {
+          name = String(c.name || "").trim();
+          phone = phone || String(c.phone || "").trim();
+          if (c.customer_no != null) code = formatCustomerCode(c.customer_no);
+        }
+      }
+    } catch {
+      /* older DB */
+    }
+    return { name, phone, code };
+  };
+
+  // Customers tab: per-customer totals (the order's customer, else the credit customer).
+  const creditCidStmt = db.prepare(
+    `SELECT credit_customer_id AS cid FROM order_payment_allocations
+     WHERE shop_id = ? AND order_id = ? AND credit_cents > 0 AND credit_customer_id IS NOT NULL
+     ORDER BY created_at LIMIT 1`
+  );
+  const customerMap = new Map();
+
   for (const order of orders) {
     const pay = paymentSnapshot(db, shopId, order);
+    const cust = customerOf(order, pay);
+    let cid = order.customer_id || "";
+    if (!cid && pay.creditCents > 0) {
+      try {
+        cid = creditCidStmt.get(shopId, order.order_id)?.cid || "";
+      } catch {
+        cid = "";
+      }
+    }
+    if (cid) {
+      if (!customerMap.has(cid)) {
+        customerMap.set(cid, {
+          customerId: cid, customerCode: cust.code, name: cust.name, phone: cust.phone,
+          billCount: 0, totalCents: 0, paidCents: 0, creditCents: 0, collectedCents: 0, creditDueCents: 0, lastOrderAt: "",
+        });
+      }
+      const cr = customerMap.get(cid);
+      cr.billCount += 1;
+      cr.totalCents += Number(order.total_cents || 0);
+      cr.paidCents += pay.paidCents;
+      cr.creditCents += pay.creditCents;
+      if (!cr.customerCode && cust.code) cr.customerCode = cust.code;
+      if (!cr.name && cust.name) cr.name = cust.name;
+      if (!cr.phone && cust.phone) cr.phone = cust.phone;
+      if (String(order.created_at || "") > cr.lastOrderAt) cr.lastOrderAt = order.created_at || "";
+    }
+    const creditCollected = pay.creditCents > 0 ? Math.min(pay.creditCents, creditCollectedForOrder(db, shopId, order.order_id)) : 0;
     const day = order.report_date || filters.from;
     if (!dailyMap.has(day)) {
       dailyMap.set(day, {
@@ -679,11 +1026,35 @@ export function getShopReports(shopId, query = {}) {
       (payments.byStatus[pay.paymentStatus] || 0) + 1;
 
     goodsCents += Number(order.goods_cents || 0);
+    discountCents += Number(order.discount_cents || 0);
     taxCents += Number(order.tax_cents || 0);
     deliveryCents += Number(order.delivery_charge_cents || 0);
     totalCents += Number(order.total_cents || 0);
 
+    const bankParts = pay.bankCents > 0 ? orderBankParts(order.order_id) : [];
+    for (const part of bankParts) {
+      const row = bankRow(part.accountId);
+      row.counterBills += 1;
+      row.counterCents += part.cents;
+      row.totalCents += part.cents;
+      row.bills.push({
+        orderId: order.order_id,
+        orderNumber: order.order_number,
+        tokenNumber: order.token_number == null || order.token_number === "" ? null : Number(order.token_number),
+        businessDate: day,
+        customerName: cust.name,
+        customerCode: cust.code,
+        cents: part.cents,
+        createdAt: order.created_at,
+      });
+    }
     paymentBills.push({
+      bankAccounts: bankParts.map((part) => ({
+        accountId: part.accountId,
+        label: bankRow(part.accountId).label,
+        shortLabel: bankShortLabels.get(part.accountId) || "Bank",
+        cents: part.cents,
+      })),
       orderId: order.order_id,
       orderNumber: order.order_number,
       tokenNumber:
@@ -692,35 +1063,98 @@ export function getShopReports(shopId, query = {}) {
           : Number(order.token_number),
       businessDate: day,
       orderType: typeKey,
-      customerName: order.customer_name || "",
-      customerPhone: order.customer_phone || "",
+      customerName: cust.name,
+        customerCode: cust.code,
+      customerPhone: cust.phone,
       totalCents: Number(order.total_cents || 0),
+      goodsCents: Number(order.goods_cents || 0),
+      taxCents: Number(order.tax_cents || 0),
+      deliveryCents: Number(order.delivery_charge_cents || 0),
+      discountCents: Number(order.discount_cents || 0),
       cashCents: pay.cashCents,
       bankCents: pay.bankCents,
       paidCents: pay.paidCents,
       creditCents: pay.creditCents,
+      creditCollectedCents: creditCollected,
       outstandingCents: pay.unallocatedCents,
       paymentStatus: pay.paymentStatus,
       createdAt: order.created_at,
     });
 
-    if (pay.unallocatedCents > 0 || pay.creditCents > 0) {
+    if (pay.unallocatedCents > 0 || pay.creditCents - creditCollected > 0) {
       unpaid.push({
         orderId: order.order_id,
         orderNumber: order.order_number,
         businessDate: day,
         orderType: typeKey,
-        customerName: order.customer_name || "",
-        customerPhone: order.customer_phone || "",
+        customerName: cust.name,
+        customerCode: cust.code,
+        customerPhone: cust.phone,
         totalCents: Number(order.total_cents || 0),
         paidCents: pay.paidCents,
         creditCents: pay.creditCents,
+        creditCollectedCents: creditCollected,
+        creditOpenCents: pay.creditCents - creditCollected,
         outstandingCents: pay.unallocatedCents,
         paymentStatus: pay.paymentStatus,
         createdAt: order.created_at,
       });
     }
   }
+
+  for (const t of riderBankTransfers(db, shopId, filters)) {
+    const row = bankRow(t.accountId);
+    row.riderCount += 1;
+    row.riderCents += t.cents;
+    row.totalCents += t.cents;
+    row.riderTransfers.push(t);
+  }
+  // Credit collected (payment receipts) in this range: cash, and bank per account.
+  const creditReceipts = listReceiptsInRange(shopId, filters.from, filters.to, filters.shiftId || "");
+  const creditCollected = { cashCents: 0, bankCents: 0, totalCents: 0, count: 0 };
+  for (const r of creditReceipts) {
+    if (r.status !== "ACTIVE") continue;
+    creditCollected.cashCents += r.cashCents;
+    creditCollected.bankCents += r.bankCents;
+    creditCollected.totalCents += r.totalCents;
+    creditCollected.count += 1;
+    if (r.bankCents > 0) {
+      const row = bankRow(r.bankAccountId || "");
+      row.receiptCents += r.bankCents;
+      row.totalCents += r.bankCents;
+      row.receipts.push({ receiptNo: r.receiptNo, customerName: r.customerName, businessDate: r.businessDate, cents: r.bankCents });
+    }
+  }
+  const bankAccounts = [...bankMap.values()].sort((a, b) => b.totalCents - a.totalCents);
+
+  // Customers tab: receipts in range, credit due now, and the shop's master name/code.
+  for (const r of creditReceipts) {
+    if (r.status !== "ACTIVE" || !r.customerId) continue;
+    if (!customerMap.has(r.customerId)) {
+      customerMap.set(r.customerId, {
+        customerId: r.customerId, customerCode: r.customerCode, name: r.customerName, phone: r.customerPhone,
+        billCount: 0, totalCents: 0, paidCents: 0, creditCents: 0, collectedCents: 0, creditDueCents: 0, lastOrderAt: "",
+      });
+    }
+    customerMap.get(r.customerId).collectedCents += r.totalCents;
+  }
+  const customerIds = [...customerMap.keys()];
+  const dueNow = creditOpenByCustomer(shopId, customerIds);
+  if (customerIds.length) {
+    try {
+      const marks = customerIds.map(() => "?").join(",");
+      for (const c of db.prepare(`SELECT customer_id, name, phone, customer_no FROM shop_customers WHERE shop_id = ? AND customer_id IN (${marks})`).all(shopId, ...customerIds)) {
+        const row = customerMap.get(c.customer_id);
+        row.name = c.name || row.name;
+        row.phone = c.phone || row.phone;
+        if (c.customer_no != null) row.customerCode = formatCustomerCode(c.customer_no);
+      }
+    } catch {
+      /* older DB */
+    }
+  }
+  for (const row of customerMap.values()) row.creditDueCents = dueNow.get(row.customerId) || 0;
+  const customers = [...customerMap.values()].sort((a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name));
 
   const scope = orderScopeSql(filters);
   const itemRows = db
@@ -800,6 +1234,13 @@ export function getShopReports(shopId, query = {}) {
         outstandingCents: payments.outstandingCents,
         cashCents: payments.cashCents,
         bankCents: payments.bankCents,
+        bankAccounts: bankAccounts.map(({ accountId, label, counterCents, riderCents, totalCents }) => ({
+          accountId,
+          label,
+          counterCents,
+          riderCents,
+          totalCents,
+        })),
       };
     }
   } else {
@@ -833,6 +1274,7 @@ export function getShopReports(shopId, query = {}) {
     summary: {
       orderCount: orders.length,
       goodsCents,
+      discountCents,
       taxCents,
       deliveryCents,
       totalCents,
@@ -846,6 +1288,10 @@ export function getShopReports(shopId, query = {}) {
       a.businessDate.localeCompare(b.businessDate)
     ),
     payments,
+    bankAccounts,
+    creditReceipts,
+    creditCollected,
+    customers,
     paymentBills: paymentBills.sort((a, b) => {
       const dayCmp = String(b.businessDate || "").localeCompare(String(a.businessDate || ""));
       if (dayCmp) return dayCmp;
@@ -868,7 +1314,135 @@ export function getShopReports(shopId, query = {}) {
     hourly: buildHourlyHeat(orders, money.timezone || "UTC"),
     opsAudit: buildOpsAudit(db, shopId, filters),
     riderCash: buildRiderCashHandover(db, shopId, filters),
+    riderDays: buildRiderDays(db, shopId, filters, options.actor || null, String(query.riderId || "").trim()),
     commission: buildCommissionStatus(db, shopId, filters),
     deliveryMix: buildDeliverySalesMix(db, shopId, filters, orders),
+  };
+}
+
+
+/**
+ * Customer statement for a date range: opening credit balance, every bill
+ * (paid bills shown, only credit moves the balance), receipts, closing balance.
+ */
+export function getCustomerStatement(shopId, customerId, query = {}) {
+  const filters = parseFilters(shopId, { from: query.from, to: query.to });
+  const db = getDb();
+  const money = moneyMeta(shopId);
+  const c = db.prepare(`SELECT customer_id, name, phone, customer_no FROM shop_customers WHERE shop_id = ? AND customer_id = ?`).get(shopId, customerId);
+  if (!c) fail(404, "Customer not found.", "CUSTOMER_NOT_FOUND");
+  const dateOf = `COALESCE(NULLIF(o.business_date, ''), substr(o.created_at, 1, 10))`;
+
+  // Credit given (per bill) and receipt lines, on bills that are not void.
+  const creditRows = db
+    .prepare(
+      `SELECT a.order_id, ${dateOf} AS d, SUM(a.credit_cents) AS credit
+       FROM order_payment_allocations a JOIN orders o ON o.order_id = a.order_id AND o.tenant_id = a.shop_id
+       WHERE a.shop_id = ? AND a.credit_customer_id = ? AND a.credit_cents > 0 AND o.status = 'OPEN'
+       GROUP BY a.order_id`
+    )
+    .all(shopId, customerId);
+  const creditByOrder = new Map(creditRows.map((r) => [r.order_id, Number(r.credit || 0)]));
+  let receipts = [];
+  try {
+    receipts = db
+      .prepare(
+        `SELECT r.receipt_id, r.receipt_no, r.business_date, r.created_at, r.cash_cents, r.bank_cents, r.bank_account_id, r.note,
+                COALESCE((SELECT SUM(l.amount_cents) FROM credit_receipt_lines l JOIN orders o2 ON o2.order_id = l.order_id
+                  WHERE l.receipt_id = r.receipt_id AND o2.status = 'OPEN'), 0) AS applied
+         FROM credit_receipts r WHERE r.shop_id = ? AND r.customer_id = ? AND r.status = 'ACTIVE'
+         ORDER BY r.created_at`
+      )
+      .all(shopId, customerId);
+  } catch {
+    receipts = [];
+  }
+  let opening = 0;
+  for (const r of creditRows) if (r.d < filters.from) opening += Number(r.credit || 0);
+  for (const r of receipts) if (r.business_date < filters.from) opening -= Number(r.applied || 0);
+
+  const bankLabels = bankAccountLabels(db, shopId);
+  const orderBankParts = makeOrderBankParts(db, shopId);
+  const orderIds = new Set(creditRows.filter((r) => r.d >= filters.from && r.d <= filters.to).map((r) => r.order_id));
+  for (const r of db
+    .prepare(`SELECT o.order_id FROM orders o WHERE o.tenant_id = ? AND o.customer_id = ? AND o.status != 'VOID' AND ${dateOf} >= ? AND ${dateOf} <= ?`)
+    .all(shopId, customerId, filters.from, filters.to))
+    orderIds.add(r.order_id);
+  const entries = [];
+  const orderStmt = db.prepare(
+    `SELECT o.order_id, o.order_number, o.token_number, o.total_cents, o.created_at, o.order_type_name, o.order_type, o.status, ${dateOf} AS d
+     FROM orders o WHERE o.order_id = ?`
+  );
+  for (const id of orderIds) {
+    const o = orderStmt.get(id);
+    if (!o || o.status === "VOID") continue;
+    const pay = paymentSnapshot(db, shopId, o);
+    const credit = creditByOrder.get(id) || 0;
+    const ways = [];
+    if (pay.cashCents > 0) ways.push("Cash");
+    if (pay.bankCents > 0) {
+      for (const part of orderBankParts(id)) ways.push(bankShortLabels.get(part.accountId) || bankLabels.get(part.accountId) || "Bank");
+    }
+    entries.push({
+      kind: "BILL",
+      date: o.d,
+      at: o.created_at,
+      orderId: o.order_id,
+      orderNumber: o.order_number,
+      tokenNumber: o.token_number == null || o.token_number === "" ? null : Number(o.token_number),
+      orderType: o.order_type_name || o.order_type || "",
+      billCents: Number(o.total_cents || 0),
+      paidCents: pay.paidCents,
+      paidVia: [...new Set(ways)].join(" + "),
+      creditCents: credit,
+      unpaidCents: pay.unallocatedCents,
+      receiptCents: 0,
+    });
+  }
+  for (const r of receipts) {
+    if (r.business_date < filters.from || r.business_date > filters.to) continue;
+    const ways = [];
+    if (Number(r.cash_cents) > 0) ways.push("Cash");
+    if (Number(r.bank_cents) > 0) ways.push(bankShortLabels.get(r.bank_account_id) || bankLabels.get(r.bank_account_id) || "Bank");
+    entries.push({
+      kind: "RECEIPT",
+      date: r.business_date,
+      at: r.created_at,
+      receiptId: r.receipt_id,
+      receiptNo: `R-${String(r.receipt_no).padStart(5, "0")}`,
+      paidVia: ways.join(" + "),
+      note: r.note || "",
+      billCents: 0,
+      paidCents: 0,
+      creditCents: 0,
+      receiptCents: Number(r.applied || 0),
+      totalReceivedCents: Number(r.cash_cents || 0) + Number(r.bank_cents || 0),
+    });
+  }
+  entries.sort((a, b) => a.date.localeCompare(b.date) || String(a.at || "").localeCompare(String(b.at || "")));
+  let balance = opening;
+  const totals = { bills: 0, billCents: 0, paidCents: 0, creditCents: 0, receiptCents: 0, receipts: 0 };
+  for (const e of entries) {
+    balance += e.creditCents - e.receiptCents;
+    e.balanceCents = balance;
+    if (e.kind === "BILL") {
+      totals.bills += 1;
+      totals.billCents += e.billCents;
+      totals.paidCents += e.paidCents;
+      totals.creditCents += e.creditCents;
+    } else {
+      totals.receipts += 1;
+      totals.receiptCents += e.receiptCents;
+    }
+  }
+  return {
+    filters: { from: filters.from, to: filters.to },
+    money,
+    customer: { customerId: c.customer_id, name: c.name || "", phone: c.phone || "", customerCode: formatCustomerCode(c.customer_no) },
+    openingCents: opening,
+    closingCents: balance,
+    dueNowCents: creditOpenByCustomer(shopId, [customerId]).get(customerId) || 0,
+    entries,
+    totals,
   };
 }

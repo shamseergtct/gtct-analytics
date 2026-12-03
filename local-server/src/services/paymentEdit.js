@@ -64,6 +64,10 @@ function blockReason(db, shopId, order, live) {
       return "This payment is part of a rider settlement and cannot be changed here.";
   }
   const orderId = order.order_id;
+  if (hasTable(db, "credit_receipt_lines") &&
+      exists(db, `SELECT 1 FROM credit_receipt_lines l JOIN credit_receipts r ON r.receipt_id = l.receipt_id
+        WHERE l.order_id = ? AND r.status = 'ACTIVE'`, orderId))
+    return "Credit on this bill was already collected (payment receipt). Cancel that receipt first.";
   if (hasTable(db, "delivery_order_payment_reports") &&
       exists(db, `SELECT 1 FROM delivery_order_payment_reports WHERE shop_id = ? AND order_id = ?`, shopId, orderId))
     return "The rider reported how this order was paid. Correct it in the rider review.";

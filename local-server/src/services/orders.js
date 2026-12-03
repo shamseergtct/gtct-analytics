@@ -123,7 +123,53 @@ function submissionFingerprint(input) {
   // Only when present, so orders sent before notes existed keep the same fingerprint.
   const note = normalizeOrderNote(input.orderNote);
   if (note) body.orderNote = note;
+  // Only when sent, so older orders keep the same fingerprint.
+  if (input.discount !== undefined) body.discount = input.discount;
   return createHash("sha256").update(JSON.stringify(body)).digest("hex");
+}
+
+/**
+ * input: undefined (keep the order's discount), null / {type:""} (no discount),
+ * {type:"PERCENT", value: basis points (1000 = 10%)} or {type:"AMOUNT", value: minor units},
+ * plus reason (required) and note.
+ */
+function resolveOrderDiscount(input, replacing, goodsCents) {
+  let src = input;
+  if (src === undefined) {
+    src = replacing?.discount_type
+      ? {
+          type: replacing.discount_type,
+          value: Number(replacing.discount_value || 0),
+          reason: replacing.discount_reason || "",
+          note: replacing.discount_note || "",
+        }
+      : null;
+  }
+  const none = { type: "", value: 0, cents: 0, reason: "", note: "" };
+  if (!src || typeof src !== "object" || !src.type) return none;
+  const type = String(src.type).toUpperCase();
+  const value = Number(src.value);
+  const bad = (msg) => Object.assign(new Error(msg), { status: 400, code: "INVALID_DISCOUNT" });
+  if (type !== "PERCENT" && type !== "AMOUNT") throw bad("Discount must be % or a fixed amount.");
+  if (!Number.isSafeInteger(value) || value <= 0) throw bad("Enter the discount.");
+  if (type === "PERCENT" && value > 10000) throw bad("Discount cannot be more than 100%.");
+  const reason = String(src.reason || "").trim().slice(0, 60);
+  if (!reason) throw bad("Choose a reason for the discount.");
+  const note = String(src.note || "").trim().slice(0, 200);
+  const goods = Math.max(0, Number(goodsCents) || 0);
+  const cents = type === "PERCENT" ? Math.min(goods, Math.floor((goods * value + 5000) / 10000)) : Math.min(goods, value);
+  return { type, value, cents, reason, note };
+}
+
+function discountChanged(replacing, d) {
+  const prevType = replacing?.discount_type || "";
+  if (!replacing) return Boolean(d.type);
+  return (
+    prevType !== d.type ||
+    Number(replacing.discount_value || 0) !== d.value ||
+    String(replacing.discount_reason || "") !== d.reason ||
+    String(replacing.discount_note || "") !== d.note
+  );
 }
 
 function submissionConflict() {
@@ -594,6 +640,20 @@ export function createTestOrder(
         });
       }
 
+      // Whole-bill discount (% or fixed) on the goods, before VAT. An edit that
+      // does not send a discount keeps the one already on the order.
+      const goodsBeforeDiscount = orderTotal;
+      const discount = resolveOrderDiscount(input.discount, replacing, goodsBeforeDiscount);
+      if (discount.cents > 0) {
+        const taxablePart = goodsBeforeDiscount > 0
+          ? Math.min(orderTaxable, Math.round((discount.cents * orderTaxable) / goodsBeforeDiscount))
+          : 0;
+        const nontaxablePart = Math.min(orderNontaxable, discount.cents - taxablePart);
+        orderTaxable -= taxablePart;
+        orderNontaxable -= nontaxablePart;
+        orderTotal -= taxablePart + nontaxablePart;
+      }
+
       // Tax uses taxable / non-taxable buckets from item + add-on flags.
       // Client-submitted tax/totals are ignored.
       const shop = getShopSettings(tenantId);
@@ -759,6 +819,63 @@ export function createTestOrder(
         ts,
         orderId
       );
+
+      {
+        const changed = discountChanged(replacing, discount);
+        if (changed && !["admin", "cashier"].includes(role)) {
+          throw Object.assign(new Error("Only a cashier or admin can give a discount."), { status: 403, code: "DISCOUNT_FORBIDDEN" });
+        }
+        if (replacing && changed) {
+          // A discount may not take the bill below what is already paid / on credit.
+          const got = db
+            .prepare(`SELECT COALESCE(SUM(cash_cents + bank_cents + credit_cents), 0) AS n FROM order_payment_allocations WHERE shop_id = ? AND order_id = ?`)
+            .get(tenantId, orderId);
+          const legacy = db.prepare(`SELECT amount_cents FROM order_settlements WHERE shop_id = ? AND order_id = ?`).get(tenantId, orderId);
+          const taken = Number(got?.n || 0) + Number(legacy?.amount_cents || 0);
+          if (taken > customerTotal) {
+            throw Object.assign(
+              new Error("This bill is already paid. Use ✏️ Edit payment to reduce the payment first, then give the discount."),
+              { status: 409, code: "DISCOUNT_OVER_PAID" }
+            );
+          }
+        }
+        db.prepare(
+          `UPDATE orders SET discount_type = ?, discount_value = ?, discount_cents = ?, discount_reason = ?, discount_note = ?,
+             discount_by_user_id = ?, discount_at = ? WHERE order_id = ?`
+        ).run(
+          discount.type,
+          discount.value,
+          discount.cents,
+          discount.reason,
+          discount.note,
+          discount.type ? (changed ? userId || null : replacing?.discount_by_user_id || userId || null) : null,
+          discount.type ? (changed ? ts : replacing?.discount_at || ts) : null,
+          orderId
+        );
+        if (changed) {
+          recordAudit({
+            actorRole: role,
+            actorUserId: userId || "",
+            action: discount.type ? "order.discount" : "order.discount.remove",
+            entityType: "order",
+            entityId: orderId,
+            detail: {
+              orderId,
+              orderNumber,
+              type: discount.type,
+              value: discount.value,
+              discountCents: discount.cents,
+              goodsBeforeCents: goodsBeforeDiscount,
+              reason: discount.reason,
+              note: discount.note,
+              previous: replacing?.discount_type
+                ? { type: replacing.discount_type, value: Number(replacing.discount_value || 0), discountCents: Number(replacing.discount_cents || 0), reason: replacing.discount_reason || "" }
+                : null,
+              deviceId: deviceId || undefined,
+            },
+          });
+        }
+      }
 
       if (fulfillment.behavior === "DELIVERY" && fulfillment.deliveryFeeOverride) {
         const configured = fulfillment.configuredChargeCents;
@@ -1007,6 +1124,15 @@ export function loadOrderForEdit(shopId, orderId) {
     orderTypeId: order.order_type_id || "",
     orderTypeCode: order.order_type || "",
     orderNote: order.order_note || "",
+    discount: order.discount_type
+      ? {
+          type: order.discount_type,
+          value: Number(order.discount_value || 0),
+          cents: Number(order.discount_cents || 0),
+          reason: order.discount_reason || "",
+          note: order.discount_note || "",
+        }
+      : null,
     fulfillment: {
       customerId: order.customer_id || "",
       customerCode: customerCodeFor(order.tenant_id, order.customer_id),

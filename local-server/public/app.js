@@ -8,6 +8,7 @@ import { registerPwa } from "./pwa.js";
 import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLineItems.js";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
 import { initDatePicker } from "./datePicker.js?v=2";
+import { openDiscount, discountCentsFor } from "./discount.js?v=1";
 const DEFAULT_MODIFIERS = ["Less", "More", "No", "Extra"];
 const DEFAULT_TARGETS = ["Sugar", "Sauce", "Onion", "Salt", "Ice", "Cheese"];
 
@@ -85,6 +86,9 @@ const state = {
   activeSplit: 1,
   orderNumber: "",
   editingOrderId: null,
+  // Whole-bill discount for the cart: { type, value, reason, note } or null.
+  cartDiscount: null,
+  editHadDiscount: false,
   submissionId: "",
   selectedMod: null,
   selectedTargets: [],
@@ -1299,6 +1303,8 @@ function captureCartSnapshot() {
     orderType: $("order-type")?.value || "",
     fulfillment: { ...state.fulfillment },
     orderNote: state.orderNote || "",
+    cartDiscount: state.cartDiscount ? { ...state.cartDiscount } : null,
+    editHadDiscount: Boolean(state.editHadDiscount),
     lastOrderId: state.lastOrderId || null,
     activeSplit: lineSplitNo({ splitNo: state.activeSplit }),
     cart: state.cart.map((line) => ({
@@ -1317,6 +1323,8 @@ function captureCartSnapshot() {
 function applyCartSnapshot(snapshot) {
   if (!snapshot) return false;
   state.orderNote = String(snapshot.orderNote || "");
+  state.cartDiscount = snapshot.cartDiscount?.type ? { ...snapshot.cartDiscount } : null;
+  state.editHadDiscount = Boolean(snapshot.editHadDiscount);
   state.cart = (Array.isArray(snapshot.cart) ? snapshot.cart : []).map(
     (line) => ({
       ...line,
@@ -1437,6 +1445,8 @@ function confirmLeaveCart(actionLabel = "continue") {
 function emptyCart({ status = "", clearPersisted = true } = {}) {
   state.cart = [];
   state.orderNote = "";
+  state.cartDiscount = null;
+  state.editHadDiscount = false;
   state.editingOrderId = null;
   state.activeSplit = 1;
   focusCartLine(null);
@@ -3638,7 +3648,53 @@ function cartTotals() {
 }
 
 function cartTaxEstimate() {
-  return estimateOrderTax(state.cart, state.config?.shop || {});
+  const shop = state.config?.shop || {};
+  const base = estimateOrderTax(state.cart, shop);
+  const off = discountCentsFor(state.cartDiscount, base.goodsCents);
+  if (!off) return base;
+  // Same split as the server: the discount comes off taxable and non-taxable goods in proportion.
+  const goods = Number(base.goodsCents || 0);
+  const taxable = Number(base.taxableGoodsCents || 0);
+  const nontaxable = Number(base.nontaxableGoodsCents || 0);
+  const tPart = goods > 0 ? Math.min(taxable, Math.round((off * taxable) / goods)) : 0;
+  const nPart = Math.min(nontaxable, off - tPart);
+  const est = estimateOrderTax(
+    [
+      { priceCents: taxable - tPart, quantity: 1, taxApplicable: true, addons: [] },
+      { priceCents: nontaxable - nPart, quantity: 1, taxApplicable: false, addons: [] },
+    ],
+    shop
+  );
+  return { ...est, discountCents: tPart + nPart, itemsBeforeDiscountCents: goods };
+}
+
+function cartDiscountText() {
+  const d = state.cartDiscount;
+  if (!d?.type) return "";
+  const pct = d.type === "PERCENT" ? ` ${(Number(d.value || 0) / 100).toFixed(2).replace(/\.?0+$/, "")}%` : "";
+  return `Discount${pct}${d.reason ? ` · ${d.reason}` : ""}`;
+}
+
+function canGiveDiscount() {
+  return Boolean(state.staff) && ["admin", "cashier"].includes(state.role);
+}
+
+function openCartDiscount() {
+  if (!state.cart.length) return;
+  const base = estimateOrderTax(state.cart, state.config?.shop || {});
+  const shop = state.config?.shop || {};
+  openDiscount({
+    itemsCents: base.goodsCents,
+    current: state.cartDiscount,
+    money: { label: shop.currencyLabel || shop.currencyCode || "BD", decimals: Number(shop.currencyDecimals ?? 3) },
+    sub: state.editingOrderId ? `Editing ${state.orderNumber || "order"}` : "This bill",
+    onApply: async (d) => {
+      state.cartDiscount = d ? { type: d.type, value: d.value, reason: d.reason, note: d.note || "" } : null;
+      renderCart();
+      persistActiveCart();
+      return { ok: true };
+    },
+  });
 }
 
 function selectedOrderType() {
@@ -3731,9 +3787,14 @@ function renderTaxSummaryHtml(tax, { compact = false, itemCount = null, showEsti
         quote.valid ? formatPrice(quote.cents) : "—"
       }</strong></div>`
     : "";
-  const est = tax.estimate && showEstimateNote
-    ? `<p class="muted tax-est-note">Estimate — server validates on send</p>`
-    : "";
+  const est = (tax.estimate && showEstimateNote
+    ? `<p class="muted tax-est-note helper">Estimate — server validates on send</p>`
+    : "") + (Number(tax.discountCents || 0) > 0
+    ? `<div class="tax-breakdown${compact ? " compact" : ""}">
+        <div><span class="muted">Items before discount</span> <strong>${formatPrice(tax.itemsBeforeDiscountCents)}</strong></div>
+        <div class="cart-discount-line"><span>🏷 ${escapeHtml(cartDiscountText())}</span> <strong>−${formatPrice(tax.discountCents)}</strong></div>
+      </div>`
+    : "");
   if (!tax.taxEnabled) {
     return `${est}<div class="tax-breakdown${compact ? " compact" : ""}">
       ${itemsRow}
@@ -3882,6 +3943,16 @@ function renderCart() {
             </span>
             <strong class="cart-total-value cart-subtotal-value">${escapeHtml(formatPrice(totals.cents))}</strong>
           </div>
+          ${
+            Number(tax.discountCents || 0) > 0
+              ? `<div class="cart-total-row cart-discount-row">
+                  <button type="button" class="cart-discount-edit" data-cart-discount>🏷 ${escapeHtml(cartDiscountText())}</button>
+                  <strong class="cart-total-value">−${escapeHtml(formatPrice(tax.discountCents))}</strong>
+                </div>`
+              : canGiveDiscount()
+                ? `<div class="cart-total-row cart-discount-row is-empty"><button type="button" class="cart-discount-add" data-cart-discount>🏷 Add discount</button></div>`
+                : ""
+          }
           <div class="cart-total-row cart-total-row-primary">
             <span>Total</span>
             <strong class="cart-total-value">${escapeHtml(formatPrice(payable))}</strong>
@@ -7672,6 +7743,12 @@ async function sendTestOrder() {
     printCashier: wantCashierBillAtOrder(),
     fulfillment: fulfillmentPayload(),
     orderNote: String(state.orderNote || "").trim().slice(0, 120),
+    // Discount: sent when set; null removes one the order had; left out otherwise.
+    ...(state.cartDiscount
+      ? { discount: { ...state.cartDiscount } }
+      : state.editingOrderId && state.editHadDiscount
+        ? { discount: null }
+        : {}),
     lines: state.cart.map((l) => {
       const configured = lineConfiguredPrice(l);
       const applied = Number(l.priceCents || 0);
@@ -8444,6 +8521,10 @@ async function beginEdit(orderId) {
   delete $("review-print-cashier")?.dataset.userTouched;
   state.fulfillment = { ...blankFulfillment(), ...(draft.fulfillment || {}) };
   state.orderNote = String(draft.orderNote || "");
+  state.cartDiscount = draft.discount?.type
+    ? { type: draft.discount.type, value: Number(draft.discount.value || 0), reason: draft.discount.reason || "", note: draft.discount.note || "" }
+    : null;
+  state.editHadDiscount = Boolean(draft.discount?.type);
   normalizeFulfillmentCustomerFields();
   const typeSelect = $("order-type");
   if (typeSelect) {
@@ -9449,7 +9530,7 @@ async function openBulkPay() {
   dlg.innerHTML = `<form method="dialog" class="bulk-pay-panel">
     <header class="bulk-pay-head">
       <div><h2>Pay ${orders.length} order${orders.length === 1 ? "" : "s"}</h2>
-      <p class="muted">Each order is paid in full by the method you choose.</p></div>
+      <p class="muted helper">Each order is paid in full by the method you choose.</p></div>
       <button type="button" class="btn ghost small" data-bp="close" aria-label="Close">✕</button>
     </header>
     <div class="bulk-pay-total"><span>Total</span><strong>${escapeHtml(money.format(sum))}</strong></div>
@@ -10330,6 +10411,14 @@ function bindUi() {
     updatePriceSummary();
   });
   $("cart-tax-summary")?.addEventListener("click", (event) => {
+    if (event.target.closest("[data-cart-discount]")) {
+      if (!canGiveDiscount()) {
+        showToast("Only a cashier or admin can give a discount.");
+        return;
+      }
+      openCartDiscount();
+      return;
+    }
     const button = event.target.closest("#cart-price-breakdown-toggle");
     if (!button) return;
     state.cartPriceBreakdownOpen = !state.cartPriceBreakdownOpen;

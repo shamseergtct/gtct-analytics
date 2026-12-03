@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>GTCT Printer Settings</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
   </head>
   <body class="printer-page">
     <div id="app">
@@ -13,7 +13,7 @@
           <p class="brand">GTCT Restaurant</p>
           <h1>Printer Settings</h1>
           <p class="banner">TEST MODE — ADMIN ONLY</p>
-          <p class="hint">Sign in with your administrator username and password.</p>
+          <p class="hint helper">Sign in with your administrator username and password.</p>
           <div class="login-form">
             <div class="field">
               <label for="login-username">Username</label>
@@ -58,6 +58,7 @@
                   <a class="nav-dropdown-link" href="/settings.html" aria-current="page">Printer Settings</a>
                   <a class="nav-dropdown-link" href="/reports.html">Reports</a>
                   <a id="customers-link" class="nav-dropdown-link" href="/customers.html">Customers</a>
+                  <a class="nav-dropdown-link" href="/receipts.html">Receipts</a>
                   <a class="nav-dropdown-link" href="/users.html">User Management</a>
                   <a class="nav-dropdown-link" href="/terminals.html">Terminals</a>
                 </div>
@@ -83,7 +84,7 @@
             <div>
               <p class="printer-kicker">Kitchen &amp; cashier output</p>
               <h2 class="printer-hero-title">Printing control</h2>
-              <p class="printer-hero-copy">
+              <p class="printer-hero-copy helper">
                 Configure automatic printing, register printers, and map them to stations.
                 Physical send requires both the master switch and each printer’s dispatch flag.
               </p>
@@ -98,7 +99,7 @@
             <div class="printer-panel-head">
               <div>
                 <h2 id="auto-print-title">Automatic physical printing</h2>
-                <p class="muted printer-panel-lead">
+                <p class="muted printer-panel-lead helper">
                   Queue sends to authorized NETWORK_TCP printers. DISPATCHED means bytes were handed off — not confirmed paper.
                 </p>
               </div>
@@ -145,7 +146,7 @@
             <div class="printer-panel-head">
               <div>
                 <h2 id="printers-title">Printers</h2>
-                <p class="muted printer-panel-lead">Click a printer to edit. Use Add printer for a new device.</p>
+                <p class="muted printer-panel-lead helper">Click a printer to edit. Use Add printer for a new device.</p>
               </div>
               <button type="button" id="new-printer-btn" class="btn primary small">Add printer</button>
             </div>
@@ -156,7 +157,7 @@
             <div class="printer-panel-head">
               <div>
                 <h2 id="stations-title">Station assignments</h2>
-                <p class="muted printer-panel-lead">Map each preparation station to a registered printer.</p>
+                <p class="muted printer-panel-lead helper">Map each preparation station to a registered printer.</p>
               </div>
               <button type="button" id="save-stations-btn" class="btn primary">Save assignments</button>
             </div>
@@ -168,7 +169,7 @@
               </label>
               <button type="button" id="add-station-btn" class="btn ghost">Add station</button>
             </div>
-            <p class="muted" style="margin:0.4rem 0 0;font-size:0.85rem">The name is also what you write in the menu file's preparation_center column.</p>
+            <p class="muted helper" style="margin:0.4rem 0 0;font-size:0.85rem">The name is also what you write in the menu file's preparation_center column.</p>
             <style>
               #station-list .station-row{display:flex;flex-direction:column;align-items:stretch;gap:10px;transition:background .6s}
               #station-list .station-row select{width:100%;max-width:none}
@@ -182,7 +183,7 @@
             <div class="printer-panel-head">
               <div>
                 <h2 id="jobs-title">Print-job history</h2>
-                <p class="muted printer-panel-lead">Clear removes finished jobs. PENDING jobs stay.</p>
+                <p class="muted printer-panel-lead helper">Clear removes finished jobs. PENDING jobs stay.</p>
               </div>
               <div class="printer-editor-actions">
                 <button type="button" id="refresh-jobs-btn" class="btn ghost">Refresh</button>
@@ -201,7 +202,7 @@
         <header class="printer-editor-head">
           <div>
             <h2 id="editor-title">Add printer</h2>
-            <p class="muted printer-panel-lead">Connection, paper, and dispatch options.</p>
+            <p class="muted printer-panel-lead helper">Connection, paper, and dispatch options.</p>
           </div>
           <button type="button" id="editor-close-btn" class="btn ghost small" aria-label="Close">✕</button>
         </header>
@@ -322,6 +323,6 @@
     <script type="module" src="/settings.js"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=7"></script>
+    <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

@@ -1,6 +1,6 @@
 /* TEST-only order monitor; no delivery payment / commission operations. */
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=p2";
+import { renderBoard } from "./orderBoard.js?v=dc1";
 registerPwa();
 const $ = (id) => document.getElementById(id);
 const state = {

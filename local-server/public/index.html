@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=bulk1" />
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
     <link rel="stylesheet" href="/riderAssign.css?v=2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
@@ -30,7 +30,7 @@
           <p class="brand">GTCT</p>
           <h1>GTCT Restaurant</h1>
           <p class="banner">TEST MODE — NO REAL SALES OR PAYMENTS</p>
-          <p class="hint">Sign in with your administrator username and password.</p>
+          <p class="hint helper">Sign in with your administrator username and password.</p>
           <div id="login-form" class="login-form">
             <div class="field">
               <label for="login-username">Username</label>
@@ -143,6 +143,7 @@
                   <a id="settings-link" class="nav-dropdown-link" href="/settings.html" hidden>Printer Settings</a>
                   <a id="reports-link" class="nav-dropdown-link" href="/reports.html" hidden>Reports</a>
                   <a id="customers-link" class="nav-dropdown-link" href="/customers.html" hidden>Customers</a>
+                  <a class="nav-dropdown-link" href="/receipts.html">Receipts</a>
                   <a id="users-link" class="nav-dropdown-link" href="/users.html" hidden>User Management</a>
                   <a id="terminals-link" class="nav-dropdown-link" href="/terminals.html" hidden>Terminals</a>
                   <div id="delivery-management" class="nav-dropdown-section" hidden>
@@ -246,7 +247,7 @@
             <h2 id="pending-payments-title">Unpaid orders</h2>
             <button type="button" id="pending-payments-close" class="btn ghost small" aria-label="Close unpaid orders">✕</button>
           </div>
-          <p class="muted print-jobs-hint">Orders still waiting for payment</p>
+          <p class="muted print-jobs-hint helper">Orders still waiting for payment</p>
           <div id="pending-total" class="pending-total" hidden></div>
           <div class="pending-find">
             <label class="pending-token-box" for="pending-token">
@@ -303,7 +304,7 @@
     <dialog id="customer-dialog" class="customer-dialog" aria-labelledby="customer-dialog-title">
       <div class="hold-form">
         <h3 id="customer-dialog-title">Add customer</h3>
-        <p id="cust-hint" class="muted hold-hint">Contact number is unique in this shop.</p>
+        <p id="cust-hint" class="muted hold-hint helper">Contact number is unique in this shop.</p>
         <div id="cust-profile-fields">
           <label class="field">
             <span>Customer name</span>
@@ -409,7 +410,7 @@
     <dialog id="address-dialog" class="customer-dialog" aria-labelledby="address-dialog-title">
       <div class="hold-form">
         <h3 id="address-dialog-title">Add address</h3>
-        <p class="muted hold-hint">Saves this address on the customer. You can also update the customer name and main number here.</p>
+        <p class="muted hold-hint helper">Saves this address on the customer. You can also update the customer name and main number here.</p>
         <div class="fee-row">
           <label class="field">
             <span>Customer name</span>
@@ -465,7 +466,7 @@
     <dialog id="order-address-dialog" class="customer-dialog" aria-labelledby="order-address-title">
       <div class="hold-form">
         <h3 id="order-address-title">This order only</h3>
-        <p class="muted hold-hint">Does not change the saved customer address. Block and delivery charge stay on the cart.</p>
+        <p class="muted hold-hint helper">Does not change the saved customer address. Block and delivery charge stay on the cart.</p>
         <div class="fee-row">
           <label class="field">
             <span>Building</span>
@@ -490,7 +491,7 @@
     <dialog id="hold-dialog" class="hold-dialog">
       <form method="dialog" id="hold-form" class="hold-form">
         <h3>Hold cart</h3>
-        <p class="muted hold-hint">Give this hold a name or number so you can find it later.</p>
+        <p class="muted hold-hint helper">Give this hold a name or number so you can find it later.</p>
         <label class="field">
           <span>Hold name / number</span>
           <input
@@ -515,7 +516,7 @@
           <h3 id="shift-dialog-title">Open shift</h3>
           <button type="button" id="shift-dialog-x" class="btn ghost small" aria-label="Close">✕</button>
         </div>
-        <p id="shift-dialog-hint" class="muted hold-hint">
+        <p id="shift-dialog-hint" class="muted hold-hint helper">
           First choose the business date. If that day already has a closed shift, you can reopen it (tokens continue) or open a new one.
         </p>
         <p id="shift-dialog-current" class="shift-dialog-current" hidden></p>
@@ -588,7 +589,7 @@
         <header class="variant-dialog-head">
           <div>
             <h3 id="variant-item-name">Select size</h3>
-            <p class="muted" id="variant-item-hint">Tap a size to add it to the cart</p>
+            <p class="muted helper" id="variant-item-hint">Tap a size to add it to the cart</p>
           </div>
           <button type="button" id="variant-close-btn" class="btn ghost small" aria-label="Close">Close</button>
         </header>
@@ -673,7 +674,7 @@
             <div id="kitchen-step-2" class="kitchen-step cz2-pick" hidden>
               <div class="cz2-pickhead" id="kitchen-pick-head">
                 <p class="cz2-pickq" id="kitchen-target-label">Of what?</p>
-                <span class="cz2-label-hint">pick one or more</span>
+                <span class="cz2-label-hint helper">pick one or more</span>
                 <button type="button" id="kitchen-step-back" class="btn ghost cz2-change-btn">Change ✎</button>
               </div>
               <input id="target-find" class="cz2-find" type="search" autocomplete="off" enterkeyhint="done" placeholder="Find or type a new one…" aria-label="Find or add an ingredient" />
@@ -925,8 +926,8 @@
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=2"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/app.js?v=p2"></script>
+    <script type="module" src="/app.js?v=dc1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
-      <script defer src="/top-tools.js?v=7"></script>
+      <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

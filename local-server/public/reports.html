@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>GTCT Reports</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
   </head>
   <body class="reports-page">
     <div id="app">
@@ -13,7 +13,7 @@
           <p class="brand">GTCT Restaurant</p>
           <h1>Reports</h1>
           <p class="banner">TEST MODE — ANALYSIS ONLY</p>
-          <p class="hint">Sign in as Admin or Cashier to view shop reports.</p>
+          <p class="hint helper">Sign in as Admin or Cashier to view shop reports.</p>
           <div class="login-form">
             <div class="field">
               <label for="login-username">Username</label>
@@ -59,6 +59,7 @@
                   <a id="settings-link" class="nav-dropdown-link" href="/settings.html" hidden>Printer Settings</a>
                   <a class="nav-dropdown-link" href="/reports.html" aria-current="page">Reports</a>
                   <a id="customers-link" class="nav-dropdown-link" href="/customers.html">Customers</a>
+                  <a class="nav-dropdown-link" href="/receipts.html">Receipts</a>
                   <a id="users-link" class="nav-dropdown-link" href="/users.html" hidden>User Management</a>
                   <a id="terminals-link" class="nav-dropdown-link" href="/terminals.html" hidden>Terminals</a>
                 </div>
@@ -85,7 +86,7 @@
             <div>
               <p class="reports-kicker">Shop analysis · TEST</p>
               <h2 class="reports-hero-title">Sales &amp; payment reports</h2>
-              <p class="reports-hero-copy">
+              <p class="reports-hero-copy helper">
                 Filter by business date range or a single shift. Figures exclude voided invoices.
                 Credit is tracked separately from cash/bank received.
               </p>
@@ -127,6 +128,7 @@
             <button type="button" class="reports-tab" data-tab="types" role="tab" aria-selected="false" id="tab-types">By type</button>
             <button type="button" class="reports-tab" data-tab="items" role="tab" aria-selected="false" id="tab-items">Items</button>
             <button type="button" class="reports-tab" data-tab="unpaid" role="tab" aria-selected="false">Unpaid &amp; credit</button>
+            <button type="button" class="reports-tab" data-tab="customers" role="tab" aria-selected="false">Customers</button>
             <button type="button" class="reports-tab" data-tab="shift" role="tab" aria-selected="false">Shift</button>
             <button type="button" class="reports-tab" data-tab="stations" role="tab" aria-selected="false" id="tab-stations">Stations</button>
             <button type="button" class="reports-tab" data-tab="hourly" role="tab" aria-selected="false" id="tab-hourly">Busy hours</button>
@@ -141,6 +143,7 @@
           <section class="settings-card reports-panel" id="panel-types" data-panel="types" hidden></section>
           <section class="settings-card reports-panel" id="panel-items" data-panel="items" hidden></section>
           <section class="settings-card reports-panel" id="panel-unpaid" data-panel="unpaid" hidden></section>
+          <section class="settings-card reports-panel" id="panel-customers" data-panel="customers" hidden></section>
           <section class="settings-card reports-panel" id="panel-shift" data-panel="shift" hidden></section>
           <section class="settings-card reports-panel" id="panel-stations" data-panel="stations" hidden></section>
           <section class="settings-card reports-panel" id="panel-hourly" data-panel="hourly" hidden></section>
@@ -151,9 +154,9 @@
         </div>
       </section>
     </div>
-    <script type="module" src="/reports.js"></script>
+    <script type="module" src="/reports.js?v=dc1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=7"></script>
+    <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

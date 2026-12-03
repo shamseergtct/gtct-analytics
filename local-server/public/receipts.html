@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>GTCT Receipts</title>
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
+    <link rel="stylesheet" href="/paymentEdit.css?v=7" />
+    <link rel="stylesheet" href="/receipts.css?v=2" />
+  </head>
+  <body class="receipts-page reports-page">
+    <div id="app">
+      <section id="signin-view" class="view login-view" hidden>
+        <div class="login-card">
+          <p class="brand">GTCT Restaurant</p>
+          <h1>Receipts</h1>
+          <p>Sign in on the Sales screen first, then open Receipts again.</p>
+          <a class="btn primary" href="/">Go to Sales</a>
+        </div>
+      </section>
+
+      <section id="main-view" class="view main-view" hidden>
+        <header class="topbar">
+          <div class="topbar-brand">
+            <p class="brand-inline">GTCT</p>
+            <h1>Receipts</h1>
+          </div>
+          <div class="topbar-actions">
+            <span class="banner compact test-badge">TEST</span>
+            <nav id="app-nav" class="app-nav" aria-label="Main">
+              <div class="nav-primary" role="group" aria-label="Floor">
+                <a class="nav-link" href="/">Sales</a>
+                <a class="nav-link" href="/orders.html">Orders</a>
+              </div>
+            </nav>
+          </div>
+        </header>
+
+        <main class="rc-main">
+                    <section class="settings-card reports-panel rc-panel">
+            <div class="rc-panel-head">
+              <h2>Credit customers</h2>
+              <input id="rc-search" class="rc-search" type="search" placeholder="🔍 Search name, phone or C-no." autocomplete="off" enterkeyhint="search" />
+            </div>
+            <div id="rc-cards"></div>
+            <div id="rc-customers"></div>
+          </section>
+          <section class="settings-card reports-panel rc-panel">
+            <div class="rc-panel-head">
+              <h2>Recent receipts</h2>
+              <button type="button" id="rc-refresh" class="btn ghost">↻ Refresh</button>
+            </div>
+            <div id="rc-receipts"></div>
+          </section>
+        </main>
+      </section>
+    </div>
+
+    <script type="module" src="/receipts.js?v=2"></script>
+    <script defer src="/scroll-nav.js?v=3"></script>
+    <script defer src="/page-nav.js?v=2"></script>
+    <script defer src="/top-tools.js?v=14"></script>
+  </body>
+</html>

@@ -11,6 +11,31 @@ const BEHAVIORS = new Set(["COUNTER", "TAKEAWAY", "DELIVERY", "TABLE", "CAR_HOP"
 const DEFAULT_PAGE_SIZE = 40;
 const MAX_PAGE_SIZE = 80;
 
+
+/** Short bank account names used on an order ("Benefit", "Al salam") for Paid chips. */
+function orderBankShortNames(db, shopId, orderId) {
+  try {
+    const rows = db
+      .prepare(
+        `SELECT b.display_name, b.bank_name FROM order_payment_allocations a
+         JOIN shop_bank_accounts b ON b.account_id = a.bank_account_id
+         WHERE a.shop_id = ? AND a.order_id = ? AND a.bank_cents > 0
+         UNION ALL
+         SELECT b.display_name, b.bank_name FROM order_settlements s
+         JOIN shop_bank_accounts b ON b.account_id = s.bank_account_id
+         WHERE s.shop_id = ? AND s.order_id = ? AND s.tender = 'BANK'`
+      )
+      .all(shopId, orderId, shopId, orderId);
+    const names = rows.map((r) => {
+      const n = String(r.bank_name || r.display_name || "Bank").trim();
+      return n.length > 12 ? `${n.slice(0, 11)}…` : n;
+    });
+    return [...new Set(names)];
+  } catch {
+    return [];
+  }
+}
+
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
@@ -453,6 +478,7 @@ export function listOrderRegister(shopId, query) {
       const payment = getOrderPayment(row.order_id,shopId);
       return { ...summary(row), paymentStatus:payment.paymentStatus,
         cashCents:payment.cashCents, bankCents:payment.bankCents,
+        bankNames: payment.bankCents > 0 ? orderBankShortNames(db, shopId, row.order_id) : [],
         creditCents:payment.creditCents, unallocatedCents:payment.unallocatedCents,
         hasAllocations:payment.hasAllocations, operationalStatus: stage.operationalStatus,
         kitchenStatus: stage.kitchenStatus, dispatchStatus: stage.dispatchStatus,
@@ -515,6 +541,11 @@ export function getOrderRegisterDetail(shopId, orderId) {
     goodsCents: Number(order.goods_cents || 0),
     taxCents: Number(order.tax_cents || 0),
     taxName: order.tax_name || "",
+    discountCents: Number(order.discount_cents || 0),
+    discountType: order.discount_type || "",
+    discountValue: Number(order.discount_value || 0),
+    discountReason: order.discount_reason || "",
+    discountNote: order.discount_note || "",
     destination: order.destination || "",
     paymentStatus: payment.paymentStatus,
     paidCents: payment.paidCents,
@@ -526,6 +557,7 @@ export function getOrderRegisterDetail(shopId, orderId) {
     hasAllocations: payment.hasAllocations,
     paymentTender: payment.settlement?.tender || "",
     bankAccountLabel: payment.settlement?.bankAccountLabel || "",
+    bankNames: payment.bankCents > 0 ? orderBankShortNames(db, shopId, row.order_id) : [],
     lines: (order.lines || []).map((line) => ({
       itemName: line.item_name,
       quantity: line.quantity,

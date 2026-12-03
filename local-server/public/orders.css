@@ -606,13 +606,4 @@
 #split-preview,#split-message {margin:9px 0;}
 @media(max-width:490px){.split-grid,.payment-allocation-summary{grid-template-columns:minmax(0,1fr);}}
 
-/* P2-E2E — discreet admin-only invoice void confirmation. */
-.void-confirm-panel[hidden] { display: none !important; }
-.void-confirm-panel { margin: 12px 0 4px; padding: 16px; border: 1px solid #e4b6b6; border-radius: 14px; background: #fff9f9; }
-.void-confirm-panel h3 { font-size: .95rem; margin: 0 0 12px; color: #9a2222; }
-.void-confirm-panel label { display: block; font-size: .84rem; font-weight: 650; color: #48596c; margin: 10px 0; }
-.void-confirm-panel input { display: block; width: 100%; box-sizing: border-box; min-height: 42px; padding: 9px 12px; margin-top: 6px; border: 1px solid #cfd9e5; border-radius: 10px; font: inherit; background: #fff; }
-.void-confirm-panel input:focus-visible { outline: 2px solid #8bb5ec; outline-offset: 2px; }
-.void-confirm-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 12px; }
-.void-confirm-actions .btn { min-height: 42px; min-width: 122px; }
-.void-error { color: #b42318; font-size: .83rem; margin: 8px 0 0; }
+/* Void bill styles live in voidBill.css (shared by list + board dialog). */

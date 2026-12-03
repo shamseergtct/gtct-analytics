@@ -821,7 +821,9 @@ export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) 
   let total;
   if (query) {
     const codeNo = parseCustomerCode(query) ?? -1;
-    const digits = query.replace(/\D/g, "");
+    // Phone-digit matching only when the search is a number ("s jalal 22" is a name).
+    const hasLetters = /[a-z\u0600-\u06ff]/i.test(query);
+    const digits = hasLetters ? "" : query.replace(/\D/g, "");
     const key = digits.startsWith("00") ? digits.slice(2) : digits;
     total = db
       .prepare(
@@ -845,7 +847,9 @@ export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) 
              OR (? != '' AND phone_key LIKE ? ESCAPE '\\')
              OR customer_no = ?
            )
-         ORDER BY name COLLATE NOCASE, customer_id
+         ORDER BY CASE WHEN lower(name) = lower(?) THEN 0 WHEN customer_no = ? THEN 0
+                       WHEN lower(name) LIKE lower(?) ESCAPE '\\' THEN 1 ELSE 2 END,
+                  name COLLATE NOCASE, customer_id
          LIMIT ? OFFSET ?`
       )
       .all(
@@ -855,6 +859,9 @@ export function listCustomers(shopId, { q = "", limit = 100, offset = 0 } = {}) 
         key,
         key ? likeContains(key) : "",
         codeNo,
+        query,
+        codeNo,
+        likeContains(query).replace(/^%/, ""),
         take,
         skip
       );

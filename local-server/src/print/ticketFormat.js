@@ -328,7 +328,45 @@ function appendDeliveryAddress(lines, payload, width) {
   }
 }
 
+/** PAYMENT RECEIPT: money a credit customer paid against their credit bills. */
+function renderCreditReceipt(payload, options = {}) {
+  const width = wrapWidth(options.paperWidthMm || 80);
+  const shop = moneyShop(payload);
+  const fmt = (minor) => formatMoneyMinor(minor, shop);
+  const r = payload.creditReceipt || {};
+  const lines = [];
+  lines.push(center(headerName(payload), width));
+  if (payload.addressText) lines.push(center(String(payload.addressText).slice(0, width), width));
+  if (payload.phone) lines.push(center(`Tel: ${payload.phone}`, width));
+  lines.push(line("=", width));
+  lines.push(center("PAYMENT RECEIPT", width));
+  if (payload.isReprint) lines.push(center("Duplicate of original", width));
+  lines.push(line("-", width));
+  lines.push(pairColumns("Receipt", r.receiptNo || "", width));
+  const when = r.createdAt ? new Date(r.createdAt) : null;
+  lines.push(pairColumns("Date", when && Number.isFinite(when.getTime()) ? when.toLocaleString("en-GB", { hour12: false }) : r.businessDate || "", width));
+  lines.push(pairColumns("Customer", [r.customerCode, r.customerName].filter(Boolean).join(" "), width));
+  if (r.customerPhone) lines.push(pairColumns("Phone", r.customerPhone, width));
+  lines.push(line("-", width));
+  lines.push("Bills paid:");
+  for (const l of r.lines || []) {
+    const tok = l.tokenNumber != null ? ` #${String(l.tokenNumber).padStart(3, "0")}` : "";
+    lines.push(pairColumns(`${l.orderNumber || ""}${tok} ${l.businessDate || ""}`.trim(), fmt(l.amountCents), width));
+  }
+  lines.push(line("-", width));
+  if (r.cashCents) lines.push(pairColumns("Cash", fmt(r.cashCents), width));
+  if (r.bankCents) lines.push(pairColumns(`Bank${r.bankShort ? ` (${r.bankShort})` : ""}`, fmt(r.bankCents), width));
+  lines.push(pairColumns("TOTAL RECEIVED", fmt(r.totalCents), width));
+  if (r.balanceCents != null) lines.push(pairColumns("Balance still due", fmt(r.balanceCents), width));
+  if (r.note) lines.push(`Note: ${r.note}`);
+  if (r.createdBy) lines.push(`Received by: ${r.createdBy}`);
+  lines.push(line("=", width));
+  lines.push(center("Thank you", width));
+  return lines.join("\n");
+}
+
 export function renderCashierReceipt(payload, options = {}) {
+  if (payload && payload.creditReceipt) return renderCreditReceipt(payload, options);
   const width = wrapWidth(options.paperWidthMm || 80);
   const shop = moneyShop(payload);
   const hasMoney =
@@ -486,6 +524,16 @@ export function renderCashierReceipt(payload, options = {}) {
         ? Number(payload.taxableGoodsCents)
         : goods;
     const nontaxable = Number(payload.nontaxableGoodsCents || 0);
+
+    // Whole-bill discount: items before discount, then the discount line.
+    const discountCents = Number(payload.discountCents || 0);
+    if (discountCents > 0) {
+      const pct = payload.discountType === "PERCENT"
+        ? ` ${(Number(payload.discountValue || 0) / 100).toFixed(2).replace(/\.?0+$/, "")}%`
+        : "";
+      lines.push(`Items  ${fmt(goods + discountCents)}`);
+      lines.push(`Discount${pct}${payload.discountReason ? ` (${payload.discountReason})` : ""}  -${fmt(discountCents)}`);
+    }
 
     if (taxEnabled && mode === "exclusive") {
       lines.push(`Subtotal  ${fmt(goods)}`);

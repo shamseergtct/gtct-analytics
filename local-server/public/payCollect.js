@@ -137,7 +137,7 @@ export async function openPayCollect(opts) {
   const printSw = el("input", "");
   printSw.type = "checkbox";
   printSw.setAttribute("role", "switch");
-  printSw.checked = true;
+  printSw.checked = false; // off every time; tap to print this one receipt
   printRow.append(printSw);
   panel.append(printRow);
 

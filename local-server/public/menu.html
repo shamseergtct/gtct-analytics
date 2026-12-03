@@ -7,7 +7,7 @@
     <title>GTCT Menu Setup</title>
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
     <link rel="stylesheet" href="/menu-setup.css" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
   </head>
@@ -18,7 +18,7 @@
           <p class="brand">GTCT Restaurant</p>
           <h1>Menu Setup</h1>
           <p class="banner">TEST MODE — ADMIN ONLY</p>
-          <p class="hint">Sign in with your administrator username and password.</p>
+          <p class="hint helper">Sign in with your administrator username and password.</p>
           <div class="login-form">
             <div class="field">
               <label for="login-username">Username</label>
@@ -65,6 +65,7 @@
                   <a class="nav-dropdown-link" href="/settings.html">Printer Settings</a>
                   <a class="nav-dropdown-link" href="/reports.html">Reports</a>
                   <a id="customers-link" class="nav-dropdown-link" href="/customers.html">Customers</a>
+                  <a class="nav-dropdown-link" href="/receipts.html">Receipts</a>
                   <a class="nav-dropdown-link" href="/users.html">User Management</a>
                   <a class="nav-dropdown-link" href="/terminals.html">Terminals</a>
                 </div>
@@ -106,7 +107,7 @@
                   <input id="import-items-file" class="visually-hidden-file" type="file" accept=".csv,text/csv,text/plain" />
                   <button type="button" id="new-item-btn" class="btn primary small desktop-add">+ New menu item</button>
                 </div>
-                <p id="bulk-hint" class="muted bulk-hint">
+                <p id="bulk-hint" class="muted bulk-hint helper">
                   Bulk edit in Excel: Export → edit item ID, name, category, subcategory, variant, price, preparation center → Import.
                   Kitchen instructions stay on shop defaults for new rows.
                 </p>
@@ -132,7 +133,7 @@
                 <div class="item-editor-titles">
                   <h2 id="editor-title">Create Menu Item</h2>
                   <p id="editor-subtitle" class="muted" hidden></p>
-                  <p id="editor-hint" class="muted">Required fields marked *</p>
+                  <p id="editor-hint" class="muted helper">Required fields marked *</p>
                 </div>
                 <button type="button" id="close-editor-btn" class="btn ghost small" aria-label="Close item editor">Close</button>
               </header>
@@ -152,7 +153,7 @@
                       <button type="button" id="choose-photo-btn" class="btn ghost small">Choose photo</button>
                       <button type="button" id="clear-photo-btn" class="btn ghost small">Remove photo</button>
                       <button type="button" id="restore-photo-btn" class="btn ghost small" hidden>Restore original</button>
-                      <p id="photo-note" class="muted photo-note">The photo is saved with the item. Cancel leaves the saved photo unchanged.</p>
+                      <p id="photo-note" class="muted photo-note helper">The photo is saved with the item. Cancel leaves the saved photo unchanged.</p>
                       <p id="photo-status" class="photo-status" hidden></p>
                     </div>
                   </div>
@@ -209,7 +210,7 @@
                       <input id="f-tax-applicable" type="checkbox" checked />
                       <span>Apply shop tax to this item when tax is enabled</span>
                     </label>
-                    <p class="muted" style="font-size:0.78rem;margin:4px 0 0">Default for new items: ON. Separate from Active / Sold out.</p>
+                    <p class="muted helper" style="font-size:0.78rem;margin:4px 0 0">Default for new items: ON. Separate from Active / Sold out.</p>
                   </div>
 
                   <div class="tax-applicable-block">
@@ -218,7 +219,7 @@
                       <input id="f-open-customize" type="checkbox" checked />
                       <span>Open the preparation screen when this item is added</span>
                     </label>
-                    <p class="muted" style="font-size:0.78rem;margin:4px 0 0">Turn OFF for quick items like soft drinks: they go straight into the cart. Notes can still be added by tapping the item in the cart.</p>
+                    <p class="muted helper" style="font-size:0.78rem;margin:4px 0 0">Turn OFF for quick items like soft drinks: they go straight into the cart. Notes can still be added by tapping the item in the cart.</p>
                   </div>
 
                   <details class="advanced-block">
@@ -254,10 +255,10 @@
                       <input id="f-has-variants" type="checkbox" />
                       <span>Has Variants</span>
                     </label>
-                    <p id="variant-off-hint" class="muted" style="font-size:0.82rem;margin:6px 0 10px">
+                    <p id="variant-off-hint" class="muted helper" style="font-size:0.82rem;margin:6px 0 10px">
                       Off: Sales uses the base price and adds this item directly. Turn on to sell sizes such as Small and Large.
                     </p>
-                    <p id="variant-on-hint" class="muted" hidden style="font-size:0.82rem;margin:6px 0 10px">
+                    <p id="variant-on-hint" class="muted helper" hidden style="font-size:0.82rem;margin:6px 0 10px">
                       On: Sales asks for a size. The selected size price is the unit price. Changing the base price does not change size prices.
                     </p>
                     <div id="variant-list" class="variant-list"></div>
@@ -297,7 +298,7 @@
 
                 <section data-editor-panel="knowledge" role="tabpanel" hidden>
                   <div class="editor-section pk-section" id="product-knowledge-section">
-                    <p class="muted pk-intro">
+                    <p class="muted pk-intro helper">
                       Optional notes for sales staff. They do not change price, tax, or kitchen orders.
                     </p>
                     <h3 class="pk-group-title">About</h3>
@@ -329,7 +330,7 @@
                           <button type="button" id="f-pk-ingredient-add" class="btn ghost small">Add</button>
                         </div>
                         <div id="f-pk-ingredients" class="pk-ingredient-chips" aria-live="polite"></div>
-                        <p class="muted" style="font-size:0.75rem;margin:4px 0 0">Informational only — not inventory or recipes.</p>
+                        <p class="muted helper" style="font-size:0.75rem;margin:4px 0 0">Informational only — not inventory or recipes.</p>
                       </div>
                       <label class="field">
                         <span>Verified allergen notes</span>
@@ -391,7 +392,7 @@
           <!-- CATEGORIES -->
           <section id="panel-categories" class="ms-panel" role="tabpanel" hidden>
             <div class="ms-card">
-              <p class="muted" style="margin:0 0 10px">Use ▲ ▼ to set the order of categories and subcategories on the Sales screen.</p>
+              <p class="muted helper" style="margin:0 0 10px">Use ▲ ▼ to set the order of categories and subcategories on the Sales screen.</p>
               <style>
                 .order-btns{display:inline-flex;gap:4px;margin-right:6px}
                 .order-btn{min-width:40px;min-height:40px;padding:0;font-size:.85rem;line-height:1}
@@ -413,7 +414,7 @@
           <section id="panel-stations" class="ms-panel" role="tabpanel" hidden>
             <div class="ms-card">
               <h2 style="margin:0 0 6px;font-size:1.1rem">Preparation Centers</h2>
-              <p class="muted" style="margin:0 0 12px">Where each item is made (Juice, Shawarma, Sandwich…). The name is what you write in the menu file's <strong>preparation_center</strong> column. Choose each center's printer in Printer Settings.</p>
+              <p class="muted helper" style="margin:0 0 12px">Where each item is made (Juice, Shawarma, Sandwich…). The name is what you write in the menu file's <strong>preparation_center</strong> column. Choose each center's printer in Printer Settings.</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px">
                 <label class="field" style="flex:1 1 220px;margin:0">
                   <span>New preparation center</span>
@@ -437,7 +438,7 @@
           <section id="panel-notes" class="ms-panel" role="tabpanel" hidden>
             <div class="ms-card">
               <h2 style="margin:0 0 8px;font-size:1.1rem">Kitchen Instructions Library</h2>
-              <p class="muted">Shop-wide modifiers, targets, and standalone prep notes. Assign allowed options per item in the item editor — do not retype lists on every item.</p>
+              <p class="muted helper">Shop-wide modifiers, targets, and standalone prep notes. Assign allowed options per item in the item editor — do not retype lists on every item.</p>
               <div class="lib-tabs" id="instr-lib-tabs">
                 <button type="button" class="ms-tab active" data-lib="modifiers">Modifiers</button>
                 <button type="button" class="ms-tab" data-lib="targets">Targets</button>
@@ -462,7 +463,7 @@
                 <h2 style="margin:0;font-size:1.1rem">Add-ons Library</h2>
                 <button type="button" id="new-addon-btn" class="btn primary small" style="margin-left:auto">+ New add-on</button>
               </div>
-              <p class="muted">Reusable add-ons. Leave the price blank to set it on a menu item, or enter it on the sales screen when the add-on is selected. Use 0 for free.</p>
+              <p class="muted helper">Reusable add-ons. Leave the price blank to set it on a menu item, or enter it on the sales screen when the add-on is selected. Use 0 for free.</p>
               <div id="addon-editor" class="addon-editor" hidden>
                 <h3 id="addon-editor-title" style="margin:0 0 12px;font-size:1rem">New add-on</h3>
                 <input type="hidden" id="addon-edit-id" />
@@ -477,7 +478,7 @@
                       <span class="currency-prefix" id="addon-price-prefix">QR</span>
                       <input id="addon-edit-price" type="text" inputmode="decimal" placeholder="Optional" />
                     </div>
-                    <span class="muted" style="font-size:0.75rem">Leave blank to set the price on the item or at the sale. Use 0 for free. Signed amounts allowed (e.g. −0.100).</span>
+                    <span class="muted helper" style="font-size:0.75rem">Leave blank to set the price on the item or at the sale. Use 0 for free. Signed amounts allowed (e.g. −0.100).</span>
                   </label>
                   <label class="field check-inline" style="align-self:end;padding-bottom:8px">
                     <input id="addon-edit-active" type="checkbox" checked /> Active
@@ -532,7 +533,7 @@
             Master data cleaning
           </button>
         </div>
-        <p class="muted data-cleaning-hint">
+        <p class="muted data-cleaning-hint helper">
           Items / customers require transactions cleared first if orders still reference them.
           Master runs transactions, then items, customers, categories, and add-ons.
         </p>
@@ -543,6 +544,6 @@
     <script type="module" src="/menu.js"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=7"></script>
+    <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

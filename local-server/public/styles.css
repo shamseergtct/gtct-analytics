@@ -7680,12 +7680,27 @@ body.customize-open {
   .reports-page .reports-tabs {
     display: none !important;
   }
-  .reports-page .reports-panel[hidden] {
-    display: block !important;
-    break-inside: avoid;
-    margin-bottom: 1rem;
+  /* Print only the selected report tab (with its own title line). */
+  .reports-page .reports-panel[hidden],
+  .reports-page .reports-kpis,
+  .reports-page .reports-hero {
+    display: none !important;
   }
+  .reports-page .reports-panel { box-shadow: none !important; border: 0 !important; padding: 0 !important; }
+  .reports-print-head { display: block !important; margin: 0 0 0.6rem; }
+  .reports-print-head h1 { font-size: 1.25rem; margin: 0; }
+  .reports-print-head p { margin: 0.15rem 0 0; color: #44546a; font-size: .85rem; }
+  .reports-page .reports-table-wrap { overflow: visible !important; }
+  .reports-page .reports-table tr { break-inside: avoid; }
+  .reports-page .reports-table { width: 100% !important; min-width: 0 !important; font-size: 8.5pt; }
+  .reports-page .reports-table th, .reports-page .reports-table td { padding: 3px 5px !important; }
+  .reports-page, .reports-page main, .reports-page .reports-shell, .reports-page .settings-main {
+    max-width: none !important; width: auto !important; margin: 0 !important; padding: 0 !important;
+  }
+  .reports-page .reports-bank-detail { border: 0 !important; padding: 0 !important; margin: 0.3rem 0 !important; }
+  @page { margin: 10mm; }
 }
+.reports-print-head { display: none; }
 
 /* Scroll arrows in top menu bar */
 .scroll-nav {
@@ -8820,3 +8835,94 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
 .bulk-pay-actions { display: flex; gap: 0.5rem; }
 .bulk-pay-actions .btn { min-height: 48px; flex: 1 1 auto; }
 .bulk-pay-actions [data-bp="go"] { flex: 2 1 auto; }
+
+/* Reports: bank account names */
+.reports-bank-name { color: #0b539e; font-weight: 600; font-size: .8em; }
+.reports-bank-detail { margin: 0.4rem 0; border: 1px solid var(--line, #dfe6ee); border-radius: 10px; padding: 0.35rem 0.7rem; background: #fff; }
+.reports-bank-detail summary { cursor: pointer; font-weight: 700; color: #0b539e; padding: 0.25rem 0; }
+.reports-bank-detail .num, .reports-bank-detail th.num { text-align: right; }
+.reports-pay-mode { font-weight: 700; color: #0c447c; }
+.reports-cust-code { display: inline-block; font-size: .78em; font-weight: 700; color: #0c447c; background: #e6f1fb; border-radius: 6px; padding: 0 5px; }
+/* Reports: open/close sections (Bill wise) */
+.reports-section { margin-top: 1rem; }
+.reports-section > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 0.6rem; padding: 0.45rem 0; }
+.reports-section > summary::-webkit-details-marker { display: none; }
+.reports-section > summary::before { content: "▸"; color: #0b539e; font-weight: 800; }
+.reports-section[open] > summary::before { content: "▾"; }
+.reports-section > summary .reports-subhead { margin: 0; font-weight: 800; }
+@media print {
+  .reports-section > summary .muted { display: none; }
+  /* Closed lists are left out of the print (open them on screen to include). */
+  .reports-page .reports-panel details:not([open]) { display: none !important; }
+  .reports-section > summary::before { content: ""; }
+}
+
+/* Helper / description text is not shown (or printed) anywhere in the app.
+   Remove the "helper" class from an element to show it again. */
+.helper { display: none !important; }
+.printer-toggle-copy small { display: none !important; }
+/* Report subtitles under each heading are descriptions only. */
+.reports-panel p.muted { display: none !important; }
+
+/* Standard report layout */
+.reports-std-filters { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.2rem 0 0.8rem; }
+.reports-std-filter { display: grid; gap: 0.2rem; font-size: .8rem; font-weight: 700; color: #44546a; }
+.reports-std-filter select { min-height: 40px; min-width: 200px; border: 1px solid var(--line, #d7e0ea); border-radius: 10px; padding: 0 0.6rem; font: inherit; font-size: .95rem; font-weight: 600; color: #142033; background: #fff; }
+.reports-total-row td { background: #f1f5fa; border-top: 2px solid #c9d6e4; }
+.reports-stat-grid > div.is-warn strong { color: #b54708; }
+.reports-warn { color: #b54708; font-weight: 700; }
+.reports-pending-tag { display: inline-block; font-size: .72em; font-weight: 700; color: #854f0b; background: #faeeda; border-radius: 6px; padding: 0 5px; }
+.reports-status { font-size: .8em; font-weight: 700; border-radius: 99px; padding: 1px 8px; background: #f1f4f8; color: #44546a; white-space: nowrap; }
+.reports-status-settled { background: #e1f5ee; color: #0f6e56; }
+.reports-status-pending, .reports-status-part-settled { background: #faeeda; color: #854f0b; }
+@media print { .reports-std-filters { display: none !important; } }
+
+/* Reports → Customers tab + statement */
+.cs-search-label input { min-height: 40px; min-width: 260px; border: 1px solid var(--line, #d7e0ea); border-radius: 10px; padding: 0 0.6rem; font: inherit; font-size: .95rem; background: #fff; }
+.cs-table th.num, .cs-table td.num { text-align: right !important; }
+.cs-list-table td:nth-child(n+4):not(:last-child), .cs-list-table th:nth-child(n+4):not(:last-child) { text-align: right; }
+.cs-list-table td:last-child { text-align: right; width: 1%; }
+#panel-customers .btn.small { min-height: 32px; padding: 0 0.7rem; font-size: .82rem; border-radius: 8px; }
+.cs-statement { margin-top: 1.2rem; padding-top: 1rem; border-top: 2px solid #c9d6e4; }
+.cs-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8rem; flex-wrap: wrap; }
+.cs-head h3 { margin: 0; font-size: 1.1rem; }
+.cs-head p { margin: 0.15rem 0 0; }
+.cs-actions { display: flex; gap: 0.5rem; }
+.cs-statement .cs-table td:nth-child(n+3), .cs-statement .cs-table th:nth-child(n+3) { text-align: right !important; }
+.cs-bill { cursor: pointer; }
+.cs-bill:hover td { background: #f6f9fc; }
+.cs-caret { color: #0b539e; font-weight: 800; }
+.cs-receipt td { background: #f0faf4; }
+.cs-in { color: #027a48; font-weight: 700; }
+.cs-edge td { background: #f8fbff; }
+.cs-items td { background: #fafcfe; white-space: normal !important; }
+.cs-item-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.1rem; max-width: 520px; }
+.cs-item-list li { display: flex; justify-content: space-between; gap: 1rem; }
+.cs-note { margin: 0.5rem 0 0; }
+@media print {
+  .cs-actions, .cs-open, .cs-list-table td:last-child, .cs-list-table th:last-child { display: none !important; }
+  body.cs-print-statement .cs-list, body.cs-print-statement #panel-customers > h2 { display: none !important; }
+  body.cs-print-statement .cs-statement { margin: 0; border: 0; padding: 0; }
+}
+/* Customer report: search one customer */
+.cs-pick { position: relative; max-width: 560px; margin: 0.4rem 0 0.6rem; }
+.cs-pick input { width: 100%; box-sizing: border-box; min-height: 44px; border: 1px solid var(--line, #d7e0ea); border-radius: 10px; padding: 0 0.75rem; font: inherit; font-size: .98rem; background: #fff; }
+.cs-pick input:focus { outline: 2px solid #378add; border-color: #378add; }
+.cs-hits { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); background: #fff; border: 1px solid var(--line, #d7e0ea); border-radius: 12px; box-shadow: 0 12px 28px rgba(16, 32, 51, .14); max-height: 340px; overflow: auto; padding: 0.25rem; }
+.cs-hits[hidden] { display: none; }
+.cs-hit { display: flex; align-items: center; gap: 0.55rem; width: 100%; min-height: 44px; border: 0; border-radius: 8px; background: transparent; font: inherit; color: #142033; text-align: left; padding: 0 0.6rem; cursor: pointer; }
+.cs-hit:hover, .cs-hit:focus-visible { background: #f1f6fc; }
+.cs-hit-due { margin-left: auto; font-weight: 700; }
+.cs-hit-empty { margin: 0.6rem; }
+#panel-customers .cs-statement { margin-top: 0.4rem; }
+@media print { .cs-pick, #panel-customers .cs-list > p.empty { display: none !important; } }
+.cs-statement .reports-stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 760px) { .cs-statement .reports-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Sales cart: whole-bill discount */
+.cart-discount-row { align-items: center; }
+.cart-discount-row .cart-total-value { color: #b54708; font-size: 0.95rem; font-weight: 800; }
+.cart-discount-add, .cart-discount-edit { border: 0; background: none; padding: 0.15rem 0; font: inherit; font-size: 0.88rem; font-weight: 700; color: #0b539e; cursor: pointer; text-align: left; }
+.cart-discount-edit { color: #b54708; }
+.cart-discount-add:hover, .cart-discount-edit:hover { text-decoration: underline; }
+.cart-discount-line { color: #b54708; font-weight: 700; }

@@ -3,6 +3,10 @@ const state = {
   permissions: [],
   report: null,
   tab: "daily",
+  riderId: "",
+  tabFilters: {},
+  statement: null,
+  openDetails: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -143,24 +147,90 @@ function renderKpis() {
     .join("");
 }
 
+
+/* ---------- Standard report filters (per tab, in the browser) ---------- */
+function tabFilter(tab) {
+  if (!state.tabFilters[tab]) state.tabFilters[tab] = {};
+  return state.tabFilters[tab];
+}
+function bindTabFilter(id, tab, key, render) {
+  $(id)?.addEventListener("change", (e) => {
+    tabFilter(tab)[key] = e.target.value;
+    render();
+  });
+}
+function billsAll() {
+  return state.report?.paymentBills || [];
+}
+function typeOptions() {
+  const types = [...new Set(billsAll().map((b) => b.orderType).filter(Boolean))].sort();
+  return [["", "All types"], ...types.map((t) => [t, t])];
+}
+function modeOptions() {
+  const banks = new Set();
+  for (const b of billsAll()) for (const a of b.bankAccounts || []) banks.add(a.shortLabel || a.label || "Bank");
+  return [["", "All modes"], ["Cash", "Cash"], ...[...banks].sort().map((n) => [n, n]), ["Credit", "Credit"], ["Unpaid", "Unpaid"]];
+}
+function billMatchesMode(b, mode) {
+  if (!mode) return true;
+  if (mode === "Cash") return Number(b.cashCents) > 0;
+  if (mode === "Credit") return Number(b.creditCents) > 0;
+  if (mode === "Unpaid") return Number(b.outstandingCents) > 0;
+  return (b.bankAccounts || []).some((a) => (a.shortLabel || a.label) === mode);
+}
+function sumBy(list, key) {
+  return list.reduce((n, r) => n + Number(r[key] || 0), 0);
+}
+function paidOf(b) {
+  return Number(b.cashCents || 0) + Number(b.bankCents || 0);
+}
+
 function renderDaily() {
-  const rows = (state.report?.daily || []).map((d) => [
+  const f = tabFilter("daily");
+  const bills = billsAll().filter((b) => !f.type || b.orderType === f.type);
+  const days = new Map();
+  for (const b of bills) {
+    const d = days.get(b.businessDate) || { businessDate: b.businessDate, orderCount: 0, goodsCents: 0, discountCents: 0, taxCents: 0, totalCents: 0, paidCents: 0, creditCents: 0, outstandingCents: 0 };
+    d.orderCount += 1;
+    d.discountCents += Number(b.discountCents || 0);
+    d.goodsCents += Number(b.goodsCents || 0);
+    d.taxCents += Number(b.taxCents || 0);
+    d.totalCents += Number(b.totalCents || 0);
+    d.paidCents += paidOf(b);
+    d.creditCents += Number(b.creditCents || 0);
+    d.outstandingCents += Number(b.outstandingCents || 0);
+    days.set(b.businessDate, d);
+  }
+  const list = [...days.values()].sort((a, b) => String(a.businessDate).localeCompare(String(b.businessDate)));
+  const rows = list.map((d) => [
     escapeHtml(d.businessDate),
     String(d.orderCount),
     escapeHtml(formatMoney(d.goodsCents)),
+    d.discountCents ? `<span class="reports-warn">−${escapeHtml(formatMoney(d.discountCents))}</span>` : "—",
     escapeHtml(formatMoney(d.taxCents)),
     escapeHtml(formatMoney(d.totalCents)),
     escapeHtml(formatMoney(d.paidCents)),
     escapeHtml(formatMoney(d.creditCents)),
     escapeHtml(formatMoney(d.outstandingCents)),
   ]);
+  const t = (k) => sumBy(list, k);
   $("panel-daily").innerHTML = `
-    <h2>Daily sales summary</h2>
-    <p class="muted">Totals by business date in the selected range.</p>
-    ${tableHtml(
-      ["Date", "Orders", "Goods", "Tax", "Total", "Cash/Bank", "Credit", "Outstanding"],
-      rows
+    <h2>Daily sales</h2>
+    ${stdFilterRow(selectHtml("f-daily-type", "Order type", typeOptions(), f.type || ""))}
+    ${stdCards([
+      ["Orders", String(t("orderCount"))],
+      ["Sales total", formatMoney(t("totalCents"))],
+      ["Discount", formatMoney(t("discountCents")), t("discountCents") > 0 ? "is-warn" : ""],
+      ["Cash + bank", formatMoney(t("paidCents"))],
+      ["Credit", formatMoney(t("creditCents"))],
+      ["Outstanding", formatMoney(t("outstandingCents")), t("outstandingCents") > 0 ? "is-warn" : ""],
+    ])}
+    ${stdTable(
+      ["Date", "Orders", "Goods", "Discount", "Tax", "Total", "Cash/Bank", "Credit", "Outstanding"],
+      rows,
+      ["Total", String(t("orderCount")), escapeHtml(formatMoney(t("goodsCents"))), t("discountCents") ? `−${escapeHtml(formatMoney(t("discountCents")))}` : "—", escapeHtml(formatMoney(t("taxCents"))), escapeHtml(formatMoney(t("totalCents"))), escapeHtml(formatMoney(t("paidCents"))), escapeHtml(formatMoney(t("creditCents"))), escapeHtml(formatMoney(t("outstandingCents")))]
     )}`;
+  bindTabFilter("f-daily-type", "daily", "type", renderDaily);
 }
 
 function paymentTokenLabel(tokenNumber) {
@@ -170,135 +240,450 @@ function paymentTokenLabel(tokenNumber) {
   return String(n).padStart(3, "0");
 }
 
+/** "0.650 · BBK" style bank cell: amount + the account(s) it went to. */
+function bankCellHtml(cents, accounts) {
+  if (!Number(cents)) return escapeHtml(formatMoney(cents));
+  const names = (accounts || []).map((a) => a.label).filter(Boolean);
+  return `${escapeHtml(formatMoney(cents))}${names.length ? `<br><small class="reports-bank-name">${escapeHtml(names.join(", "))}</small>` : ""}`;
+}
+
+function bankAccountsHtml(list) {
+  const rows = list || [];
+  if (!rows.length) return `<h3 class="reports-subhead">Bank accounts</h3><p class="empty">No bank payments in this range.</p>`;
+  const total = rows.reduce(
+    (t, r) => ({
+      counterBills: t.counterBills + r.counterBills,
+      counterCents: t.counterCents + r.counterCents,
+      riderCents: t.riderCents + r.riderCents,
+      receiptCents: t.receiptCents + Number(r.receiptCents || 0),
+      totalCents: t.totalCents + r.totalCents,
+    }),
+    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, totalCents: 0 }
+  );
+  const detail = (r) => {
+    const bills = r.bills.map((b) => `<tr><td>${escapeHtml(paymentTokenLabel(b.tokenNumber))}</td><td>${escapeHtml(b.orderNumber || "")}</td><td>${escapeHtml(b.businessDate || "")}</td><td>${escapeHtml(b.customerName || "—")}</td><td class="num">${escapeHtml(formatMoney(b.cents))}</td></tr>`);
+    const rider = r.riderTransfers.map((t) => `<tr><td>🛵 Rider</td><td>${escapeHtml(t.riderName || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>Rider settlement (bank)</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`);
+    rider.push(...(r.receipts || []).map((t) => `<tr><td>💰 Receipt</td><td>${escapeHtml(t.receiptNo || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>${escapeHtml(t.customerName || "")} (credit collected)</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`));
+    return `<details class="reports-bank-detail"><summary>${escapeHtml(r.label)} — ${r.bills.length + r.riderTransfers.length + (r.receipts || []).length} payments</summary>
+      <div class="reports-table-wrap"><table class="reports-table"><thead><tr><th>Token</th><th>Invoice / Rider</th><th>Date</th><th>Customer</th><th class="num">Amount</th></tr></thead>
+      <tbody>${[...bills, ...rider].join("")}</tbody></table></div></details>`;
+  };
+  return `<h3 class="reports-subhead">Bank accounts</h3>
+    <p class="muted">Bank money per account: counter bills and rider bank transfers. Tap an account to see every payment.</p>
+    ${tableHtml(
+      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Total"],
+      [
+        ...rows.map((r) => [
+          `<strong>${escapeHtml(r.label)}</strong>`,
+          String(r.counterBills),
+          escapeHtml(formatMoney(r.counterCents)),
+          escapeHtml(formatMoney(r.riderCents)),
+          escapeHtml(formatMoney(r.receiptCents || 0)),
+          `<strong>${escapeHtml(formatMoney(r.totalCents))}</strong>`,
+        ]),
+        [
+          "<strong>All banks</strong>",
+          `<strong>${total.counterBills}</strong>`,
+          `<strong>${escapeHtml(formatMoney(total.counterCents))}</strong>`,
+          `<strong>${escapeHtml(formatMoney(total.riderCents))}</strong>`,
+          `<strong>${escapeHtml(formatMoney(total.receiptCents))}</strong>`,
+          `<strong>${escapeHtml(formatMoney(total.totalCents))}</strong>`,
+        ],
+      ]
+    )}
+    ${rows.map(detail).join("")}`;
+}
+
+/** "C-00072 Name · 3344…" — customer number, name and phone of a bill. */
+function customerCellHtml(r) {
+  const name = String(r.customerName || "").trim();
+  const phone = String(r.customerPhone || "").trim();
+  if (!name && !phone && !r.customerCode) return "—";
+  return `${r.customerCode ? `<span class="reports-cust-code">${escapeHtml(r.customerCode)}</span> ` : ""}${escapeHtml(name || "—")}${phone ? `<br><small class="muted">${escapeHtml(phone)}</small>` : ""}`;
+}
+
+/** Payment mode parts: [{name: "Cash"|"Ila"|"Credit", cents}] for one bill. */
+function paymentModeParts(r) {
+  const parts = [];
+  if (Number(r.cashCents) > 0) parts.push({ name: "Cash", cents: Number(r.cashCents) });
+  const banks = r.bankAccounts || [];
+  if (banks.length) for (const b of banks) parts.push({ name: b.shortLabel || b.label || "Bank", cents: Number(b.cents) });
+  else if (Number(r.bankCents) > 0) parts.push({ name: "Bank", cents: Number(r.bankCents) });
+  if (Number(r.creditCents) > 0) parts.push({ name: "Credit", cents: Number(r.creditCents) });
+  return parts;
+}
+function paymentModeText(r, withAmounts) {
+  const parts = paymentModeParts(r);
+  if (!parts.length) return "—";
+  if (parts.length === 1 || !withAmounts) return parts.map((p) => p.name).join(" + ");
+  return parts.map((p) => `${p.name} ${formatMoney(p.cents)}`).join(" + ");
+}
+
+/** Credit collected (payment receipts) in the range. */
+function creditReceiptsHtml() {
+  const list = state.report?.creditReceipts || [];
+  const cc = state.report?.creditCollected || { cashCents: 0, bankCents: 0, totalCents: 0, count: 0 };
+  if (!list.length) return "";
+  const rows = list.map((r) => [
+    escapeHtml(r.receiptNo),
+    escapeHtml(r.businessDate || ""),
+    `${r.customerCode ? `<span class="reports-cust-code">${escapeHtml(r.customerCode)}</span> ` : ""}${escapeHtml(r.customerName || "")}`,
+    escapeHtml(r.lines.map((l) => l.orderNumber).join(", ")),
+    escapeHtml(formatMoney(r.cashCents)),
+    r.bankCents ? `${escapeHtml(formatMoney(r.bankCents))}${r.bankShort ? ` <small class="reports-bank-name">${escapeHtml(r.bankShort)}</small>` : ""}` : escapeHtml(formatMoney(0)),
+    `<strong>${escapeHtml(formatMoney(r.totalCents))}</strong>`,
+    r.status === "ACTIVE" ? escapeHtml(r.createdBy || "") : `<span class="reports-warn">Cancelled</span>`,
+  ]);
+  return stdDetails(
+    "payments:receipts",
+    "Credit collected (receipts)",
+    `${cc.count} receipt${cc.count === 1 ? "" : "s"} · ${formatMoney(cc.totalCents)}`,
+    stdTable(
+      ["Receipt", "Date", "Customer", "Bills", "Cash", "Bank", "Total", "By"],
+      rows,
+      ["Total", "", "", "", escapeHtml(formatMoney(cc.cashCents)), escapeHtml(formatMoney(cc.bankCents)), escapeHtml(formatMoney(cc.totalCents)), ""]
+    )
+  );
+}
+
 function renderPayments() {
-  const p = state.report?.payments || {};
-  const status = p.byStatus || {};
-  const bills = state.report?.paymentBills || [];
+  const f = tabFilter("payments");
+  const bills = billsAll().filter((b) => (!f.type || b.orderType === f.type) && billMatchesMode(b, f.mode));
+  const filtered = Boolean(f.type || f.mode);
+  const status = { PAID: 0, CREDIT: 0, PARTIAL: 0, UNPAID: 0 };
+  for (const b of bills) status[b.paymentStatus] = (status[b.paymentStatus] || 0) + 1;
   const billRows = bills.map((r) => [
     escapeHtml(r.orderNumber || ""),
     escapeHtml(paymentTokenLabel(r.tokenNumber)),
     escapeHtml(r.businessDate || ""),
     escapeHtml(r.orderType || ""),
-    escapeHtml(r.customerName || "—"),
+    customerCellHtml(r),
     escapeHtml(r.paymentStatus || ""),
+    Number(r.discountCents || 0) ? `<span class="reports-warn">−${escapeHtml(formatMoney(r.discountCents))}</span>` : "—",
     escapeHtml(formatMoney(r.totalCents)),
-    escapeHtml(formatMoney(r.cashCents)),
-    escapeHtml(formatMoney(r.bankCents)),
-    escapeHtml(formatMoney(r.creditCents)),
+    escapeHtml(formatMoney(paidOf(r) + Number(r.creditCents || 0))),
+    `<span class="reports-pay-mode">${escapeHtml(paymentModeText(r, true))}</span>`,
     escapeHtml(formatMoney(r.outstandingCents)),
   ]);
+  const tot = {
+    total: sumBy(bills, "totalCents"),
+    cash: sumBy(bills, "cashCents"),
+    bank: sumBy(bills, "bankCents"),
+    credit: sumBy(bills, "creditCents"),
+    out: sumBy(bills, "outstandingCents"),
+    discount: sumBy(bills, "discountCents"),
+  };
   $("panel-payments").innerHTML = `
-    <h2>Payments breakdown</h2>
-    <p class="muted">Shop-received money vs credit and still-open balances.</p>
-    <div class="reports-stat-grid">
-      <div><span>Cash</span><strong>${escapeHtml(formatMoney(p.cashCents))}</strong></div>
-      <div><span>Bank</span><strong>${escapeHtml(formatMoney(p.bankCents))}</strong></div>
-      <div><span>Credit</span><strong>${escapeHtml(formatMoney(p.creditCents))}</strong></div>
-      <div><span>Outstanding</span><strong>${escapeHtml(formatMoney(p.outstandingCents))}</strong></div>
-    </div>
-    ${tableHtml(
-      ["Status", "Orders"],
-      [
-        ["PAID", String(status.PAID || 0)],
-        ["CREDIT", String(status.CREDIT || 0)],
-        ["PARTIAL", String(status.PARTIAL || 0)],
-        ["UNPAID", String(status.UNPAID || 0)],
-      ].map(([a, b]) => [escapeHtml(a), escapeHtml(b)])
+    <h2>Payments</h2>
+    ${stdFilterRow(
+      selectHtml("f-pay-type", "Order type", typeOptions(), f.type || "") +
+        selectHtml("f-pay-mode", "Payment mode", modeOptions(), f.mode || "")
     )}
-    <h3 class="reports-subhead">Bill wise</h3>
-    <p class="muted">Every invoice in range with cash, bank, credit, and outstanding.</p>
-    ${
-      billRows.length
-        ? tableHtml(
-            [
-              "Invoice",
-              "Token",
-              "Date",
-              "Type",
-              "Customer",
-              "Status",
-              "Total",
-              "Cash",
-              "Bank",
-              "Credit",
-              "Outstanding",
-            ],
-            billRows
-          )
-        : `<p class="empty">No bills in this date range.</p>`
-    }`;
+    ${stdCards([
+      ["Bills", String(bills.length)],
+      ...(tot.discount ? [["Discount", formatMoney(tot.discount), "is-warn"]] : []),
+      ["Cash", formatMoney(tot.cash)],
+      ["Bank", formatMoney(tot.bank)],
+      ["Credit", formatMoney(tot.credit)],
+      ["Outstanding", formatMoney(tot.out), tot.out > 0 ? "is-warn" : ""],
+      ...(filtered ? [] : [["Credit collected", formatMoney(state.report?.creditCollected?.totalCents || 0)]]),
+    ])}
+    ${filtered ? "" : bankAccountsHtml(state.report?.bankAccounts)}
+    ${filtered ? "" : creditReceiptsHtml()}
+    <h3 class="reports-subhead">By status</h3>
+    ${stdTable(
+      ["Status", "Bills"],
+      ["PAID", "CREDIT", "PARTIAL", "UNPAID"].map((k) => [escapeHtml(k), String(status[k] || 0)]),
+      ["Total", String(bills.length)]
+    )}
+    ${stdDetails(
+      "payments:bill-wise",
+      "Bill wise",
+      `${bills.length} bill${bills.length === 1 ? "" : "s"}`,
+      stdTable(
+        ["Invoice", "Token", "Date", "Type", "Customer", "Status", "Discount", "Total", "Amount paid", "Payment mode", "Outstanding"],
+        billRows,
+        ["Total", "", "", "", "", "", tot.discount ? `−${escapeHtml(formatMoney(tot.discount))}` : "—", escapeHtml(formatMoney(tot.total)), escapeHtml(formatMoney(tot.cash + tot.bank + tot.credit)), "", escapeHtml(formatMoney(tot.out))]
+      )
+    )}`;
+  bindTabFilter("f-pay-type", "payments", "type", renderPayments);
+  bindTabFilter("f-pay-mode", "payments", "mode", renderPayments);
+  bindStdDetails($("panel-payments"));
 }
 
 function renderTypes() {
-  const rows = (state.report?.byOrderType || []).map((r) => [
-    escapeHtml(r.orderType),
+  const list = state.report?.byOrderType || [];
+  const rows = list.map((r) => [
+    `<strong>${escapeHtml(r.orderType)}</strong>`,
     String(r.orderCount),
     escapeHtml(formatMoney(r.totalCents)),
     escapeHtml(formatMoney(r.paidCents)),
     escapeHtml(formatMoney(r.creditCents)),
     escapeHtml(formatMoney(r.outstandingCents)),
   ]);
+  const t = (k) => sumBy(list, k);
   $("panel-types").innerHTML = `
     <h2>Sales by order type</h2>
-    <p class="muted">Takeaway, delivery, dine-in, and other fulfillment types.</p>
-    ${tableHtml(
+    ${stdCards(list.map((r) => [r.orderType, `${r.orderCount} · ${formatMoney(r.totalCents)}`]))}
+    ${stdTable(
       ["Type", "Orders", "Total", "Cash/Bank", "Credit", "Outstanding"],
-      rows
+      rows,
+      ["Total", String(t("orderCount")), escapeHtml(formatMoney(t("totalCents"))), escapeHtml(formatMoney(t("paidCents"))), escapeHtml(formatMoney(t("creditCents"))), escapeHtml(formatMoney(t("outstandingCents")))]
     )}`;
 }
 
 function renderItems() {
-  const itemRows = (state.report?.items || []).map((r) => [
+  const f = tabFilter("items");
+  const cats = [...new Set((state.report?.categories || []).map((c) => c.category))];
+  const items = (state.report?.items || []).filter((r) => !f.category || r.category === f.category);
+  const categories = (state.report?.categories || []).filter((r) => !f.category || r.category === f.category);
+  const catRows = categories.map((r) => [
+    `<strong>${escapeHtml(r.category)}</strong>`,
+    String(r.itemCount),
+    String(r.quantity),
+    escapeHtml(formatMoney(r.revenueCents)),
+  ]);
+  const itemRows = items.map((r) => [
     escapeHtml(r.itemName),
     escapeHtml(r.category),
     String(r.quantity),
     String(r.orderCount),
     escapeHtml(formatMoney(r.revenueCents)),
   ]);
-  const catRows = (state.report?.categories || []).map((r) => [
-    escapeHtml(r.category),
-    String(r.itemCount),
-    String(r.quantity),
-    escapeHtml(formatMoney(r.revenueCents)),
-  ]);
+  const top = items[0];
   $("panel-items").innerHTML = `
     <h2>Item &amp; category sales</h2>
-    <p class="muted">Line revenue from non-voided orders in range. Items with variants are listed separately (e.g. Orange Juice (Medium)).</p>
+    ${stdFilterRow(selectHtml("f-items-cat", "Category", [["", "All categories"], ...cats.map((c) => [c, c])], f.category || ""))}
+    ${stdCards([
+      ["Items sold", String(sumBy(items, "quantity"))],
+      ["Revenue", formatMoney(sumBy(items, "revenueCents"))],
+      ["Categories", String(categories.length)],
+      ["Top item", top ? `${top.itemName} (${top.quantity})` : "—"],
+    ])}
     <h3 class="reports-subhead">By category</h3>
-    ${tableHtml(["Category", "Items", "Qty", "Revenue"], catRows)}
-    <h3 class="reports-subhead">By item</h3>
-    ${tableHtml(["Item", "Category", "Qty", "Orders", "Revenue"], itemRows)}`;
+    ${stdTable(["Category", "Items", "Qty", "Revenue"], catRows, ["Total", String(sumBy(categories, "itemCount")), String(sumBy(categories, "quantity")), escapeHtml(formatMoney(sumBy(categories, "revenueCents")))])}
+    ${stdDetails(
+      "items:by-item",
+      "By item",
+      `${items.length} items`,
+      stdTable(["Item", "Category", "Qty", "Orders", "Revenue"], itemRows, ["Total", "", String(sumBy(items, "quantity")), "", escapeHtml(formatMoney(sumBy(items, "revenueCents")))])
+    )}`;
+  bindTabFilter("f-items-cat", "items", "category", renderItems);
+  bindStdDetails($("panel-items"));
 }
 
 function renderUnpaid() {
-  const rows = (state.report?.unpaid || []).map((r) => [
+  const f = tabFilter("unpaid");
+  const all = state.report?.unpaid || [];
+  const types = [...new Set(all.map((r) => r.orderType).filter(Boolean))].sort();
+  const list = all.filter((r) => (!f.type || r.orderType === f.type) && (!f.status || r.paymentStatus === f.status));
+  const rows = list.map((r) => [
     escapeHtml(r.orderNumber),
     escapeHtml(r.businessDate || ""),
     escapeHtml(r.orderType),
-    escapeHtml(r.customerName || "—"),
+    customerCellHtml(r),
     escapeHtml(r.paymentStatus),
     escapeHtml(formatMoney(r.totalCents)),
     escapeHtml(formatMoney(r.paidCents)),
-    escapeHtml(formatMoney(r.creditCents)),
-    escapeHtml(formatMoney(r.outstandingCents)),
+    escapeHtml(formatMoney(r.creditOpenCents ?? r.creditCents)),
+    r.creditCollectedCents ? escapeHtml(formatMoney(r.creditCollectedCents)) : "—",
+    r.outstandingCents > 0 ? `<span class="reports-warn">${escapeHtml(formatMoney(r.outstandingCents))}</span>` : escapeHtml(formatMoney(0)),
   ]);
   $("panel-unpaid").innerHTML = `
-    <h2>Unpaid &amp; credit outstanding</h2>
-    <p class="muted">Orders with remaining unallocated amount and/or credit.</p>
-    ${tableHtml(
-      [
-        "Invoice",
-        "Date",
-        "Type",
-        "Customer",
-        "Status",
-        "Total",
-        "Cash/Bank",
-        "Credit",
-        "Outstanding",
-      ],
-      rows
+    <h2>Unpaid &amp; credit</h2>
+    ${stdFilterRow(
+      selectHtml("f-unpaid-type", "Order type", [["", "All types"], ...types.map((t) => [t, t])], f.type || "") +
+        selectHtml("f-unpaid-status", "Status", [["", "All"], ["UNPAID", "Unpaid"], ["PARTIAL", "Partial"], ["CREDIT", "Credit"]], f.status || "")
+    )}
+    ${stdCards([
+      ["Bills", String(list.length)],
+      ["Total", formatMoney(sumBy(list, "totalCents"))],
+      ["Credit due", formatMoney(sumBy(list, "creditOpenCents"))],
+      ["Outstanding", formatMoney(sumBy(list, "outstandingCents")), sumBy(list, "outstandingCents") > 0 ? "is-warn" : ""],
+    ])}
+    ${stdTable(
+      ["Invoice", "Date", "Type", "Customer", "Status", "Total", "Cash/Bank", "Credit due", "Collected", "Outstanding"],
+      rows,
+      ["Total", "", "", "", "", escapeHtml(formatMoney(sumBy(list, "totalCents"))), escapeHtml(formatMoney(sumBy(list, "paidCents"))), escapeHtml(formatMoney(sumBy(list, "creditOpenCents"))), escapeHtml(formatMoney(sumBy(list, "creditCollectedCents"))), escapeHtml(formatMoney(sumBy(list, "outstandingCents")))]
     )}`;
+  bindTabFilter("f-unpaid-type", "unpaid", "type", renderUnpaid);
+  bindTabFilter("f-unpaid-status", "unpaid", "status", renderUnpaid);
+}
+
+/* ---------- Customers: totals per customer + statement ---------- */
+function renderCustomers() {
+  const panel = $("panel-customers");
+  if (!panel) return;
+  const picked = state.statement?.customer;
+  panel.innerHTML = `
+    <h2>Customer report</h2>
+    <div class="cs-list">
+      <div class="cs-pick">
+        <input id="f-cust-q" type="search" placeholder="🔍 Search customer — name, phone or C-no." autocomplete="off" value="" />
+        <div id="cs-hits" class="cs-hits" hidden></div>
+      </div>
+      ${picked ? "" : `<p class="empty">Search and select a customer to see their report and statement for the selected dates.</p>`}
+    </div>
+    <div id="cs-statement"></div>`;
+  let timer = 0;
+  const input = $("f-cust-q");
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void searchCustomersForReport(input.value.trim()), 220);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("cs-hits").querySelector("[data-cust]")?.click();
+    } else if (e.key === "Escape") {
+      $("cs-hits").hidden = true;
+    }
+  });
+  if (state.statement) paintStatement();
+}
+
+async function searchCustomersForReport(q) {
+  const hits = $("cs-hits");
+  if (!hits) return;
+  if (!q) {
+    hits.hidden = true;
+    hits.innerHTML = "";
+    return;
+  }
+  const res = await api(`/v1/customers?list=1&limit=12&q=${encodeURIComponent(q)}`);
+  if (($("f-cust-q")?.value.trim() || "") !== q) return;
+  const rows = res.ok ? res.json?.customers || [] : [];
+  hits.hidden = false;
+  hits.innerHTML = rows.length
+    ? rows
+        .map(
+          (c) => `<button type="button" class="cs-hit" data-cust="${escapeHtml(c.customerId)}">
+        ${c.customerCode ? `<span class="reports-cust-code">${escapeHtml(c.customerCode)}</span>` : ""}
+        <strong>${escapeHtml(c.name || "—")}</strong>
+        <span class="muted">${escapeHtml(c.phone || "")}</span>
+        ${c.creditOpenCents > 0 ? `<span class="reports-warn cs-hit-due">Credit ${escapeHtml(formatMoney(c.creditOpenCents))}</span>` : ""}
+      </button>`
+        )
+        .join("")
+    : `<p class="muted cs-hit-empty">No customer found.</p>`;
+  hits.querySelectorAll("[data-cust]").forEach((b) =>
+    b.addEventListener("click", () => {
+      hits.hidden = true;
+      $("f-cust-q").value = "";
+      void openStatement(b.dataset.cust);
+    })
+  );
+}
+
+function panelEmptyHint(show) {
+  const p = document.querySelector("#panel-customers .cs-list > p.empty");
+  if (p) p.hidden = !show;
+}
+
+async function openStatement(customerId) {
+  const f = state.report?.filters || {};
+  const from = $("filter-from")?.value || f.from;
+  const to = $("filter-to")?.value || f.to;
+  const host = $("cs-statement");
+  host.innerHTML = `<p class="muted">Loading statement…</p>`;
+  host.scrollIntoView({ behavior: "smooth", block: "start" });
+  const res = await api(`/v1/reports/customer-statement?${new URLSearchParams({ customerId, from, to })}`);
+  if (!res.ok) {
+    host.innerHTML = `<p class="error">${escapeHtml(res.json?.error || (res.status === 404 ? "Restart the POS server to load statements." : "Could not load the statement."))}</p>`;
+    return;
+  }
+  state.statement = res.json;
+  state.statementCustomerId = customerId;
+  panelEmptyHint(false);
+  paintStatement();
+  $("cs-statement").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function paintStatement() {
+  const st = state.statement;
+  const host = $("cs-statement");
+  if (!st || !host) return;
+  const c = st.customer;
+  const dt = (d) => {
+    const t = new Date(`${d}T12:00:00`);
+    return Number.isFinite(t.getTime()) ? t.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : d;
+  };
+  const m = (v) => escapeHtml(formatMoney(v));
+  const body = st.entries
+    .map((e, i) => {
+      if (e.kind === "RECEIPT") {
+        return `<tr class="cs-receipt"><td>${escapeHtml(dt(e.date))}</td><td><strong>Receipt ${escapeHtml(e.receiptNo)}</strong>${e.paidVia ? ` <small class="muted">${escapeHtml(e.paidVia)}</small>` : ""}${e.note ? `<br><small class="muted">${escapeHtml(e.note)}</small>` : ""}</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num cs-in">${m(e.receiptCents)}</td><td class="num"><strong>${m(e.balanceCents)}</strong></td></tr>`;
+      }
+      const tok = e.tokenNumber != null ? `#${String(e.tokenNumber).padStart(3, "0")} · ` : "";
+      return `<tr class="cs-bill" data-i="${i}" tabindex="0" title="Tap to see items"><td>${escapeHtml(dt(e.date))}</td><td><span class="cs-caret">▸</span> Bill ${escapeHtml(tok + e.orderNumber)} <small class="muted">${escapeHtml(e.orderType)}</small></td><td class="num">${m(e.billCents)}</td><td class="num">${e.paidCents ? `${m(e.paidCents)}${e.paidVia ? ` <small class="muted">${escapeHtml(e.paidVia)}</small>` : ""}` : ""}${e.unpaidCents > 0 ? `${e.paidCents ? "<br>" : ""}<span class="reports-warn">Unpaid ${m(e.unpaidCents)}</span>` : e.paidCents ? "" : "—"}</td><td class="num">${e.creditCents ? `<span class="reports-warn">${m(e.creditCents)}</span>` : "—"}</td><td class="num"></td><td class="num"><strong>${m(e.balanceCents)}</strong></td></tr><tr class="cs-items" data-for="${i}" hidden><td></td><td colspan="6"><span class="muted">Loading…</span></td></tr>`;
+    })
+    .join("");
+  host.innerHTML = `<section class="cs-statement">
+    <div class="cs-head">
+      <div>
+        <h3>${c.customerCode ? `<span class="reports-cust-code">${escapeHtml(c.customerCode)}</span> ` : ""}${escapeHtml(c.name)}</h3>
+        <p class="muted">${escapeHtml(c.phone || "")} · ${escapeHtml(dt(st.filters.from))}${st.filters.from === st.filters.to ? "" : ` to ${escapeHtml(dt(st.filters.to))}`}</p>
+      </div>
+      <div class="cs-actions">
+        <button type="button" class="btn ghost" id="cs-print">🖨 Print statement</button>
+        <button type="button" class="btn ghost" id="cs-close">✕ Close</button>
+      </div>
+    </div>
+    ${stdCards([
+      ["Bills", String(st.totals.bills)],
+      ["Total sales", formatMoney(st.totals.billCents)],
+      ["Paid at bill", formatMoney(st.totals.paidCents)],
+      ["Credit added", formatMoney(st.totals.creditCents)],
+      ["Received (receipts)", formatMoney(st.totals.receiptCents)],
+      ["Opening balance", formatMoney(st.openingCents)],
+      ["Closing balance", formatMoney(st.closingCents), st.closingCents > 0 ? "is-warn" : ""],
+      ["Credit due today", formatMoney(st.dueNowCents), st.dueNowCents > 0 ? "is-warn" : ""],
+    ])}
+    <div class="reports-table-wrap"><table class="reports-table cs-table">
+      <thead><tr><th>Date</th><th>Detail</th><th class="num">Bill amount</th><th class="num">Paid at bill</th><th class="num">Credit added</th><th class="num">Receipt</th><th class="num">Balance</th></tr></thead>
+      <tbody>
+        <tr class="cs-edge"><td></td><td><strong>Opening balance</strong></td><td></td><td></td><td></td><td></td><td class="num"><strong>${m(st.openingCents)}</strong></td></tr>
+        ${body || `<tr><td></td><td colspan="6" class="muted">No bills or receipts in this period.</td></tr>`}
+        <tr class="reports-total-row"><td></td><td><strong>Closing balance</strong></td><td class="num"><strong>${m(st.totals.billCents)}</strong></td><td class="num"><strong>${m(st.totals.paidCents)}</strong></td><td class="num"><strong>${m(st.totals.creditCents)}</strong></td><td class="num"><strong>${m(st.totals.receiptCents)}</strong></td><td class="num"><strong>${m(st.closingCents)}</strong></td></tr>
+      </tbody>
+    </table></div>
+  </section>`;
+  $("cs-close").addEventListener("click", () => {
+    state.statement = null;
+    state.statementCustomerId = "";
+    host.innerHTML = "";
+    renderCustomers();
+  });
+  $("cs-print").addEventListener("click", () => {
+    document.body.classList.add("cs-print-statement");
+    const off = () => {
+      document.body.classList.remove("cs-print-statement");
+      window.removeEventListener("afterprint", off);
+    };
+    window.addEventListener("afterprint", off);
+    printActiveReport(`Customer statement — ${[c.customerCode, c.name].filter(Boolean).join(" ")}`);
+  });
+  host.querySelectorAll("tr.cs-bill").forEach((tr) => {
+    const toggle = async () => {
+      const e = st.entries[Number(tr.dataset.i)];
+      const row = host.querySelector(`tr.cs-items[data-for="${tr.dataset.i}"]`);
+      row.hidden = !row.hidden;
+      tr.querySelector(".cs-caret").textContent = row.hidden ? "▸" : "▾";
+      if (row.hidden || row.dataset.loaded) return;
+      row.dataset.loaded = "1";
+      const res = await api(`/v1/order-monitor/${encodeURIComponent(e.orderId)}`);
+      const lines = res.ok ? res.json?.order?.lines || [] : null;
+      row.children[1].innerHTML = !lines
+        ? `<span class="error">Could not load the bill.</span>`
+        : `<ul class="cs-item-list">${lines
+            .map((l) => `<li><span>${escapeHtml(`${l.quantity} × ${[l.itemName, l.variantName].filter(Boolean).join(" · ")}`)}</span><span>${m(l.lineTotalCents)}</span></li>`)
+            .join("")}</ul>`;
+    };
+    tr.addEventListener("click", toggle);
+    tr.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") toggle();
+    });
+  });
 }
 
 function renderShift() {
@@ -318,7 +703,18 @@ function renderShift() {
           <div><span>Bank</span><strong>${escapeHtml(formatMoney(s.bankCents))}</strong></div>
           <div><span>Credit</span><strong>${escapeHtml(formatMoney(s.creditCents))}</strong></div>
           <div><span>Outstanding</span><strong>${escapeHtml(formatMoney(s.outstandingCents))}</strong></div>
-        </div>`
+        </div>
+        ${(s.bankAccounts || []).length
+          ? tableHtml(
+              ["Bank account", "Counter", "Rider transfers", "Total"],
+              s.bankAccounts.map((b) => [
+                escapeHtml(b.label),
+                escapeHtml(formatMoney(b.counterCents)),
+                escapeHtml(formatMoney(b.riderCents)),
+                `<strong>${escapeHtml(formatMoney(b.totalCents))}</strong>`,
+              ])
+            )
+          : ""}`
       : `<p class="muted">${escapeHtml(s.note || "")}</p>`;
   $("panel-shift").innerHTML = `
     <h2>Shift snapshot</h2>
@@ -338,31 +734,29 @@ function renderShift() {
 }
 
 function renderStations() {
-  const rows = (state.report?.stations || []).map((r) => [
-    escapeHtml(r.stationName),
+  const list = state.report?.stations || [];
+  const rows = list.map((r) => [
+    `<strong>${escapeHtml(r.stationName)}</strong>`,
     String(r.orderCount),
     String(r.itemQty),
     String(r.lineCount),
     escapeHtml(formatMoney(r.revenueCents)),
     String(r.kitchenTickets),
     String(r.dispatchedTickets),
-    String(r.problemTickets),
+    r.problemTickets ? `<span class="reports-warn">${r.problemTickets}</span>` : "0",
   ]);
   $("panel-stations").innerHTML = `
-    <h2>Kitchen station volume</h2>
-    <p class="muted">Items routed to each preparation station, plus kitchen ticket counts.</p>
-    ${tableHtml(
-      [
-        "Station",
-        "Orders",
-        "Item qty",
-        "Lines",
-        "Revenue",
-        "KOT jobs",
-        "Dispatched",
-        "Problems",
-      ],
-      rows
+    <h2>Kitchen stations</h2>
+    ${stdCards([
+      ["Stations", String(list.length)],
+      ["Items made", String(sumBy(list, "itemQty"))],
+      ["Revenue", formatMoney(sumBy(list, "revenueCents"))],
+      ["Problem tickets", String(sumBy(list, "problemTickets")), sumBy(list, "problemTickets") > 0 ? "is-warn" : ""],
+    ])}
+    ${stdTable(
+      ["Station", "Orders", "Item qty", "Lines", "Revenue", "KOT jobs", "Dispatched", "Problems"],
+      rows,
+      ["Total", String(sumBy(list, "orderCount")), String(sumBy(list, "itemQty")), String(sumBy(list, "lineCount")), escapeHtml(formatMoney(sumBy(list, "revenueCents"))), String(sumBy(list, "kitchenTickets")), String(sumBy(list, "dispatchedTickets")), String(sumBy(list, "problemTickets"))]
     )}`;
 }
 
@@ -388,9 +782,12 @@ function renderHourly() {
     .join("");
   $("panel-hourly").innerHTML = `
     <h2>Busy hours</h2>
-    <p class="muted">Order start times in shop timezone (${escapeHtml(hourly.timezone)}).
-      Peak: <strong>${escapeHtml(hourly.peakHour || "—")}</strong>
-      (${hourly.peakOrderCount || 0} orders).</p>
+    ${stdCards([
+      ["Peak hour", hourly.peakHour || "—"],
+      ["Orders at peak", String(hourly.peakOrderCount || 0)],
+      ["Orders", String(sumBy(hourly.hours, "orderCount"))],
+      ["Sales", formatMoney(sumBy(hourly.hours, "totalCents"))],
+    ])}
     <div class="reports-hour-chart">${bars}</div>`;
 }
 
@@ -428,145 +825,297 @@ function renderAudit() {
     escapeHtml(r.entityId),
     escapeHtml(r.actor || "—"),
   ]);
+  const voidTotal = sumBy(audit.voids || [], "totalCents");
+  const discounts = audit.discounts || [];
+  const discountTotal = sumBy(discounts, "discountCents");
+  const discountRows = discounts.map((r) => [
+    escapeHtml(`${r.tokenNumber != null ? `#${String(r.tokenNumber).padStart(3, "0")} · ` : ""}${r.orderNumber}`),
+    escapeHtml(r.businessDate),
+    escapeHtml(r.customerName || "—"),
+    escapeHtml(r.discountType === "PERCENT" ? `${(r.discountValue / 100).toFixed(2).replace(/\.?0+$/, "")}%` : "Fixed"),
+    `<span class="reports-warn">−${escapeHtml(formatMoney(r.discountCents))}</span>`,
+    escapeHtml(formatMoney(r.totalCents)),
+    escapeHtml(r.reason + (r.note ? ` · ${r.note}` : "")),
+    escapeHtml(r.by || "—"),
+    escapeHtml(r.at ? new Date(r.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : ""),
+  ]);
   $("panel-audit").innerHTML = `
     <h2>Voids &amp; edits</h2>
-    <p class="muted">Operational audit for the selected range.
-      Voids: <strong>${audit.voidCount}</strong> · Edited invoices: <strong>${audit.editCount}</strong></p>
+    ${stdCards([
+      ["Voided bills", String(audit.voidCount)],
+      ["Voided amount", formatMoney(voidTotal), voidTotal > 0 ? "is-warn" : ""],
+      ["Discounts", `${discounts.length} · ${formatMoney(discountTotal)}`, discountTotal > 0 ? "is-warn" : ""],
+      ["Edited bills", String(audit.editCount)],
+      ["Price changes", String((audit.priceAudits || []).length)],
+    ])}
     <h3 class="reports-subhead">Voided invoices</h3>
-    ${tableHtml(
+    ${stdTable(
       ["Invoice", "Date", "Type", "Customer", "Total", "By", "Voided at", "Reason"],
-      voidRows
+      voidRows,
+      voidRows.length ? ["Total", "", "", "", escapeHtml(formatMoney(voidTotal)), "", "", ""] : null
     )}
-    <h3 class="reports-subhead">Edited invoices</h3>
-    ${tableHtml(
-      ["Invoice", "Date", "Status", "Customer", "Total", "Rev", "KOT jobs", "Updated"],
-      editRows
+    <h3 class="reports-subhead">Discounts</h3>
+    ${stdTable(
+      ["Invoice", "Date", "Customer", "Type", "Discount", "Bill total", "Reason", "By", "When"],
+      discountRows,
+      discountRows.length ? [`Total · ${discountRows.length}`, "", "", "", `−${escapeHtml(formatMoney(discountTotal))}`, escapeHtml(formatMoney(sumBy(discounts, "totalCents"))), "", "", ""] : null
     )}
-    <h3 class="reports-subhead">Price / fee audit events</h3>
-    ${tableHtml(["When", "Action", "Entity", "Actor"], priceRows)}`;
+    ${stdDetails("audit:edits", "Edited invoices", `${editRows.length} bills`, stdTable(["Invoice", "Date", "Status", "Customer", "Total", "Rev", "KOT jobs", "Updated"], editRows))}
+    ${stdDetails("audit:prices", "Price / fee changes", `${priceRows.length} events`, stdTable(["When", "Action", "Entity", "Actor"], priceRows))}`;
+  bindStdDetails($("panel-audit"));
+}
+
+/* ---------- Standard report layout (every tab) ----------
+ * title · filter row · summary cards · main table with Total row · open/close details
+ */
+function stdCards(cards) {
+  return `<div class="reports-stat-grid">${cards
+    .map(([label, value, cls]) => `<div${cls ? ` class="${cls}"` : ""}><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`)
+    .join("")}</div>`;
+}
+
+/** Table with a bold Total row at the bottom (cells are already HTML). */
+function stdTable(headers, rows, totalRow) {
+  if (!rows.length) return `<p class="empty">No rows for this filter.</p>`;
+  const tr = (row, cls = "") =>
+    `<tr${cls ? ` class="${cls}"` : ""}>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`;
+  return `<div class="reports-table-wrap"><table class="reports-table">
+    <thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((r) => tr(r)).join("")}${
+      totalRow ? tr(totalRow.map((c) => (c === "" ? "" : `<strong>${c}</strong>`)), "reports-total-row") : ""
+    }</tbody>
+  </table></div>`;
+}
+
+/** Open/close section; remembers open state per report while the page is open. */
+function stdDetails(key, title, countText, innerHtml) {
+  const open = state.openDetails.has(key);
+  return `<details class="reports-section" data-details-key="${escapeHtml(key)}"${open ? " open" : ""}>
+    <summary class="reports-section-head"><span class="reports-subhead">${escapeHtml(title)}</span> <span class="muted">${escapeHtml(countText)} · tap to ${open ? "close" : "open"}</span></summary>
+    ${innerHtml}</details>`;
+}
+
+function stdFilterRow(controlsHtml) {
+  return controlsHtml ? `<div class="reports-std-filters">${controlsHtml}</div>` : "";
+}
+
+function selectHtml(id, label, options, value) {
+  return `<label class="reports-std-filter"><span>${escapeHtml(label)}</span><select id="${id}">${options
+    .map(([v, t]) => `<option value="${escapeHtml(v)}"${String(v) === String(value) ? " selected" : ""}>${escapeHtml(t)}</option>`)
+    .join("")}</select></label>`;
+}
+
+function bindStdDetails(panel) {
+  panel.querySelectorAll("details[data-details-key]").forEach((d) => {
+    d.addEventListener("toggle", () => {
+      const key = d.dataset.detailsKey;
+      if (d.open) state.openDetails.add(key);
+      else state.openDetails.delete(key);
+      const hint = d.querySelector("summary .muted");
+      if (hint) hint.textContent = hint.textContent.replace(/tap to (open|close)/, `tap to ${d.open ? "close" : "open"}`);
+    });
+  });
 }
 
 function renderRiderCash() {
-  const data = state.report?.riderCash;
+  const panel = $("panel-rider-cash");
+  const data = state.report?.riderDays;
   if (!data) {
-    $("panel-rider-cash").innerHTML = `
-      <h2>Rider cash</h2>
-      <p class="empty">No rider cash data.</p>`;
+    panel.innerHTML = `<h2>Rider cash</h2><p class="empty">No rider data.</p>`;
     return;
   }
-  const handedRows = (data.handedOver || []).map((r) => [
-    escapeHtml(r.riderName),
-    String(r.handoverCount),
-    escapeHtml(formatMoney(r.amountCents)),
-    escapeHtml(r.lastAt || "—"),
-  ]);
-  const pendingRows = (data.pendingWithBoy || []).map((r) => [
-    escapeHtml(r.riderName),
-    String(r.pendingCount),
-    escapeHtml(formatMoney(r.amountCents)),
-  ]);
-  $("panel-rider-cash").innerHTML = `
-    <h2>Rider cash handover</h2>
-    <p class="muted">${escapeHtml(data.note || "")}</p>
-    <div class="reports-stat-grid">
-      <div><span>Handed over</span><strong>${escapeHtml(formatMoney(data.totals.handedOverCents))}</strong></div>
-      <div><span>Handover count</span><strong>${escapeHtml(String(data.totals.handedOverCount))}</strong></div>
-      <div><span>Still with boy</span><strong>${escapeHtml(formatMoney(data.totals.pendingCents))}</strong></div>
-      <div><span>Pending orders</span><strong>${escapeHtml(String(data.totals.pendingCount))}</strong></div>
-    </div>
-    <h3 class="reports-subhead">Confirmed handovers</h3>
-    ${tableHtml(["Rider", "Orders", "Cash", "Last handover"], handedRows)}
-    <h3 class="reports-subhead">Pending with boy</h3>
-    ${tableHtml(["Rider", "Orders", "Cash"], pendingRows)}`;
+  const t = data.totals;
+  const riderOptions = [["", "All riders"], ...(data.riders || []).map((r) => [r.userId, r.name])];
+  const bankText = (r) =>
+    r.bankParts?.length
+      ? r.bankParts.map((b) => `${formatMoney(b.minor)} ${b.label}`).join(" + ")
+      : formatMoney(r.bankCents);
+  const rows = data.rows.map((r) =>
+    r.error
+      ? [escapeHtml(r.businessDate), escapeHtml(r.riderName), `<span class="reports-warn">${escapeHtml(r.error)}</span>`, "", "", "", "", "", "", "", "", ""]
+      : [
+          escapeHtml(r.businessDate),
+          `<strong>${escapeHtml(r.riderName)}</strong>`,
+          String(r.billCount),
+          escapeHtml(formatMoney(r.totalCents)),
+          escapeHtml(formatMoney(r.shopPaidCents)),
+          escapeHtml(formatMoney(r.creditCents)),
+          `${escapeHtml(formatMoney(r.commissionCents))}${r.commissionPending ? ' <small class="reports-pending-tag">earned</small>' : ""}`,
+          escapeHtml(formatMoney(r.cashCents)),
+          escapeHtml(bankText(r)),
+          escapeHtml(formatMoney(r.netReceivedCents)),
+          r.stillWithRiderCents > 0 ? `<span class="reports-warn">${escapeHtml(formatMoney(r.stillWithRiderCents))}</span>` : escapeHtml(formatMoney(0)),
+          `<span class="reports-status reports-status-${r.status.toLowerCase().replace(/\s+/g, "-")}">${escapeHtml(r.status)}</span>`,
+        ]
+  );
+  const total = [
+    "Total",
+    (() => {
+      const ids = [...new Set(data.rows.map((r) => r.riderUserId))];
+      return ids.length === 1 ? escapeHtml(data.rows[0].riderName) : `${ids.length} riders`;
+    })(),
+    String(t.billCount),
+    escapeHtml(formatMoney(t.totalCents)),
+    escapeHtml(formatMoney(t.shopPaidCents)),
+    escapeHtml(formatMoney(t.creditCents)),
+    escapeHtml(formatMoney(t.commissionCents)),
+    escapeHtml(formatMoney(t.cashCents)),
+    escapeHtml(formatMoney(t.bankCents)),
+    escapeHtml(formatMoney(t.netReceivedCents)),
+    escapeHtml(formatMoney(t.stillWithRiderCents)),
+    "",
+  ];
+  const details = data.rows
+    .filter((r) => !r.error && r.bills?.length)
+    .map((r) =>
+      stdDetails(
+        `rider:${r.riderUserId}:${r.businessDate}`,
+        `${r.riderName} · ${r.businessDate}`,
+        `${r.bills.length} bills`,
+        tableHtml(
+          ["Token", "Invoice", "Customer", "Block", "Total", "Shop paid", "Credit", "Cash with rider", "Settled"],
+          r.bills.map((b) => [
+            escapeHtml(paymentTokenLabel(b.tokenNumber)),
+            escapeHtml(b.orderNumber || ""),
+            escapeHtml(b.customerName || "—"),
+            escapeHtml(b.blockNumber || "—"),
+            escapeHtml(formatMoney(b.totalCents)),
+            escapeHtml(formatMoney(b.shopPaidCents)),
+            escapeHtml(formatMoney(b.creditCents)),
+            escapeHtml(formatMoney(b.cashWithRiderCents)),
+            b.settled ? "Yes" : '<span class="reports-warn">No</span>',
+          ])
+        )
+      )
+    )
+    .join("");
+  panel.innerHTML = `
+    <h2>Rider cash</h2>
+    ${stdFilterRow(selectHtml("rider-filter", "Rider", riderOptions, data.riderFilter || state.riderId))}
+    ${stdCards([
+      ["Bills delivered", String(t.billCount)],
+      ["Total", formatMoney(t.totalCents)],
+      ["Shop paid", formatMoney(t.shopPaidCents)],
+      ["Credit", formatMoney(t.creditCents)],
+      ["Commission", formatMoney(t.commissionCents)],
+      ["Cash received", formatMoney(t.cashCents)],
+      ["Bank received", formatMoney(t.bankCents)],
+      ["Still with rider", formatMoney(t.stillWithRiderCents), t.stillWithRiderCents > 0 ? "is-warn" : ""],
+    ])}
+    ${stdTable(
+      ["Date", "Rider", "Bills", "Total", "Shop paid", "Credit", "Commission", "Cash", "Bank", "Net received", "With rider", "Status"],
+      rows,
+      total
+    )}
+    ${details ? `<h3 class="reports-subhead">Bill details</h3>${details}` : ""}`;
+  $("rider-filter")?.addEventListener("change", (e) => {
+    state.riderId = e.target.value;
+    void loadReport();
+  });
+  bindStdDetails(panel);
 }
 
 function renderCommission() {
   const data = state.report?.commission;
   if (!data) {
-    $("panel-commission").innerHTML = `
-      <h2>Commission</h2>
-      <p class="empty">No commission data.</p>`;
+    $("panel-commission").innerHTML = `<h2>Commission</h2><p class="empty">No commission data.</p>`;
     return;
   }
-  const riderRows = (data.byRider || []).map((r) => [
-    escapeHtml(r.riderName),
+  const f = tabFilter("commission");
+  const riders = [...new Set([...(data.byRider || []), ...(data.accruals || [])].map((r) => r.riderName))].sort();
+  const byRider = (data.byRider || []).filter((r) => !f.rider || r.riderName === f.rider);
+  const accruals = (data.accruals || []).filter((r) => !f.rider || r.riderName === f.rider);
+  const riderRows = byRider.map((r) => [
+    `<strong>${escapeHtml(r.riderName)}</strong>`,
     String(r.accrualCount),
     String(r.deliveryCount),
     escapeHtml(formatMoney(r.accruedCents)),
     escapeHtml(formatMoney(r.paidCents)),
-    escapeHtml(formatMoney(r.payableCents)),
+    r.payableCents > 0 ? `<span class="reports-warn">${escapeHtml(formatMoney(r.payableCents))}</span>` : escapeHtml(formatMoney(0)),
   ]);
-  const accrualRows = (data.accruals || []).map((r) => [
+  const accrualRows = accruals.map((r) => [
     escapeHtml(r.businessDate),
     escapeHtml(r.riderName),
     String(r.deliveryCount),
     escapeHtml(formatMoney(r.accruedCents)),
     escapeHtml(formatMoney(r.paidCents)),
     escapeHtml(formatMoney(r.payableCents)),
-    r.settled ? "Settled" : "Open",
+    `<span class="reports-status reports-status-${r.settled ? "settled" : "pending"}">${r.settled ? "Settled" : "Open"}</span>`,
   ]);
+  const t = (k) => sumBy(byRider, k);
   $("panel-commission").innerHTML = `
-    <h2>Commission accruals vs settled</h2>
-    <p class="muted">${escapeHtml(data.note || "")}</p>
-    <div class="reports-stat-grid">
-      <div><span>Accruals</span><strong>${escapeHtml(String(data.totals.accrualCount))}</strong></div>
-      <div><span>Deliveries</span><strong>${escapeHtml(String(data.totals.deliveryCount))}</strong></div>
-      <div><span>Accrued</span><strong>${escapeHtml(formatMoney(data.totals.accruedCents))}</strong></div>
-      <div><span>Paid</span><strong>${escapeHtml(formatMoney(data.totals.paidCents))}</strong></div>
-      <div><span>Still payable</span><strong>${escapeHtml(formatMoney(data.totals.payableCents))}</strong></div>
-    </div>
-    <h3 class="reports-subhead">By rider</h3>
-    ${tableHtml(
+    <h2>Commission</h2>
+    ${stdFilterRow(selectHtml("f-comm-rider", "Rider", [["", "All riders"], ...riders.map((r) => [r, r])], f.rider || ""))}
+    ${stdCards([
+      ["Days", String(t("accrualCount"))],
+      ["Deliveries", String(t("deliveryCount"))],
+      ["Accrued", formatMoney(t("accruedCents"))],
+      ["Paid", formatMoney(t("paidCents"))],
+      ["Still payable", formatMoney(t("payableCents")), t("payableCents") > 0 ? "is-warn" : ""],
+    ])}
+    ${stdTable(
       ["Rider", "Days", "Deliveries", "Accrued", "Paid", "Payable"],
-      riderRows
+      riderRows,
+      ["Total", String(t("accrualCount")), String(t("deliveryCount")), escapeHtml(formatMoney(t("accruedCents"))), escapeHtml(formatMoney(t("paidCents"))), escapeHtml(formatMoney(t("payableCents")))]
     )}
-    <h3 class="reports-subhead">Daily accruals</h3>
-    ${tableHtml(
-      ["Date", "Rider", "Deliveries", "Accrued", "Paid", "Payable", "Status"],
-      accrualRows
+    ${stdDetails(
+      "commission:daily",
+      "Daily commission",
+      `${accrualRows.length} days`,
+      stdTable(["Date", "Rider", "Deliveries", "Accrued", "Paid", "Payable", "Status"], accrualRows, ["Total", "", String(sumBy(accruals, "deliveryCount")), escapeHtml(formatMoney(sumBy(accruals, "accruedCents"))), escapeHtml(formatMoney(sumBy(accruals, "paidCents"))), escapeHtml(formatMoney(sumBy(accruals, "payableCents"))), ""])
     )}`;
+  bindTabFilter("f-comm-rider", "commission", "rider", renderCommission);
+  bindStdDetails($("panel-commission"));
 }
 
 function renderDeliveryMix() {
   const data = state.report?.deliveryMix;
   if (!data) {
-    $("panel-delivery-mix").innerHTML = `
-      <h2>Delivery mix</h2>
-      <p class="empty">No delivery mix data.</p>`;
+    $("panel-delivery-mix").innerHTML = `<h2>Delivery mix</h2><p class="empty">No delivery mix data.</p>`;
     return;
   }
-  const mixRows = [
-    [
-      "Delivery",
-      String(data.delivery.orderCount),
-      escapeHtml(formatMoney(data.delivery.goodsCents)),
-      escapeHtml(formatMoney(data.delivery.deliveryChargeCents)),
-      escapeHtml(formatMoney(data.delivery.totalCents)),
-    ],
-    [
-      "Non-delivery",
-      String(data.nonDelivery.orderCount),
-      escapeHtml(formatMoney(data.nonDelivery.goodsCents)),
-      escapeHtml(formatMoney(data.nonDelivery.deliveryChargeCents)),
-      escapeHtml(formatMoney(data.nonDelivery.totalCents)),
-    ],
+  const f = tabFilter("delivery-mix");
+  const all = data.byRider || [];
+  const byRider = all.filter((r) => !f.rider || r.riderName === f.rider);
+  const mix = [
+    ["Delivery", data.delivery],
+    ["Non-delivery", data.nonDelivery],
   ];
-  const riderRows = (data.byRider || []).map((r) => [
-    escapeHtml(r.riderName),
+  const mixRows = mix.map(([name, d]) => [
+    `<strong>${name}</strong>`,
+    String(d.orderCount),
+    escapeHtml(formatMoney(d.goodsCents)),
+    escapeHtml(formatMoney(d.deliveryChargeCents)),
+    escapeHtml(formatMoney(d.totalCents)),
+  ]);
+  const riderRows = byRider.map((r) => [
+    `<strong>${escapeHtml(r.riderName)}</strong>`,
     String(r.orderCount),
     escapeHtml(formatMoney(r.deliveryChargeCents)),
     escapeHtml(formatMoney(r.totalCents)),
   ]);
+  const sumMix = (k) => mix.reduce((n, [, d]) => n + Number(d[k] || 0), 0);
   $("panel-delivery-mix").innerHTML = `
-    <h2>Delivery vs non-delivery</h2>
-    <p class="muted">${escapeHtml(data.note || "")}
-      Delivery share of sales: <strong>${escapeHtml(String(data.deliverySharePct))}%</strong></p>
-    ${tableHtml(
+    <h2>Delivery mix</h2>
+    ${stdFilterRow(selectHtml("f-mix-rider", "Rider", [["", "All riders"], ...all.map((r) => [r.riderName, r.riderName])], f.rider || ""))}
+    ${stdCards([
+      ["Delivery share", `${data.deliverySharePct}%`],
+      ["Delivery orders", String(data.delivery.orderCount)],
+      ["Delivery fees", formatMoney(data.delivery.deliveryChargeCents)],
+      ["Non-delivery orders", String(data.nonDelivery.orderCount)],
+    ])}
+    ${stdTable(
       ["Channel", "Orders", "Goods", "Delivery fee", "Total"],
-      mixRows
+      mixRows,
+      ["Total", String(sumMix("orderCount")), escapeHtml(formatMoney(sumMix("goodsCents"))), escapeHtml(formatMoney(sumMix("deliveryChargeCents"))), escapeHtml(formatMoney(sumMix("totalCents")))]
     )}
     <h3 class="reports-subhead">Delivery orders by rider</h3>
-    ${tableHtml(["Rider", "Orders", "Delivery fee", "Total"], riderRows)}`;
+    ${stdTable(
+      ["Rider", "Orders", "Delivery fee", "Total"],
+      riderRows,
+      ["Total", String(sumBy(byRider, "orderCount")), escapeHtml(formatMoney(sumBy(byRider, "deliveryChargeCents"))), escapeHtml(formatMoney(sumBy(byRider, "totalCents")))]
+    )}`;
+  bindTabFilter("f-mix-rider", "delivery-mix", "rider", renderDeliveryMix);
 }
 
 function renderAll() {
@@ -576,6 +1125,7 @@ function renderAll() {
   renderTypes();
   renderItems();
   renderUnpaid();
+  renderCustomers();
   renderShift();
   renderStations();
   renderHourly();
@@ -632,6 +1182,7 @@ async function loadReport() {
   if (from) qs.set("from", from);
   if (to) qs.set("to", to);
   if (shiftId) qs.set("shiftId", shiftId);
+  if (state.riderId) qs.set("riderId", state.riderId);
   setStatus("Loading…", true);
   const res = await api(`/v1/reports/summary?${qs.toString()}`);
   if (!res.ok) {
@@ -656,311 +1207,113 @@ function csvEscape(value) {
   return s;
 }
 
+/* ---------- Report-wise Print / Export: only the selected tab ---------- */
+
+function activeTabLabel() {
+  const btn = document.querySelector(`.reports-tab[data-tab="${state.tab}"]`);
+  return (btn?.textContent || state.tab || "Report").trim();
+}
+
+function reportScopeText() {
+  const f = state.report?.filters || {};
+  const shiftSel = $("filter-shift");
+  const shiftText = f.shiftId && shiftSel ? shiftSel.selectedOptions[0]?.textContent?.trim() || f.shiftId : "";
+  const range = f.from === f.to ? f.from : `${f.from} to ${f.to}`;
+  return shiftText ? `Shift: ${shiftText}` : `Date: ${range}`;
+}
+
+function cellText(cell) {
+  // "BD: 1.700" -> "1.700" so the CSV adds up in Excel; line breaks -> " · ".
+  const t = String(cell.innerText || "").replace(/\s*\n\s*/g, " · ").trim();
+  const m = t.match(/^[A-Z]{2,3}:?\s*(-?[\d,]+\.\d+)$/);
+  return m ? m[1].replace(/,/g, "") : t;
+}
+
+/** Rows (arrays) of what the selected tab shows: headings, figures and tables. */
+function activePanelRows() {
+  const panel = document.querySelector(`.reports-panel[data-panel="${state.tab}"]`);
+  const rows = [];
+  if (!panel) return rows;
+  const items = panel.querySelectorAll("h2, h3, summary, .reports-stat-grid, table, p.empty");
+  for (const node of items) {
+    if (node.closest("table") && node.tagName !== "TABLE") continue;
+    if (node.matches("h2, h3") && node.closest("summary")) continue;
+    if (node.matches("h2, h3, summary")) {
+      rows.push([]);
+      rows.push([
+        (node.matches("summary") && node.querySelector(".reports-subhead")?.textContent?.trim()) || node.innerText.trim(),
+      ]);
+    } else if (node.matches(".reports-stat-grid")) {
+      for (const box of node.children) {
+        const label = box.querySelector("span")?.innerText?.trim() || "";
+        const value = box.querySelector("strong");
+        if (label) rows.push([label, value ? cellText(value) : ""]);
+      }
+    } else if (node.matches("p.empty")) {
+      rows.push([node.innerText.trim()]);
+    } else if (node.tagName === "TABLE") {
+      const head = [...node.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+      if (head.length) rows.push(head);
+      for (const tr of node.querySelectorAll("tbody tr")) {
+        rows.push([...tr.children].map(cellText));
+      }
+    }
+  }
+  return rows;
+}
+
 function exportCsv() {
-  const report = state.report;
-  if (!report) return;
+  if (!state.report) return;
   const lines = [];
   const push = (row) => lines.push(row.map(csvEscape).join(","));
-  push(["GTCT TEST Reports"]);
-  push(["From", report.filters.from]);
-  push(["To", report.filters.to]);
-  push(["Shift", report.filters.shiftId || ""]);
-  push([]);
-  push(["Summary"]);
-  push(["Orders", report.summary.orderCount]);
-  push(["Total cents", report.summary.totalCents]);
-  push(["Paid cents", report.summary.paidCents]);
-  push(["Credit cents", report.summary.creditCents]);
-  push(["Outstanding cents", report.summary.outstandingCents]);
-  push([]);
-  push(["Daily"]);
-  push([
-    "Date",
-    "Orders",
-    "Goods",
-    "Tax",
-    "Total",
-    "Paid",
-    "Credit",
-    "Outstanding",
-  ]);
-  for (const d of report.daily || []) {
-    push([
-      d.businessDate,
-      d.orderCount,
-      d.goodsCents,
-      d.taxCents,
-      d.totalCents,
-      d.paidCents,
-      d.creditCents,
-      d.outstandingCents,
-    ]);
+  push([`GTCT ${activeTabLabel()} report`]);
+  push([reportScopeText()]);
+  push(["Exported", new Date().toLocaleString()]);
+  for (const sel of document.querySelectorAll(`.reports-panel[data-panel="${state.tab}"] .reports-std-filter`)) {
+    const label = sel.querySelector("span")?.textContent?.trim() || "Filter";
+    const value = sel.querySelector("select")?.selectedOptions?.[0]?.textContent?.trim() || "";
+    push([label, value]);
   }
-  if (report.byOrderType) {
-    push([]);
-    push(["By type"]);
-    push(["Type", "Orders", "Total", "Paid", "Credit", "Outstanding"]);
-    for (const r of report.byOrderType) {
-      push([
-        r.orderType,
-        r.orderCount,
-        r.totalCents,
-        r.paidCents,
-        r.creditCents,
-        r.outstandingCents,
-      ]);
-    }
-  }
-  if (report.items) {
-    push([]);
-    push(["Items"]);
-    push(["Item", "Variant", "Category", "Qty", "Orders", "Revenue"]);
-    for (const r of report.items) {
-      push([
-        r.baseItemName || r.itemName,
-        r.variantName || "",
-        r.category,
-        r.quantity,
-        r.orderCount,
-        r.revenueCents,
-      ]);
-    }
-  }
-  push([]);
-  push(["Payments bill wise"]);
-  push([
-    "Invoice",
-    "Token",
-    "Date",
-    "Type",
-    "Customer",
-    "Status",
-    "Total",
-    "Cash",
-    "Bank",
-    "Credit",
-    "Outstanding",
-  ]);
-  for (const r of report.paymentBills || []) {
-    push([
-      r.orderNumber,
-      r.tokenNumber == null ? "" : r.tokenNumber,
-      r.businessDate,
-      r.orderType,
-      r.customerName,
-      r.paymentStatus,
-      r.totalCents,
-      r.cashCents,
-      r.bankCents,
-      r.creditCents,
-      r.outstandingCents,
-    ]);
-  }
-  push([]);
-  push(["Unpaid and credit"]);
-  push([
-    "Invoice",
-    "Date",
-    "Type",
-    "Customer",
-    "Status",
-    "Total",
-    "Paid",
-    "Credit",
-    "Outstanding",
-  ]);
-  for (const r of report.unpaid || []) {
-    push([
-      r.orderNumber,
-      r.businessDate,
-      r.orderType,
-      r.customerName,
-      r.paymentStatus,
-      r.totalCents,
-      r.paidCents,
-      r.creditCents,
-      r.outstandingCents,
-    ]);
-  }
-  if (report.stations) {
-    push([]);
-    push(["Stations"]);
-    push([
-      "Station",
-      "Orders",
-      "Item qty",
-      "Lines",
-      "Revenue",
-      "Kitchen tickets",
-      "Dispatched",
-      "Problems",
-    ]);
-    for (const r of report.stations) {
-      push([
-        r.stationName,
-        r.orderCount,
-        r.itemQty,
-        r.lineCount,
-        r.revenueCents,
-        r.kitchenTickets,
-        r.dispatchedTickets,
-        r.problemTickets,
-      ]);
-    }
-  }
-  if (report.hourly) {
-    push([]);
-    push(["Busy hours", report.hourly.timezone || ""]);
-    push(["Hour", "Orders", "Total"]);
-    for (const h of report.hourly.hours || []) {
-      push([h.label, h.orderCount, h.totalCents]);
-    }
-  }
-  if (report.opsAudit) {
-    push([]);
-    push(["Voids"]);
-    push([
-      "Invoice",
-      "Date",
-      "Type",
-      "Customer",
-      "Total",
-      "By",
-      "Voided at",
-      "Reason",
-    ]);
-    for (const r of report.opsAudit.voids || []) {
-      push([
-        r.orderNumber,
-        r.businessDate,
-        r.orderType,
-        r.customerName,
-        r.totalCents,
-        r.voidedBy,
-        r.voidedAt,
-        r.reason,
-      ]);
-    }
-    push([]);
-    push(["Edited invoices"]);
-    push([
-      "Invoice",
-      "Date",
-      "Status",
-      "Customer",
-      "Total",
-      "Revision",
-      "Kitchen jobs",
-      "Updated",
-    ]);
-    for (const r of report.opsAudit.edits || []) {
-      push([
-        r.orderNumber,
-        r.businessDate,
-        r.status,
-        r.customerName,
-        r.totalCents,
-        r.ticketRevision,
-        r.kitchenJobs,
-        r.updatedAt,
-      ]);
-    }
-    push([]);
-    push(["Price audit events"]);
-    push(["When", "Action", "Entity", "Actor"]);
-    for (const r of report.opsAudit.priceAudits || []) {
-      push([r.createdAt, r.action, r.entityId, r.actor]);
-    }
-  }
-  if (report.riderCash) {
-    push([]);
-    push(["Rider cash handed over"]);
-    push(["Rider", "Orders", "Cash cents", "Last handover"]);
-    for (const r of report.riderCash.handedOver || []) {
-      push([r.riderName, r.handoverCount, r.amountCents, r.lastAt || ""]);
-    }
-    push([]);
-    push(["Rider cash pending with boy"]);
-    push(["Rider", "Orders", "Cash cents"]);
-    for (const r of report.riderCash.pendingWithBoy || []) {
-      push([r.riderName, r.pendingCount, r.amountCents]);
-    }
-  }
-  if (report.commission) {
-    push([]);
-    push(["Commission by rider"]);
-    push([
-      "Rider",
-      "Days",
-      "Deliveries",
-      "Accrued",
-      "Paid",
-      "Payable",
-    ]);
-    for (const r of report.commission.byRider || []) {
-      push([
-        r.riderName,
-        r.accrualCount,
-        r.deliveryCount,
-        r.accruedCents,
-        r.paidCents,
-        r.payableCents,
-      ]);
-    }
-    push([]);
-    push(["Commission accruals"]);
-    push([
-      "Date",
-      "Rider",
-      "Deliveries",
-      "Accrued",
-      "Paid",
-      "Payable",
-      "Settled",
-    ]);
-    for (const r of report.commission.accruals || []) {
-      push([
-        r.businessDate,
-        r.riderName,
-        r.deliveryCount,
-        r.accruedCents,
-        r.paidCents,
-        r.payableCents,
-        r.settled ? "yes" : "no",
-      ]);
-    }
-  }
-  if (report.deliveryMix) {
-    push([]);
-    push(["Delivery mix"]);
-    push(["Channel", "Orders", "Goods", "Delivery fee", "Total"]);
-    push([
-      "Delivery",
-      report.deliveryMix.delivery.orderCount,
-      report.deliveryMix.delivery.goodsCents,
-      report.deliveryMix.delivery.deliveryChargeCents,
-      report.deliveryMix.delivery.totalCents,
-    ]);
-    push([
-      "Non-delivery",
-      report.deliveryMix.nonDelivery.orderCount,
-      report.deliveryMix.nonDelivery.goodsCents,
-      report.deliveryMix.nonDelivery.deliveryChargeCents,
-      report.deliveryMix.nonDelivery.totalCents,
-    ]);
-    push([]);
-    push(["Delivery by rider"]);
-    push(["Rider", "Orders", "Delivery fee", "Total"]);
-    for (const r of report.deliveryMix.byRider || []) {
-      push([r.riderName, r.orderCount, r.deliveryChargeCents, r.totalCents]);
-    }
-  }
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  for (const row of activePanelRows()) push(row);
+  const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `gtct-reports-${report.filters.from}-to-${report.filters.to}.csv`;
+  const f = state.report.filters;
+  const slug = activeTabLabel().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  a.download = `gtct-${slug}-${f.from}${f.to !== f.from ? `-to-${f.to}` : ""}.csv`;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+function printActiveReport(titleOverride = "") {
+  if (!state.report) return;
+  let head = document.getElementById("reports-print-head");
+  if (!head) {
+    head = document.createElement("div");
+    head.id = "reports-print-head";
+    head.className = "reports-print-head";
+    const panelHost = document.querySelector(".reports-panel")?.parentElement;
+    panelHost?.insertBefore(head, panelHost.firstChild);
+  }
+  const shop = document.querySelector(".brand-title, .topbar-title")?.textContent?.trim() || "";
+  const filterText = [...document.querySelectorAll(`.reports-panel[data-panel="${state.tab}"] .reports-std-filter`)]
+    .map((l) => {
+      const v = l.querySelector("select")?.selectedOptions?.[0];
+      return v && v.value ? `${l.querySelector("span")?.textContent?.trim()}: ${v.textContent.trim()}` : "";
+    })
+    .filter(Boolean)
+    .join(" · ");
+  head.innerHTML = `<h1>${titleOverride ? escapeHtml(titleOverride) : `${escapeHtml(activeTabLabel())} report${filterText ? ` — ${escapeHtml(filterText)}` : ""}`}</h1>
+    <p>${escapeHtml(reportScopeText())} · Printed ${escapeHtml(new Date().toLocaleString())}${shop && shop !== "Reports" ? ` · ${escapeHtml(shop)}` : ""}</p>`;
+  // Closed lists (Bill wise, bank account payments) print as their title only:
+  // open a list on screen to include it in the print.
+  document.body.classList.add("reports-printing");
+  const done = () => {
+    document.body.classList.remove("reports-printing");
+    window.removeEventListener("afterprint", done);
+  };
+  window.addEventListener("afterprint", done);
+  window.print();
 }
 
 async function login() {
@@ -1031,6 +1384,26 @@ function bindUi() {
   });
   $("logout-btn").addEventListener("click", logout);
   $("apply-filters-btn").addEventListener("click", loadReport);
+  // Changing a date or the shift reloads at once, so the boxes always match the report.
+  let reloadTimer = 0;
+  for (const id of ["filter-from", "filter-to", "filter-shift"]) {
+    $(id).addEventListener("change", () => {
+      clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => {
+        const from = $("filter-from").value;
+        const to = $("filter-to").value;
+        if (id !== "filter-shift" && from && to && from > to) {
+          setStatus("From date must be on or before To date.", false);
+          return;
+        }
+        const cid = state.statementCustomerId;
+        state.statement = null;
+        void loadReport().then(() => {
+          if (cid && state.tab === "customers") void openStatement(cid);
+        });
+      }, 400);
+    });
+  }
   $("refresh-btn").addEventListener("click", loadReport);
   $("today-btn").addEventListener("click", () => {
     const today = state.report?.filters?.today || new Date().toISOString().slice(0, 10);
@@ -1040,7 +1413,7 @@ function bindUi() {
     loadReport();
   });
   $("export-btn").addEventListener("click", exportCsv);
-  $("print-btn").addEventListener("click", () => window.print());
+  $("print-btn").addEventListener("click", () => printActiveReport());
   document.querySelectorAll(".reports-tab").forEach((btn) => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });

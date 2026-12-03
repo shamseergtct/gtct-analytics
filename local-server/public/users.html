@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>GTCT User Management</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
     <link rel="stylesheet" href="/backup-health.css" />
   </head>
   <body class="users-page">
@@ -13,7 +13,7 @@
         <div class="login-card">
           <p class="brand">GTCT Restaurant</p>
           <h1>User Management</h1>
-          <p class="hint">Sign in with your administrator username and password.</p>
+          <p class="hint helper">Sign in with your administrator username and password.</p>
           <div class="login-form">
             <div class="field">
               <label for="login-username">Username</label>
@@ -59,6 +59,7 @@
                   <a class="nav-dropdown-link" href="/settings.html">Printer Settings</a>
                   <a class="nav-dropdown-link" href="/reports.html">Reports</a>
                   <a id="customers-link" class="nav-dropdown-link" href="/customers.html">Customers</a>
+                  <a class="nav-dropdown-link" href="/receipts.html">Receipts</a>
                   <a class="nav-dropdown-link" href="/users.html" aria-current="page">User Management</a>
                   <a class="nav-dropdown-link" href="/terminals.html">Terminals</a>
                 </div>
@@ -142,7 +143,7 @@
         <div id="rider-commission-field" class="field" hidden>
           <fieldset class="staff-commission-panel">
             <legend>Delivery Boy Commission</legend>
-            <p class="hint">Set once for this rider. Rider Cash automatically uses the saved rule at settlement; no second approval.</p>
+            <p class="hint helper">Set once for this rider. Rider Cash automatically uses the saved rule at settlement; no second approval.</p>
             <label class="field"><span>Commission method</span>
               <select id="staff-commission-method">
                 <option value="NONE">No commission</option>
@@ -181,14 +182,14 @@
         <div id="stations-field" class="field" hidden>
           <span>Assigned preparation stations</span>
           <div id="user-stations" class="station-assignment-list"></div>
-          <p class="hint">Kitchen Staff may view and update only these stations. Assign at least one.</p>
+          <p class="hint helper">Kitchen Staff may view and update only these stations. Assign at least one.</p>
         </div>
         <label class="check-row" id="active-field">
           <input id="user-active" type="checkbox" checked />
           <span>Active</span>
         </label>
         <div id="permission-fields" hidden>
-          <p class="hint">These grants apply to this cashier only. Admin already includes them.</p>
+          <p class="hint helper">These grants apply to this cashier only. Admin already includes them.</p>
           <label class="check-row">
             <input id="perm-price" type="checkbox" />
             <span>Edit cart item selling price</span>
@@ -218,6 +219,6 @@
     <script src="/users.js"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=7"></script>
+    <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

@@ -7,7 +7,7 @@
     <title>GTCT Shop Settings</title>
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=dc1" />
     <link rel="stylesheet" href="/menu-setup.css" />
     <link rel="stylesheet" href="/shop-settings.css" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
@@ -19,7 +19,7 @@
           <p class="brand">GTCT Restaurant</p>
           <h1>Shop Settings</h1>
           <p class="banner">TEST MODE — ADMIN ONLY</p>
-          <p class="hint">Sign in with your administrator username and password.</p>
+          <p class="hint helper">Sign in with your administrator username and password.</p>
           <div class="login-form">
             <div class="field">
               <label for="login-username">Username</label>
@@ -66,6 +66,7 @@
                   <a class="nav-dropdown-link" href="/settings.html">Printer Settings</a>
                   <a class="nav-dropdown-link" href="/reports.html">Reports</a>
                   <a id="customers-link" class="nav-dropdown-link" href="/customers.html">Customers</a>
+                  <a class="nav-dropdown-link" href="/receipts.html">Receipts</a>
                   <a class="nav-dropdown-link" href="/users.html">User Management</a>
                   <a class="nav-dropdown-link" href="/terminals.html">Terminals</a>
                 </div>
@@ -105,7 +106,7 @@
             <section id="panel-profile" class="ms-panel ss-panel" role="tabpanel">
               <div class="ms-card ss-card">
                 <h2>Business profile</h2>
-                <p class="muted">Display name appears in the app and on receipts when enabled. Legal name is for official headers.</p>
+                <p class="muted helper">Display name appears in the app and on receipts when enabled. Legal name is for official headers.</p>
                 <div class="ss-fields">
                   <label class="field">
                     <span>Shop display name <em class="req">*</em></span>
@@ -131,7 +132,7 @@
                     <label class="field">
                       <span>Phone country code</span>
                       <input id="f-phone-cc" type="text" inputmode="numeric" maxlength="6" placeholder="973" />
-                      <small class="muted" style="font-size:.78rem">Used by Caller ID to match local and international numbers (Bahrain 973, UAE 971, Saudi 966, India 91).</small>
+                      <small class="muted helper" style="font-size:.78rem">Used by Caller ID to match local and international numbers (Bahrain 973, UAE 971, Saudi 966, India 91).</small>
                     </label>
                   </div>
                   <div class="form-grid-2">
@@ -169,7 +170,7 @@
                           <button type="button" id="upload-logo-btn" class="btn ghost small">Upload</button>
                           <button type="button" id="clear-logo-btn" class="btn ghost small">Remove</button>
                         </div>
-                        <p class="muted" style="margin:.4rem 0 0;font-size:.8rem">JPEG, PNG or WebP · max ~2MB</p>
+                        <p class="muted helper" style="margin:.4rem 0 0;font-size:.8rem">JPEG, PNG or WebP · max ~2MB</p>
                       </div>
                     </div>
                   </div>
@@ -181,7 +182,7 @@
             <section id="panel-tax" class="ms-panel ss-panel" role="tabpanel" hidden>
               <div class="ms-card ss-card">
                 <h2>Tax &amp; billing</h2>
-                <p class="muted">Tax applies to the order goods total (item prices + signed add-ons). Historical orders keep their snapshot.</p>
+                <p class="muted helper">Tax applies to the order goods total (item prices + signed add-ons). Historical orders keep their snapshot.</p>
                 <div class="ss-fields">
                   <label class="check-row">
                     <input id="f-tax-enabled" type="checkbox" />
@@ -218,7 +219,7 @@
             <section id="panel-currency" class="ms-panel ss-panel" role="tabpanel" hidden>
               <div class="ms-card ss-card" id="caller-id-card">
                 <h2>Caller ID device (USB modem)</h2>
-                <p class="muted">Runs automatically in the background on this Windows PC - no window to keep open. Call the shop landline to test; the number pops up in Sales.</p>
+                <p class="muted helper">Runs automatically in the background on this Windows PC - no window to keep open. Call the shop landline to test; the number pops up in Sales.</p>
                 <p id="cid-status" class="info-callout">Checking…</p>
                 <div class="form-actions" style="display:flex;gap:.5rem;flex-wrap:wrap">
                   <button type="button" id="cid-refresh" class="btn ghost">Refresh</button>
@@ -231,7 +232,7 @@
               </div>
               <div class="ms-card ss-card">
                 <h2>Online delivery bridge (TEST)</h2>
-                <p class="muted">Publish ready restaurant deliveries to GTCT Analytics so Firebase Delivery Boys can accept on mobile data. External bill entry is unchanged. Analytics shop reports come later.</p>
+                <p class="muted helper">Publish ready restaurant deliveries to GTCT Analytics so Firebase Delivery Boys can accept on mobile data. External bill entry is unchanged. Analytics shop reports come later.</p>
                 <div class="ss-fields">
                   <label class="check-row">
                     <input id="f-cloud-bridge-enabled" type="checkbox" />
@@ -272,7 +273,7 @@
                     <small id="cloud-bridge-secret-status" class="muted" aria-live="polite"></small>
                   </div>
                   </details>
-                  <p class="hint">Local POS always works with the bridge off. When enabled, sync runs in the background and backs off if the cloud is unreachable so Sales stays responsive. Use <strong>Sync now</strong> to push/pull immediately. Keys are stored only on this PC and are never shown again.</p>
+                  <p class="hint helper">Local POS always works with the bridge off. When enabled, sync runs in the background and backs off if the cloud is unreachable so Sales stays responsive. Use <strong>Sync now</strong> to push/pull immediately. Keys are stored only on this PC and are never shown again.</p>
                   <div class="ss-actions">
                     <button type="button" id="cloud-bridge-sync-btn" class="btn ghost small">Sync now</button>
                     <span id="cloud-bridge-sync-status" class="muted" aria-live="polite"></span>
@@ -341,7 +342,7 @@
               <div class="ss-receipt-grid">
                 <div class="ms-card ss-card">
                   <h2>Receipt settings</h2>
-                  <p class="muted">Choose what appears on cashier test receipts. Preview uses form values and is never sent to a printer.</p>
+                  <p class="muted helper">Choose what appears on cashier test receipts. Preview uses form values and is never sent to a printer.</p>
                   <div class="ss-fields">
                     <label class="check-row"><input id="r-show-display" type="checkbox" /> Display shop name</label>
                     <label class="check-row"><input id="r-show-legal" type="checkbox" /> Display legal business name</label>
@@ -383,7 +384,7 @@
           <section id="panel-orders" class="ms-panel" hidden>
             <div class="ms-card ss-card">
               <h2>Sales screen</h2>
-              <p class="hint">How subcategories show when a category is opened on the Sales screen.</p>
+              <p class="hint helper">How subcategories show when a category is opened on the Sales screen.</p>
               <div class="ss-radio-list">
                 <label class="radio-row"><input type="radio" name="subcategory-display" value="cards" /> <span><strong>Cards</strong> — subcategories appear as big cards (with photo) in the item area</span></label>
                 <label class="radio-row"><input type="radio" name="subcategory-display" value="pills" /> <span><strong>Pills</strong> — subcategories appear as a row of small buttons above the items</span></label>
@@ -394,7 +395,7 @@
               <div class="od-head">
                 <div>
                   <h2>Order types</h2>
-                  <p class="hint">Display names can change. Fulfillment behavior is what the app uses.</p>
+                  <p class="hint helper">Display names can change. Fulfillment behavior is what the app uses.</p>
                 </div>
                 <button type="button" id="add-order-type-btn" class="btn primary">Add order type</button>
               </div>
@@ -405,7 +406,7 @@
               <div class="od-head">
                 <div>
                   <h2>Block delivery charges</h2>
-                  <p class="hint">One charge per block. Zero is allowed. Amounts use this shop’s currency and are not converted.</p>
+                  <p class="hint helper">One charge per block. Zero is allowed. Amounts use this shop’s currency and are not converted.</p>
                 </div>
                 <button type="button" id="add-block-btn" class="btn primary">Add block</button>
               </div>
@@ -417,7 +418,7 @@
           <section id="panel-backup" class="ms-panel" hidden>
             <div class="ms-card ss-card">
               <h2>Full shop backup</h2>
-              <p class="muted">
+              <p class="muted helper">
                 Download a verified copy of this TEST database (menu, orders, customers, settings).
                 Menu photo <em>files</em> on disk are not included — only photo links inside the database.
               </p>
@@ -454,7 +455,7 @@
 
             <div class="ms-card ss-card">
               <h2>Menu CSV only</h2>
-              <p class="muted">
+              <p class="muted helper">
                 To export or import menu items in Excel without touching orders, use
                 <a href="/menu.html">Menu Setup</a> → Export / Import.
               </p>
@@ -464,7 +465,7 @@
           <section id="panel-banks" class="ms-panel" hidden>
             <div class="ms-card ss-card">
               <h2 id="bank-form-title">Add bank account</h2>
-              <p class="hint">Operational accounts can receive sales payments. Reserve accounts are kept for later transfers and do not appear at the register. Passwords and full account numbers are not stored.</p>
+              <p class="hint helper">Operational accounts can receive sales payments. Reserve accounts are kept for later transfers and do not appear at the register. Passwords and full account numbers are not stored.</p>
               <div class="ss-fields">
                 <label class="field">
                   <span>Display name</span>
@@ -553,6 +554,6 @@
     <script type="module" src="/shop-settings.js"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=7"></script>
+    <script defer src="/top-tools.js?v=14"></script>
   </body>
 </html>

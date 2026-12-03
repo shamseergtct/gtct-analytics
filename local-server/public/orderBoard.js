@@ -6,7 +6,11 @@ import {
 } from "./orderLineItems.js";
 import { openRiderAssign } from "./riderAssign.js?v=p2";
 import { openPaymentEdit } from "./paymentEdit.js?v=2";
-import { openPayCollect } from "./payCollect.js?v=1";
+import { openPayCollect } from "./payCollect.js?v=2";
+import { openQuickAdd } from "./quickAdd.js?v=2";
+import { openDiscount } from "./discount.js?v=1";
+import { openCreditReceipt } from "./creditReceipt.js?v=3";
+import { openVoidBill, canVoidOrder } from "./voidBill.js?v=1";
 
 /** Pending delivery older than this (minutes) shows red "late" age. */
 export const DELIVERY_LATE_AFTER_MINUTES = 30;
@@ -305,15 +309,25 @@ function detailPaymentChip(order) {
   const payment = String(order.paymentStatus || "UNPAID").toUpperCase();
   const riderPay = order.deliveryPaymentReport || {};
   const credit = order.shopCreditAuthorization?.state === "APPROVED" || riderPay.shopAuthorized;
-  const ways = [];
-  if (Number(order.cashCents || 0) > 0) ways.push("Cash");
-  if (Number(order.bankCents || 0) > 0) ways.push(String(order.bankAccountLabel || "").trim() || "Card / bank");
-  if (Number(order.creditCents || 0) > 0) ways.push("Credit");
+  const ways = paidWays(order);
   if (order.fulfillmentStatus === "VOID") return cardChip("Void", "is-void");
   if (payment === "PAID") return cardChip(ways.length ? `Paid · ${ways.join(" + ")}` : "Paid", "is-paid");
   if (payment === "CREDIT" || credit) return cardChip("Credit", "is-credit");
   if (payment === "PARTIAL") return cardChip("Partial", "is-unpaid");
   return cardChip("Unpaid", "is-unpaid");
+}
+
+/** How a paid order was paid: "Cash", short bank name ("Benefit"), or both. */
+function paidWays(order) {
+  const ways = [];
+  if (Number(order.cashCents || 0) > 0) ways.push("Cash");
+  if (Number(order.bankCents || 0) > 0) {
+    const names = Array.isArray(order.bankNames) ? order.bankNames.filter(Boolean) : [];
+    if (names.length) ways.push(...names);
+    else ways.push(String(order.bankAccountLabel || "").trim().split(" · ")[0] || "Bank");
+  }
+  if (Number(order.creditCents || 0) > 0) ways.push("Credit");
+  return ways;
 }
 
 /** Progress steps with the times the system recorded (missing time = done without time). */
@@ -453,7 +467,15 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     row.append(node("span", "", label), node("span", "bd-num", bareAmount(cents)));
     sums.append(row);
   };
-  addRow("Subtotal", order.goodsCents);
+  const discountCents = Number(order.discountCents || 0);
+  if (discountCents > 0) {
+    addRow("Items", Number(order.goodsCents || 0) + discountCents);
+    const pct = order.discountType === "PERCENT" ? ` ${(Number(order.discountValue || 0) / 100).toFixed(2).replace(/\.?0+$/, "")}%` : "";
+    const row = node("div", "bd-row bd-discount");
+    row.append(node("span", "", `🏷 Discount${pct}${order.discountReason ? ` · ${order.discountReason}` : ""}`), node("span", "bd-num", `−${bareAmount(discountCents)}`));
+    sums.append(row);
+  }
+  addRow(discountCents > 0 ? "After discount" : "Subtotal", order.goodsCents);
   const taxCents = Number(order.taxCents || 0);
   const added =
     Number(order.goodsCents || 0) + taxCents + Number(order.deliveryChargeCents || 0) ===
@@ -531,6 +553,57 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     const edit = node("a", "btn primary board-detail-edit", "Edit order");
     edit.href = `/?editOrder=${encodeURIComponent(order.orderId)}`;
     foot.append(edit);
+    // Quick add: a water / Pepsi etc. without opening the full edit screen.
+    if ((ctx.session.permissions || []).includes("sales.order.create") || ctx.session.role === "admin") {
+      const add = node("button", "btn ghost board-detail-quickadd", "＋ Add item");
+      add.type = "button";
+      add.addEventListener("click", () => {
+        void openQuickAdd({
+          order,
+          api: ctx.api,
+          onDone: async () => {
+            // Stay on this order: reload its Details with the new items.
+            const dlg = document.getElementById("board-detail-dialog");
+            if (dlg?._reload) await dlg._reload();
+            else await ctx.onRefresh();
+          },
+        });
+      });
+      foot.append(add);
+    }
+    // Whole-bill discount: admin + cashier, while the bill is not fully paid.
+    if (["admin", "cashier"].includes(ctx.session.role)) {
+      const has = Number(order.discountCents || 0) > 0;
+      const pct = order.discountType === "PERCENT" ? ` ${(Number(order.discountValue || 0) / 100).toFixed(2).replace(/\.?0+$/, "")}%` : "";
+      const disc = node("button", "btn ghost board-detail-discount", has ? `🏷 Discount${pct || ""} ✓` : "🏷 Discount");
+      disc.type = "button";
+      disc.addEventListener("click", () => {
+        openDiscount({
+          itemsCents: Number(order.goodsCents || 0) + Number(order.discountCents || 0),
+          current: has
+            ? { type: order.discountType, value: Number(order.discountValue || 0), reason: order.discountReason || "", note: order.discountNote || "" }
+            : null,
+          money: { label: order.currencyLabel || order.currencyCode || "BD", decimals: Number(order.currencyDecimals ?? 3) },
+          sub: [order.tokenNumber != null ? `#${String(order.tokenNumber).padStart(3, "0")}` : "", order.orderNumber, order.customerName].filter(Boolean).join(" · "),
+          onApply: async (d) => {
+            const sid = globalThis.crypto?.randomUUID ? `dc_${crypto.randomUUID()}` : `dc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+            const res = await ctx.api(`/v1/orders/${encodeURIComponent(order.orderId)}/discount`, "POST", {
+              submissionId: sid,
+              ...(d || { type: "" }),
+            });
+            if (!res.ok) {
+              const old = res.status === 404 && !res.json?.code;
+              return { ok: false, error: old ? "The POS server is running an older version. Restart the POS server, then try again." : res.json?.error || "Could not save the discount." };
+            }
+            const dlg = document.getElementById("board-detail-dialog");
+            if (dlg?._reload) await dlg._reload();
+            else await ctx.onRefresh();
+            return { ok: true };
+          },
+        });
+      });
+      foot.append(disc);
+    }
   } else {
     foot.append(node("p", "board-detail-edit-reason", `🔒 ${reason.replace(/\s*—\s*cannot edit\.?$/i, " — can't edit")}`));
   }
@@ -632,6 +705,30 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
       foot.append(st);
     }
   }
+  // Credit bill with a customer → collect the credit (payment receipt).
+  if (
+    ["admin", "cashier"].includes(ctx.session.role) &&
+    (ctx.session.permissions || []).includes("sales.payment.receive") &&
+    order.fulfillmentStatus !== "VOID" &&
+    Number(order.creditCents || 0) > 0 &&
+    order.customerId
+  ) {
+    const rc = node("button", "btn ghost board-detail-receive", "💰 Receive credit");
+    rc.type = "button";
+    rc.addEventListener("click", () => {
+      void openCreditReceipt({
+        customerId: order.customerId,
+        orderIds: [order.orderId],
+        isAdmin: ctx.session.role === "admin",
+        api: ctx.api,
+        onDone: async () => {
+          const dlg = document.getElementById("board-detail-dialog");
+          if (dlg?._reload) await dlg._reload();
+        },
+      });
+    });
+    foot.append(rc);
+  }
   // Edit payment: a payment is recorded (fully or partly) → admin/cashier can change the method.
   const recorded = Number(order.totalCents || 0) - Number(order.unallocatedCents ?? order.totalCents);
   if (
@@ -657,6 +754,25 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
   // Reprint uses the existing print-job reprint (admin only, same rule as the print queue).
   if (ctx.session.role === "admin" && order.fulfillmentStatus !== "VOID") {
     appendReprintButton(foot, order, ctx);
+  }
+  // Void Bill (admin): unpaid, or paid with refund, until collected / delivered.
+  if (canVoidOrder(order, ctx.session.role)) {
+    const voidBtn = node("button", "btn ghost", "Void Bill");
+    voidBtn.type = "button";
+    voidBtn.addEventListener("click", () => {
+      void openVoidBill({
+        order,
+        api: ctx.api,
+        role: ctx.session.role,
+        formatMoney: (c) => moneyLabel(order, c),
+        decimals: Number(order.currencyDecimals ?? 3),
+        onDone: async () => {
+          document.querySelector("dialog.board-detail-dialog[open], dialog[open].board-detail")?.close();
+          await ctx.onRefresh();
+        },
+      });
+    });
+    foot.append(voidBtn);
   }
 }
 
@@ -816,6 +932,15 @@ async function openBoardDetailModal(order, ctx, triggerBtn) {
       retry.addEventListener("click", () => void load());
       err.append(retry);
       body.replaceChildren(err);
+    }
+  };
+  // Reload this order in place (Details stays open), and refresh the list behind it.
+  dlg._reload = async () => {
+    await load();
+    try {
+      await ctx.onRefresh();
+    } catch {
+      /* list refresh is best effort */
     }
   };
   void load();
@@ -1100,7 +1225,10 @@ function paymentChip(order) {
   const riderPay = order.deliveryPaymentReport || {};
   const credit = order.shopCreditAuthorization?.state === "APPROVED" || riderPay.shopAuthorized;
   const payment = String(order.paymentStatus || "UNPAID").toUpperCase();
-  if (payment === "PAID") return cardChip("Paid", "is-paid");
+  if (payment === "PAID") {
+    const ways = paidWays(order);
+    return cardChip(ways.length ? `Paid · ${ways.join(" + ")}` : "Paid", "is-paid");
+  }
   if (credit || payment === "CREDIT") return cardChip("Credit", "is-credit");
   if (payment === "PARTIAL") return cardChip("Partial", "is-unpaid");
   return cardChip("Unpaid", "is-unpaid");
