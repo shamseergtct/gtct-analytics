@@ -54,6 +54,21 @@ const PAYMENT_OPTIONS = [
   { value: PAYMENT_STATUS.CREDIT_REPORTED, label: "Customer credit" },
 ];
 
+/**
+ * Status words on the rider's card. Labels only:
+ * - the shop gave the order to the rider → "Assigned by shop" (the rider did not accept it)
+ * - the shop marked it delivered → "Delivered · by shop"
+ */
+function riderStatusLabel(order, tab) {
+  const status = String(order?.status || "");
+  const byShop = Boolean(order?.posAssignedByShop || order?.assignedByShop);
+  if (tab !== "new" && status === "CLAIMED" && byShop) return "Assigned by shop";
+  if (status === "DELIVERED" && String(order?.deliveryLifecycle?.by || "").toUpperCase() === "SHOP") {
+    return "Delivered · by shop";
+  }
+  return poolStatusLabel(status);
+}
+
 function tokenLabel(order) {
   const raw = order?.tokenNumber ?? order?.token_number ?? order?.token;
   const n = Number(raw);
@@ -885,11 +900,18 @@ const OrderCard = memo(function OrderCard({
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
           <span className="rounded-full bg-white/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-300 ring-1 ring-white/10">
-            {poolStatusLabel(order.status)}
+            {riderStatusLabel(order, tab)}
           </span>
-          {tab !== "new" && (order.posAssignedByShop || order.assignedByShop) ? (
+          {tab !== "new" &&
+          (order.posAssignedByShop || order.assignedByShop) &&
+          String(order.status || "") !== "CLAIMED" ? (
             <span className="rounded-full bg-sky-500/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-sky-200 ring-1 ring-sky-500/30">
-              Given by shop
+              Assigned by shop
+            </span>
+          ) : null}
+          {order.calledBackByShop && ["CLAIMED", "AVAILABLE"].includes(String(order.status || "")) ? (
+            <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-amber-200 ring-1 ring-amber-400/30">
+              Called back by shop
             </span>
           ) : null}
         </div>
@@ -1214,6 +1236,8 @@ export default function RestaurantShopOrders({
             o.paymentReport?.version ?? "",
             o.shopPayment?.status || "",
             o.deliveryLifecycle?.status || "",
+            o.deliveryLifecycle?.by || "",
+            o.calledBackByShop?.at || "",
             o.releaseRequest?.status || "",
             o.releaseRequest?.requestId || "",
             o.splitReview?.complete ?? "",

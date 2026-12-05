@@ -916,6 +916,7 @@ exports.restaurantDeliveryBridge = onRequest(
           claimedByDeliveryBoyId: row.claimedByDeliveryBoyId || "",
           claimedByName: row.claimedByName || "",
           posDelivered: row.posDelivered === true,
+          posCallbackId: row.posCallbackId || "",
           paymentReport: row.paymentReport || null,
           deliveryLifecycle: row.deliveryLifecycle || null,
         });
@@ -942,9 +943,20 @@ exports.restaurantDeliveryBridge = onRequest(
       const posHasClaim = Boolean(posClaimBoyId);
       const prevStatus = String(prev.status || "").toUpperCase();
       const lifeStatus = String(prev.deliveryLifecycle?.status || "PENDING").toUpperCase();
+      // Admin "Call back" on the POS: a delivered order is reopened once per
+      // call-back id (undo delivered → back with the rider; recall → back to the pool).
+      const posCallbackId = String(order.posCallbackId || "").trim();
+      const shopCallback =
+        existing.exists &&
+        Boolean(posCallbackId) &&
+        posCallbackId !== String(prev.posCallbackId || "") &&
+        prevStatus !== "CANCELLED" &&
+        (prevStatus === "DELIVERED" || lifeStatus === "DELIVERED") &&
+        order.posDelivered !== true;
       const terminalCloud =
-        ["DELIVERED", "CANCELLED"].includes(prevStatus) ||
-        ["DELIVERED", "CANCELLED"].includes(lifeStatus);
+        !shopCallback &&
+        (["DELIVERED", "CANCELLED"].includes(prevStatus) ||
+          ["DELIVERED", "CANCELLED"].includes(lifeStatus));
       // Shop released locally (ready, no claim) while cloud still CLAIMED → return to pool.
       const shopClearedClaim =
         existing.exists &&
@@ -952,7 +964,63 @@ exports.restaurantDeliveryBridge = onRequest(
         !posHasClaim &&
         !terminalCloud;
       let next;
-      if (shopClearedClaim) {
+      if (shopCallback && posHasClaim) {
+        // Undo delivered: out for delivery again with the POS rider.
+        const sameRider = riderKey(prev.claimedByDeliveryBoyId) === riderKey(posClaimBoyId);
+        next = {
+          ...order,
+          clientId,
+          localOrderId,
+          status: "CLAIMED",
+          claimedByDeliveryBoyId: posClaimBoyId,
+          claimedByName: order.posRiderName || prev.claimedByName || "",
+          claimedByUid: sameRider ? prev.claimedByUid || "" : "",
+          claimedAt: sameRider ? prev.claimedAt || now : now,
+          assignedByShop: Boolean(order.posAssignedByShop || prev.assignedByShop),
+          paymentReport: sameRider ? prev.paymentReport || null : { status: "UNMARKED", version: 0 },
+          shopPayment: order.shopPayment || prev.shopPayment || null,
+          deliveryLifecycle: {
+            status: "PENDING",
+            version: Number(prev.deliveryLifecycle?.version || 0) + 1,
+            at: now,
+            by: "SHOP",
+            calledBack: true,
+          },
+          calledBackByShop: { at: now, kind: String(order.posCallbackKind || "UNDO_DELIVERED") },
+          posCallbackId,
+          localClaimApplied: true,
+          localStatusApplied: true,
+          localPaymentApplied: prev.localPaymentApplied === true,
+          publishedAt: prev.publishedAt || now,
+        };
+      } else if (shopCallback) {
+        // Called back from the rider after delivery: back to the pool.
+        next = {
+          ...order,
+          clientId,
+          localOrderId,
+          status: "AVAILABLE",
+          claimedByDeliveryBoyId: "",
+          claimedByName: "",
+          claimedByUid: "",
+          claimedAt: null,
+          claimRevision: `${String(prev.claimRevision || order.claimRevision || "0")}:shop-callback:${now}`,
+          paymentReport: { status: "UNMARKED", version: 0 },
+          shopPayment: order.shopPayment || prev.shopPayment || null,
+          deliveryLifecycle: {
+            status: "PENDING",
+            version: Number(prev.deliveryLifecycle?.version || 0) + 1,
+          },
+          calledBackByShop: { at: now, kind: String(order.posCallbackKind || "RECALL") },
+          posCallbackId,
+          lastReleasedByDeliveryBoyId: prev.claimedByDeliveryBoyId || "",
+          localClaimApplied: true,
+          localStatusApplied: true,
+          localPaymentApplied: true,
+          localReleaseApplied: true,
+          publishedAt: prev.publishedAt || now,
+        };
+      } else if (shopClearedClaim) {
         next = {
           ...order,
           clientId,
