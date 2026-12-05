@@ -52,7 +52,7 @@ function listPrepStations(allowedStationIds = null) {
     .prepare(
       `SELECT station_id, name
        FROM stations
-       WHERE is_active = 1 AND station_id != ?
+       WHERE is_active = 1 AND station_id != ? AND COALESCE(screen_enabled, 1) = 1
        ORDER BY name`
     )
     .all(CASHIER_STATION)
@@ -65,6 +65,9 @@ function requirePrepStation(stationId) {
   if (!id || id === CASHIER_STATION) fail(400, "Choose a preparation station.", "STATION_REQUIRED");
   const station = getStation(id);
   if (!station || !station.is_active) fail(404, "Preparation station not found.", "STATION_NOT_FOUND");
+  if (Number(station.screen_enabled ?? 1) === 0) {
+    fail(409, `The screen is switched off for ${station.name || "this preparation center"} (Menu Setup → Preparation Centers).`, "STATION_SCREEN_OFF");
+  }
   return station;
 }
 
@@ -435,7 +438,8 @@ export function setPrepStatus(shopId, orderId, stationId, status, userId, expect
 export function getOrderPrepProgress(shopId, orderId) {
   const db = getDb();
   const stationRows = db.prepare(`
-    SELECT DISTINCT l.station_id AS station_id, s.name AS station_name
+    SELECT DISTINCT l.station_id AS station_id, s.name AS station_name,
+           COALESCE(s.screen_enabled, 1) AS screen_enabled
     FROM order_lines l
     JOIN orders o ON o.order_id = l.order_id
     LEFT JOIN stations s ON s.station_id = l.station_id
@@ -450,7 +454,11 @@ export function getOrderPrepProgress(shopId, orderId) {
       AND (l.station_id IS NULL OR l.station_id = '' OR l.station_id = ?)
   `).get(shopId, orderId, CASHIER_STATION).n;
 
-  const stations = stationRows.map(({ station_id, station_name }) => {
+  const stations = stationRows.map(({ station_id, station_name, screen_enabled }) => {
+    // Screen switched off: nobody marks it on the Prep screen, so it counts as done.
+    if (Number(screen_enabled) === 0) {
+      return { stationId: station_id, stationName: station_name || station_id, status: 'FINISHED', revision: '', screenOff: true };
+    }
     const [order] = loadStationLines(db, shopId, station_id, orderId);
     if (!order) return { stationId: station_id, stationName: station_name || station_id, status: 'NEW', revision: '' };
     const stored = db.prepare(`

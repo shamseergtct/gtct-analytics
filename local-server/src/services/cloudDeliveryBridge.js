@@ -27,6 +27,7 @@ import { markDeliveryPayment } from "./deliveryPaymentReports.js";
 import { readSplitReview } from "./deliverySplitReview.js";
 import { assignStaffRiderCommissionInTx } from "./deliveryCommissionSettings.js";
 import { getBusinessShift } from "./businessShifts.js";
+import { latestCallback } from "./deliveryCallback.js";
 import { log } from "../util/logger.js";
 
 /**
@@ -587,6 +588,7 @@ function publishPayloadFingerprint(payload) {
       posRiderName: payload.posRiderName || "",
       posAssignedByShop: Boolean(payload.posAssignedByShop),
       posDelivered: Boolean(payload.posDelivered),
+      posCallbackId: payload.posCallbackId || "",
       claimRevision: payload.claimRevision || "",
       prepRevision: payload.prepRevision || "",
       lines: payload.lines || [],
@@ -636,6 +638,9 @@ function buildPublishPayload(shopId, order) {
     posRiderName: String(order.claimedByName || ""),
     posAssignedByShop: Boolean(order.assignedByShop),
     posDelivered: Boolean(order.delivered),
+    // Admin "Call back": the rider app reopens a delivered order once per id.
+    posCallbackId: order.callback?.callback_id || "",
+    posCallbackKind: order.callback?.kind || "",
     shopPayment,
     paymentStatus: shopPayment.status,
     // Rider multiple payment: the shop's review of each part (shown on the rider's phone).
@@ -1170,6 +1175,7 @@ function listPublishableDeliveryOrders(shopId) {
       claimedByName: claimed ? String(o.claimed_by_name || "") : "",
       assignedByShop: claimed && Boolean(o.claim_assigned_by),
       delivered: claimed && o.life_status === "DELIVERED",
+      callback: latestCallback(db, shopId, o.order_id),
       expectedRevision: state.dispatch.revision || "",
     });
     if (out.length >= 150) break;

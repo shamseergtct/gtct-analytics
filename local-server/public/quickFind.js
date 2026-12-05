@@ -5,7 +5,7 @@
  * without leaving the page.
  */
 
-const CSS = ["/quickFind.css?v=1", "/monitor.css?v=p1", "/paymentEdit.css?v=7", "/riderAssign.css?v=2"];
+const CSS = ["/quickFind.css?v=2", "/monitor.css?v=cb1", "/paymentEdit.css?v=8", "/riderAssign.css?v=2"];
 let session = null;
 let dlg = null;
 let input = null;
@@ -217,7 +217,9 @@ function paint() {
 }
 
 async function openDetails(order, trigger) {
-  const mod = await import("/orderBoard.js?v=dc1");
+  const mod = await import("/orderBoard.js?v=cb2");
+  // Picking a bill closes the search window; F2 / 🔍 Find opens it again (last search kept).
+  if (dlg?.open) dlg.close();
   await mod.openOrderDetails(order, {
     api,
     session,
@@ -226,6 +228,58 @@ async function openDetails(order, trigger) {
       await search();
     },
   }, trigger);
+}
+
+function scanToast(text, ok = false) {
+  let t = document.getElementById("qf-scan-toast");
+  if (!t) {
+    t = el("div", "qf-scan-toast");
+    t.id = "qf-scan-toast";
+    t.setAttribute("role", "status");
+    document.body.append(t);
+  }
+  t.textContent = text;
+  t.classList.toggle("is-ok", ok);
+  t.hidden = false;
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => {
+    t.hidden = true;
+  }, 2600);
+}
+
+/** Barcode scanned (any page): open that bill's Details. */
+export async function openBillByCode(code) {
+  const clean = String(code || "").replace(/\D/g, "");
+  if (!clean) return;
+  ensureCss();
+  if (!session) {
+    const me = await api("/v1/session/me");
+    if (!me.ok || !me.json?.authenticated) {
+      scanToast("Sign in first to open scanned bills.");
+      return;
+    }
+    session = { role: me.json.role, permissions: me.json.permissions || [], staff: Boolean(me.json.staff) };
+  }
+  ensureDialog();
+  // The barcode holds the bill's running number (works with any prefix / suffix).
+  const found = await api(`/v1/orders/by-bill-code/${encodeURIComponent(clean)}`);
+  if (!found.ok) {
+    scanToast(found.status === 404 && found.json?.code !== "BILL_NOT_FOUND" && !found.json?.error
+      ? "Restart the POS server to use the scanner."
+      : found.json?.error || `Bill ${clean} not found`);
+    return;
+  }
+  const detail = await api(`/v1/order-monitor/${encodeURIComponent(found.json.orderId)}`);
+  if (!detail.ok || !detail.json?.order) {
+    scanToast(detail.json?.error || `Bill ${clean} could not be opened.`);
+    return;
+  }
+  const order = detail.json.order;
+  // Keep Find in step, so refreshes inside Details work and F2 shows this bill.
+  input.value = order.orderNumber || clean;
+  allDays.checked = true;
+  results = [order];
+  await openDetails(order, null);
 }
 
 export async function openQuickFind() {

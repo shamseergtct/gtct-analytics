@@ -123,3 +123,11 @@
 .dc-new strong { font-size: 1.15rem; color: #027a48; }
 .bd-discount { color: #b54708; font-weight: 700; }
 .detail-discount { color: #b54708; font-weight: 700; }
+/* ↩ Call back window */
+.cb-choices { display: grid; gap: 8px; }
+.cb-choice { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #d7e0ea; border-radius: 12px; padding: 10px 12px; cursor: pointer; background: #fff; }
+.cb-choice:has(input:checked) { border-color: #0c447c; background: #f1f6fc; }
+.cb-choice.is-off { opacity: .5; cursor: not-allowed; }
+.cb-choice input { margin-top: 3px; }
+.cb-choice-body { display: grid; gap: 2px; }
+.cb-choice-body span { font-size: .85rem; color: #5b6b7c; }

@@ -117,10 +117,12 @@ async function main() {
     );
     pass('print-snapshots-keep-permanent-invoice-and-shift-token');
 
+    // Cashier may open / close (change) the shift now; without confirm nothing closes.
     const cashierClose = await httpJson(PORT, 'POST', '/v1/business-shift/close', cashier,
-      { shiftId: active.shiftId, confirm: true });
-    ok(cashierClose.status === 403, 'cashier closed shift');
-    pass('admin-only-shift-change');
+      { shiftId: active.shiftId });
+    ok(cashierClose.status === 400 && cashierClose.json.code === 'SHIFT_CONFIRM_REQUIRED',
+      cashierClose.json?.error || 'cashier could not reach shift close');
+    pass('cashier-may-change-shift');
     const noConfirm = await httpJson(PORT, 'POST', '/v1/business-shift/close', admin,
       { shiftId: active.shiftId });
     ok(noConfirm.status === 400 && noConfirm.json.code === 'SHIFT_CONFIRM_REQUIRED',

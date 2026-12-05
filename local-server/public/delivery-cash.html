@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>GTCT — Rider Cash (TEST)</title>
   <link rel="stylesheet" href="/styles.css?v=dc1">
-  <link rel="stylesheet" href="/delivery-cash.css?v=hist1">
+  <link rel="stylesheet" href="/delivery-cash.css?v=md2">
   <link rel="stylesheet" href="/delivery-navigation.css">
 </head>
 <body class="cash-page">
@@ -79,25 +79,28 @@
     </details>
 
     <section class="card-panel cash-summary-panel" aria-label="Delivery boy summary">
-      <div class="cash-panel-title">Delivery Boy Summary</div>
+      <div class="cash-panel-title">Delivery boy summary</div>
       <div class="cash-table-wrap">
         <table class="cash-summary-table">
           <thead>
             <tr>
-              <th>Delivery Boy</th>
-              <th class="num">Total Amount</th>
-              <th class="num">Shop Paid</th>
+              <th>Delivery boy</th>
+              <th class="num">Bills</th>
+              <th class="num">Pending delivery</th>
+              <th class="num">Total</th>
+              <th class="num">Shop paid</th>
               <th class="num">Credit</th>
               <th class="num">Commission</th>
-              <th class="num">Balance</th>
+              <th class="num">Balance to pay</th>
               <th class="chev" aria-hidden="true"></th>
             </tr>
           </thead>
           <tbody id="boy-summary-body">
-            <tr><td colspan="7" class="cash-empty-cell">Loading riders…</td></tr>
+            <tr><td colspan="9" class="cash-empty-cell">Loading riders…</td></tr>
           </tbody>
         </table>
       </div>
+      <p id="cash-hidden-riders" class="cash-hidden-note" hidden></p>
     </section>
 
     <section class="card-panel cash-collections-panel" id="payment-history-panel" aria-label="Payment history" hidden>
@@ -135,7 +138,7 @@
 
     <section class="card-panel cash-batch" id="batch-panel" hidden aria-label="New collection">
       <div class="cash-panel-title-row">
-        <div class="cash-panel-title" id="batch-panel-title">New Collection</div>
+        <div class="cash-panel-title" id="batch-panel-title">New collection</div>
         <button id="batch-refresh" type="button" class="btn ghost small">Refresh</button>
       </div>
 
@@ -274,9 +277,9 @@
   </div>
 
   <script defer src="/delivery-navigation.js"></script>
-  <script type="module" src="/delivery-cash.js?v=hist2"></script>
+  <script type="module" src="/delivery-cash.js?v=md3"></script>
     <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=14"></script>
+    <script defer src="/top-tools.js?v=20"></script>
   </body>
 </html>

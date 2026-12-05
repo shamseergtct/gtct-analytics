@@ -8926,3 +8926,22 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
 .cart-discount-edit { color: #b54708; }
 .cart-discount-add:hover, .cart-discount-edit:hover { text-decoration: underline; }
 .cart-discount-line { color: #b54708; font-weight: 700; }
+
+/* Reports → Delivery tab */
+.dl-bar-cell { position: relative; display: flex; align-items: center; gap: 0.45rem; min-width: 120px; }
+.dl-bar { display: inline-block; height: 10px; border-radius: 6px; background: linear-gradient(90deg, #378add, #0c447c); flex: 0 0 auto; max-width: 70%; }
+.dl-bar-text { font-weight: 700; }
+.dl-compare { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; align-items: center; padding: 0.55rem 0.8rem; margin: 0.2rem 0 0.6rem; background: #f6f9fc; border: 1px solid #e3e9f0; border-radius: 10px; font-weight: 600; }
+.dl-up { color: #027a48; font-weight: 800; }
+.dl-down { color: #b42318; font-weight: 800; }
+.dl-insights { padding: 0.6rem 0.9rem 0.4rem; margin: 0 0 0.8rem; background: #fffdf5; border: 1px solid #f1e3b5; border-radius: 12px; }
+.dl-insights h3 { margin: 0 0 0.3rem; }
+.dl-insights ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.25rem; }
+.dl-note { margin: 0 0 0.6rem; }
+.dl-cust-search input { width: 100%; max-width: 460px; box-sizing: border-box; min-height: 42px; border: 1px solid var(--line, #d7e0ea); border-radius: 10px; padding: 0 0.75rem; font: inherit; margin: 0.2rem 0 0.6rem; }
+@media print { .dl-bar { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .dl-cust-search { display: none; } }
+#panel-delivery .reports-stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 760px) { #panel-delivery .reports-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Double-click the customer / address lines to edit delivery */
+.cust-delivery-card .cust-delivery-row { cursor: pointer; user-select: none; }

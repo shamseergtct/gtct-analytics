@@ -9,7 +9,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="stylesheet" href="/styles.css?v=dc1" />
     <link rel="stylesheet" href="/menu-setup.css" />
-    <link rel="stylesheet" href="/shop-settings.css" />
+    <link rel="stylesheet" href="/shop-settings.css?v=inv1" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
   </head>
   <body class="menu-setup-page shop-settings-page">
@@ -211,6 +211,42 @@
                     </label>
                   </div>
                   <p id="tax-disabled-note" class="info-callout" hidden>Tax is disabled. Existing rate and mode are kept for reactivation but are not applied to new orders.</p>
+                </div>
+              </div>
+              <div class="ms-card ss-card" id="invoice-number-card">
+                <h2>Invoice number</h2>
+                <div class="ss-fields inv-grid">
+                  <label class="field">
+                    <span>Prefix</span>
+                    <input id="inv-prefix" type="text" maxlength="10" autocomplete="off" placeholder="e.g. ALB-" />
+                  </label>
+                  <label class="field">
+                    <span>Suffix</span>
+                    <input id="inv-suffix" type="text" maxlength="10" autocomplete="off" placeholder="e.g. /26" />
+                  </label>
+                  <label class="field">
+                    <span>Digits</span>
+                    <select id="inv-digits">
+                      <option value="4">4 · 0408</option>
+                      <option value="5">5 · 00408</option>
+                      <option value="6">6 · 000408</option>
+                      <option value="7">7 · 0000408</option>
+                      <option value="8">8 · 00000408</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Next number</span>
+                    <input id="inv-next" type="number" min="1" step="1" inputmode="numeric" />
+                  </label>
+                </div>
+                <div class="inv-preview">
+                  <span>Next bill</span>
+                  <strong id="inv-preview">—</strong>
+                </div>
+                <p class="muted inv-note">Applies from the next bill; old bills keep their numbers. Next number can only go up.</p>
+                <p id="inv-msg" class="inv-msg" hidden></p>
+                <div class="inv-actions">
+                  <button type="button" id="inv-save" class="btn primary">Save invoice number</button>
                 </div>
               </div>
             </section>
@@ -552,8 +588,9 @@
       </dialog>
     </div>
     <script type="module" src="/shop-settings.js"></script>
+    <script type="module" src="/invoiceNumber.js?v=3"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=14"></script>
+    <script defer src="/top-tools.js?v=20"></script>
   </body>
 </html>

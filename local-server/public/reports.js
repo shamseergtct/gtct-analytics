@@ -75,7 +75,7 @@ function showMain() {
   $("tab-audit").hidden = !isAdmin;
   $("tab-rider-cash").hidden = !isAdmin;
   $("tab-commission").hidden = !isAdmin;
-  $("tab-delivery-mix").hidden = !isAdmin;
+  $("tab-delivery").hidden = !isAdmin;
 }
 
 function money() {
@@ -827,6 +827,17 @@ function renderAudit() {
   ]);
   const voidTotal = sumBy(audit.voids || [], "totalCents");
   const discounts = audit.discounts || [];
+  const callbacks = audit.callbacks || [];
+  const callbackRows = callbacks.map((r) => [
+    escapeHtml(`${r.tokenNumber != null ? `#${String(r.tokenNumber).padStart(3, "0")} · ` : ""}${r.orderNumber}`),
+    escapeHtml(r.customerName || "—"),
+    escapeHtml(r.riderName || "—"),
+    r.kind === "UNDO_DELIVERED" ? "↩ Undo delivered" : `↩ Called back from rider${r.fromStatus === "DELIVERED" ? " (was delivered)" : ""}`,
+    escapeHtml(formatMoney(r.totalCents)),
+    escapeHtml(r.reason),
+    escapeHtml(r.by || "—"),
+    escapeHtml(r.at ? new Date(r.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : ""),
+  ]);
   const discountTotal = sumBy(discounts, "discountCents");
   const discountRows = discounts.map((r) => [
     escapeHtml(`${r.tokenNumber != null ? `#${String(r.tokenNumber).padStart(3, "0")} · ` : ""}${r.orderNumber}`),
@@ -845,6 +856,7 @@ function renderAudit() {
       ["Voided bills", String(audit.voidCount)],
       ["Voided amount", formatMoney(voidTotal), voidTotal > 0 ? "is-warn" : ""],
       ["Discounts", `${discounts.length} · ${formatMoney(discountTotal)}`, discountTotal > 0 ? "is-warn" : ""],
+      ["Delivery call-backs", String(callbacks.length), callbacks.length ? "is-warn" : ""],
       ["Edited bills", String(audit.editCount)],
       ["Price changes", String((audit.priceAudits || []).length)],
     ])}
@@ -859,6 +871,12 @@ function renderAudit() {
       ["Invoice", "Date", "Customer", "Type", "Discount", "Bill total", "Reason", "By", "When"],
       discountRows,
       discountRows.length ? [`Total · ${discountRows.length}`, "", "", "", `−${escapeHtml(formatMoney(discountTotal))}`, escapeHtml(formatMoney(sumBy(discounts, "totalCents"))), "", "", ""] : null
+    )}
+    <h3 class="reports-subhead">Delivery call-backs</h3>
+    ${stdTable(
+      ["Invoice", "Customer", "Rider", "What", "Bill total", "Reason", "By", "When"],
+      callbackRows,
+      callbackRows.length ? [`Total · ${callbackRows.length}`, "", "", "", escapeHtml(formatMoney(sumBy(callbacks, "totalCents"))), "", "", ""] : null
     )}
     ${stdDetails("audit:edits", "Edited invoices", `${editRows.length} bills`, stdTable(["Invoice", "Date", "Status", "Customer", "Total", "Rev", "KOT jobs", "Updated"], editRows))}
     ${stdDetails("audit:prices", "Price / fee changes", `${priceRows.length} events`, stdTable(["When", "Action", "Entity", "Actor"], priceRows))}`;
@@ -1068,54 +1086,261 @@ function renderCommission() {
   bindStdDetails($("panel-commission"));
 }
 
-function renderDeliveryMix() {
-  const data = state.report?.deliveryMix;
+/* ---------- Delivery: totals, analytics, day / rider / customer / block / time ---------- */
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function hourLabel(h) {
+  const f = (x) => {
+    const hh = ((x + 11) % 12) + 1;
+    return `${hh} ${x < 12 ? "AM" : "PM"}`;
+  };
+  return `${f(h)} – ${f((h + 1) % 24)}`;
+}
+
+function pctText(part, whole) {
+  return whole > 0 ? `${Math.round((part / whole) * 1000) / 10}%` : "0%";
+}
+
+function changeHtml(now, before) {
+  if (!before) return now ? `<span class="dl-up">new</span>` : "—";
+  const p = Math.round(((now - before) / before) * 1000) / 10;
+  if (!p) return `<span class="muted">0%</span>`;
+  return `<span class="${p > 0 ? "dl-up" : "dl-down"}">${p > 0 ? "▲" : "▼"} ${Math.abs(p)}%</span>`;
+}
+
+function groupBy(list, keyFn, init) {
+  const map = new Map();
+  for (const o of list) {
+    const k = keyFn(o);
+    if (k == null) continue;
+    if (!map.has(k)) map.set(k, init(o, k));
+    const g = map.get(k);
+    g.orders += 1;
+    g.salesCents += o.totalCents;
+    g.chargeCents += o.chargeCents;
+    if (o.minutes != null) {
+      g.minSum += o.minutes;
+      g.minCount += 1;
+    }
+  }
+  return [...map.values()];
+}
+
+function avgMin(g) {
+  return g.minCount ? `${Math.round(g.minSum / g.minCount)} min` : "—";
+}
+
+function barCell(value, max, text) {
+  const w = max > 0 ? Math.max(2, Math.round((value / max) * 100)) : 0;
+  return `<div class="dl-bar-cell"><span class="dl-bar" style="width:${w}%"></span><span class="dl-bar-text">${text}</span></div>`;
+}
+
+function renderDelivery() {
+  const panel = $("panel-delivery");
+  if (!panel) return;
+  const data = state.report?.delivery;
   if (!data) {
-    $("panel-delivery-mix").innerHTML = `<h2>Delivery mix</h2><p class="empty">No delivery mix data.</p>`;
+    panel.innerHTML = `<h2>Delivery</h2><p class="empty">No delivery data.</p>`;
     return;
   }
-  const f = tabFilter("delivery-mix");
-  const all = data.byRider || [];
-  const byRider = all.filter((r) => !f.rider || r.riderName === f.rider);
-  const mix = [
-    ["Delivery", data.delivery],
-    ["Non-delivery", data.nonDelivery],
-  ];
-  const mixRows = mix.map(([name, d]) => [
-    `<strong>${name}</strong>`,
-    String(d.orderCount),
-    escapeHtml(formatMoney(d.goodsCents)),
-    escapeHtml(formatMoney(d.deliveryChargeCents)),
-    escapeHtml(formatMoney(d.totalCents)),
+  const f = tabFilter("delivery");
+  const all = data.orders || [];
+  const riders = [...new Set(all.map((o) => o.riderName).filter(Boolean))].sort();
+  const blocks = [...new Set(all.map((o) => o.block).filter(Boolean))].sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || a.localeCompare(b));
+  const types = [...new Set(all.map((o) => o.type).filter(Boolean))].sort();
+  const list = all.filter(
+    (o) =>
+      (!f.rider || (f.rider === "__none" ? !o.riderName : o.riderName === f.rider)) &&
+      (!f.block || o.block === f.block) &&
+      (!f.type || o.type === f.type)
+  );
+  const onlyRider = !f.block && !f.type;
+  const comm = onlyRider ? (data.commission || []).filter((c) => !f.rider || c.riderName === f.rider) : null;
+  const commissionCents = comm ? sumBy(comm, "commissionCents") : null;
+  const sales = sumBy(list, "totalCents");
+  const charges = sumBy(list, "chargeCents");
+  const waived = list.filter((o) => o.waivedCents > 0);
+  const timed = list.filter((o) => o.minutes != null);
+  const avgTime = timed.length ? Math.round(sumBy(timed, "minutes") / timed.length) : null;
+  const shopSales = Number(state.report?.summary?.totalCents || 0);
+  const m = (c) => escapeHtml(formatMoney(c));
+
+  // ---- groups
+  const byDay = groupBy(list, (o) => o.date, (o) => ({ key: o.date, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0 })).sort((a, b) => a.key.localeCompare(b.key));
+  const commByDay = new Map();
+  const commByRider = new Map();
+  for (const c of comm || []) {
+    commByDay.set(c.date, (commByDay.get(c.date) || 0) + c.commissionCents);
+    commByRider.set(c.riderName, (commByRider.get(c.riderName) || 0) + c.commissionCents);
+  }
+  const byRider = groupBy(list, (o) => o.riderName || "Not assigned", (o, k) => ({ key: k, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0 })).sort((a, b) => b.orders - a.orders);
+  const byCustomer = groupBy(
+    list,
+    (o) => o.customerId || (o.customerPhone ? `p:${o.customerPhone}` : o.customerName ? `n:${o.customerName}` : null),
+    (o, k) => ({ key: k, code: o.customerCode, name: o.customerName, phone: o.customerPhone, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0, last: "", blocks: new Set() })
+  );
+  for (const o of list) {
+    const k = o.customerId || (o.customerPhone ? `p:${o.customerPhone}` : o.customerName ? `n:${o.customerName}` : null);
+    const g = k && byCustomer.find((x) => x.key === k);
+    if (g) {
+      if (o.date > g.last) g.last = o.date;
+      if (o.block) g.blocks.add(o.block);
+    }
+  }
+  byCustomer.sort((a, b) => b.orders - a.orders || b.salesCents - a.salesCents);
+  const byBlock = groupBy(list, (o) => o.block || "—", (o, k) => ({ key: k, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0, customers: new Map() })).sort((a, b) => b.orders - a.orders);
+  for (const o of list) {
+    const g = byBlock.find((x) => x.key === (o.block || "—"));
+    const ck = o.customerName || o.customerPhone;
+    if (g && ck) g.customers.set(ck, (g.customers.get(ck) || 0) + 1);
+  }
+  const hours = Array.from({ length: 24 }, (_, h) => ({ key: h, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0 }));
+  for (const g of groupBy(list, (o) => o.hour, (o, k) => ({ key: k, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0 }))) hours[g.key] = g;
+  const busyHours = hours.filter((h) => h.orders > 0);
+  const days = Array.from({ length: 7 }, (_, d) => ({ key: d, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0 }));
+  for (const g of groupBy(list, (o) => o.weekday, (o, k) => ({ key: k, orders: 0, salesCents: 0, chargeCents: 0, minSum: 0, minCount: 0 }))) days[g.key] = g;
+
+  // ---- analytics (plain words)
+  const insights = [];
+  if (list.length) {
+    const peak = busyHours.slice().sort((a, b) => b.orders - a.orders)[0];
+    if (peak) insights.push(`<strong>Peak hour:</strong> ${escapeHtml(hourLabel(peak.key))} — ${peak.orders} orders (${pctText(peak.orders, list.length)} of deliveries).`);
+    const topDay = days.slice().sort((a, b) => b.orders - a.orders)[0];
+    if (topDay?.orders) insights.push(`<strong>Busiest day of week:</strong> ${WEEKDAYS[topDay.key]} — ${topDay.orders} orders.`);
+    const top3 = byBlock.filter((b) => b.key !== "—").slice(0, 3);
+    if (top3.length) insights.push(`<strong>Top blocks:</strong> ${top3.map((b) => `Block ${escapeHtml(b.key)} (${b.orders})`).join(", ")} — ${pctText(sumBy(top3, "orders"), list.length)} of deliveries.`);
+    const known = byCustomer.length;
+    const repeat = byCustomer.filter((c) => c.orders >= 2);
+    if (known) insights.push(`<strong>Repeat customers:</strong> ${repeat.length} of ${known} ordered 2+ times — ${pctText(sumBy(repeat, "salesCents"), sales)} of delivery sales.`);
+    if (waived.length) insights.push(`<strong>Free / reduced delivery:</strong> ${waived.length} orders, ${m(sumBy(waived, "waivedCents"))} below the normal charge.`);
+    if (commissionCents != null && charges > 0) insights.push(`<strong>Rider commission</strong> is ${pctText(commissionCents, charges)} of the delivery charges (net ${m(charges - commissionCents)}).`);
+    if (avgTime != null) insights.push(`<strong>Average delivery time:</strong> ${avgTime} min (order → delivered, ${timed.length} orders with a delivered time).`);
+  }
+  const prev = data.previous;
+  const compareHtml =
+    prev && !f.rider && !f.block && !f.type && !prev.orderCount
+      ? `<div class="dl-compare"><span class="muted">No delivery orders in the previous period (${escapeHtml(prev.from)} → ${escapeHtml(prev.to)}) to compare with.</span></div>`
+      : prev && !f.rider && !f.block && !f.type
+      ? `<div class="dl-compare"><span class="muted">Compared with ${escapeHtml(prev.from)} → ${escapeHtml(prev.to)}:</span>
+          <span>Orders ${changeHtml(list.length, prev.orderCount)}</span>
+          <span>Sales ${changeHtml(sales, prev.totalCents)}</span>
+          <span>Delivery charges ${changeHtml(charges, prev.chargeCents)}</span></div>`
+      : "";
+
+  // ---- tables
+  const maxDay = Math.max(0, ...byDay.map((d) => d.orders));
+  const dayRows = byDay.map((d) => {
+    const c = comm ? commByDay.get(d.key) || 0 : null;
+    return [escapeHtml(d.key), barCell(d.orders, maxDay, String(d.orders)), m(d.salesCents), m(d.chargeCents), c == null ? "—" : m(c), c == null ? "—" : m(d.chargeCents - c), avgMin(d)];
+  });
+  const riderRows = byRider.map((r) => {
+    const c = comm ? commByRider.get(r.key) || 0 : null;
+    return [`<strong>${escapeHtml(r.key)}</strong>`, String(r.orders), m(r.salesCents), m(r.chargeCents), c == null ? "—" : m(c), c == null ? "—" : m(r.chargeCents - c), avgMin(r)];
+  });
+  const cq = String(f.cq || "").trim().toLowerCase();
+  const custList = byCustomer.filter((c) => !cq || `${c.code} ${c.name} ${c.phone}`.toLowerCase().includes(cq));
+  const custShown = custList.slice(0, 200);
+  const custRows = custShown.map((c) => [
+    c.code ? `<span class="reports-cust-code">${escapeHtml(c.code)}</span>` : "—",
+    `<strong>${escapeHtml(c.name || "—")}</strong>`,
+    escapeHtml(c.phone || ""),
+    escapeHtml([...c.blocks].join(", ") || "—"),
+    String(c.orders),
+    m(c.salesCents),
+    m(c.chargeCents),
+    escapeHtml(c.last || ""),
   ]);
-  const riderRows = byRider.map((r) => [
-    `<strong>${escapeHtml(r.riderName)}</strong>`,
-    String(r.orderCount),
-    escapeHtml(formatMoney(r.deliveryChargeCents)),
-    escapeHtml(formatMoney(r.totalCents)),
-  ]);
-  const sumMix = (k) => mix.reduce((n, [, d]) => n + Number(d[k] || 0), 0);
-  $("panel-delivery-mix").innerHTML = `
-    <h2>Delivery mix</h2>
-    ${stdFilterRow(selectHtml("f-mix-rider", "Rider", [["", "All riders"], ...all.map((r) => [r.riderName, r.riderName])], f.rider || ""))}
-    ${stdCards([
-      ["Delivery share", `${data.deliverySharePct}%`],
-      ["Delivery orders", String(data.delivery.orderCount)],
-      ["Delivery fees", formatMoney(data.delivery.deliveryChargeCents)],
-      ["Non-delivery orders", String(data.nonDelivery.orderCount)],
-    ])}
-    ${stdTable(
-      ["Channel", "Orders", "Goods", "Delivery fee", "Total"],
-      mixRows,
-      ["Total", String(sumMix("orderCount")), escapeHtml(formatMoney(sumMix("goodsCents"))), escapeHtml(formatMoney(sumMix("deliveryChargeCents"))), escapeHtml(formatMoney(sumMix("totalCents")))]
+  const maxBlock = Math.max(0, ...byBlock.map((b) => b.orders));
+  const blockRows = byBlock.map((b) => {
+    const top = [...b.customers.entries()].sort((x, y) => y[1] - x[1])[0];
+    return [
+      `<strong>${escapeHtml(b.key === "—" ? "No block" : `Block ${b.key}`)}</strong>`,
+      barCell(b.orders, maxBlock, String(b.orders)),
+      pctText(b.orders, list.length),
+      m(b.salesCents),
+      m(b.chargeCents),
+      m(b.orders ? Math.round(b.chargeCents / b.orders) : 0),
+      String(b.customers.size),
+      top ? `${escapeHtml(top[0])} (${top[1]})` : "—",
+      avgMin(b),
+    ];
+  });
+  const maxHour = Math.max(0, ...busyHours.map((h) => h.orders));
+  const hourRows = busyHours.map((h) => [escapeHtml(hourLabel(h.key)), barCell(h.orders, maxHour, String(h.orders)), pctText(h.orders, list.length), m(h.salesCents), m(h.chargeCents), avgMin(h)]);
+  const order = [6, 0, 1, 2, 3, 4, 5]; // Sat first
+  const maxWd = Math.max(0, ...days.map((d) => d.orders));
+  const weekdayRows = order.map((d) => days[d]).map((d) => [escapeHtml(WEEKDAYS[d.key]), barCell(d.orders, maxWd, String(d.orders)), pctText(d.orders, list.length), m(d.salesCents), m(d.chargeCents), avgMin(d)]);
+  const tot = (rows) => ["Total", String(list.length)];
+
+  panel.innerHTML = `
+    <h2>Delivery</h2>
+    ${stdFilterRow(
+      selectHtml("f-dl-rider", "Rider", [["", "All riders"], ...riders.map((r) => [r, r]), ["__none", "Not assigned"]], f.rider || "") +
+        selectHtml("f-dl-block", "Block", [["", "All blocks"], ...blocks.map((b) => [b, `Block ${b}`])], f.block || "") +
+        (types.length > 1 ? selectHtml("f-dl-type", "Order type", [["", "All delivery types"], ...types.map((t) => [t, t])], f.type || "") : "")
     )}
-    <h3 class="reports-subhead">Delivery orders by rider</h3>
-    ${stdTable(
-      ["Rider", "Orders", "Delivery fee", "Total"],
+    ${stdCards([
+      ["Delivery orders", String(list.length)],
+      ["Delivery sales", formatMoney(sales)],
+      ["Delivery charges", formatMoney(charges)],
+      ["Avg charge / order", formatMoney(list.length ? Math.round(charges / list.length) : 0)],
+      ["Rider commission", commissionCents == null ? "—" : formatMoney(commissionCents)],
+      ["Net delivery income", commissionCents == null ? "—" : formatMoney(charges - commissionCents), commissionCents != null && charges - commissionCents < 0 ? "is-warn" : ""],
+      ["Share of total sales", f.rider || f.block || f.type ? "—" : pctText(sales, shopSales)],
+      ["Avg delivery time", avgTime == null ? "—" : `${avgTime} min`],
+    ])}
+    ${compareHtml}
+    ${insights.length ? `<div class="dl-insights"><h3 class="reports-subhead">Insights</h3><ul>${insights.map((t) => `<li>${t}</li>`).join("")}</ul></div>` : ""}
+    ${comm == null ? `<p class="muted dl-note">Rider commission is per rider per day, so it shows with the Rider filter only (not with Block / Order type).</p>` : ""}
+    ${stdDetails("delivery:day", "Day wise", `${byDay.length} days`, stdTable(
+      ["Date", "Orders", "Sales", "Charges", "Commission", "Net", "Avg time"],
+      dayRows,
+      [...tot(), m(sales), m(charges), commissionCents == null ? "—" : m(commissionCents), commissionCents == null ? "—" : m(charges - commissionCents), avgTime == null ? "—" : `${avgTime} min`]
+    ))}
+    ${stdDetails("delivery:rider", "Rider wise", `${byRider.length} riders`, stdTable(
+      ["Rider", "Orders", "Sales", "Charges", "Commission", "Net", "Avg time"],
       riderRows,
-      ["Total", String(sumBy(byRider, "orderCount")), escapeHtml(formatMoney(sumBy(byRider, "deliveryChargeCents"))), escapeHtml(formatMoney(sumBy(byRider, "totalCents")))]
-    )}`;
-  bindTabFilter("f-mix-rider", "delivery-mix", "rider", renderDeliveryMix);
+      [...tot(), m(sales), m(charges), commissionCents == null ? "—" : m(commissionCents), commissionCents == null ? "—" : m(charges - commissionCents), avgTime == null ? "—" : `${avgTime} min`]
+    ))}
+    ${stdDetails("delivery:customer", "Customer wise", `${byCustomer.length} customers`, `
+      <div class="dl-cust-search"><input id="f-dl-cq" type="search" placeholder="🔍 Search customer — name, phone or C-no." value="${escapeHtml(f.cq || "")}" autocomplete="off" /></div>
+      ${stdTable(
+        ["C-no.", "Name", "Phone", "Block", "Orders", "Sales", "Charges", "Last order"],
+        custRows,
+        [`Total · ${custList.length}`, "", "", "", String(sumBy(custList, "orders")), m(sumBy(custList, "salesCents")), m(sumBy(custList, "chargeCents")), ""]
+      )}
+      ${custList.length > custShown.length ? `<p class="muted">Showing the top ${custShown.length} of ${custList.length}. Search to find others.</p>` : ""}`)}
+    ${stdDetails("delivery:block", "Block wise", `${byBlock.length} blocks`, stdTable(
+      ["Block", "Orders", "Share", "Sales", "Charges", "Avg charge", "Customers", "Top customer", "Avg time"],
+      blockRows,
+      [...tot(), "100%", m(sales), m(charges), m(list.length ? Math.round(charges / list.length) : 0), String(byCustomer.length), "", avgTime == null ? "—" : `${avgTime} min`]
+    ))}
+    ${stdDetails("delivery:hour", "Time wise · by hour", `${busyHours.length} hours`, stdTable(
+      ["Hour", "Orders", "Share", "Sales", "Charges", "Avg time"],
+      hourRows,
+      [...tot(), "100%", m(sales), m(charges), avgTime == null ? "—" : `${avgTime} min`]
+    ))}
+    ${stdDetails("delivery:weekday", "Time wise · by weekday", "7 days", stdTable(
+      ["Day", "Orders", "Share", "Sales", "Charges", "Avg time"],
+      weekdayRows,
+      [...tot(), "100%", m(sales), m(charges), avgTime == null ? "—" : `${avgTime} min`]
+    ))}`;
+  bindTabFilter("f-dl-rider", "delivery", "rider", renderDelivery);
+  bindTabFilter("f-dl-block", "delivery", "block", renderDelivery);
+  bindTabFilter("f-dl-type", "delivery", "type", renderDelivery);
+  let timer = 0;
+  $("f-dl-cq")?.addEventListener("input", (e) => {
+    clearTimeout(timer);
+    const pos = e.target.selectionStart;
+    timer = setTimeout(() => {
+      tabFilter("delivery").cq = e.target.value;
+      renderDelivery();
+      const box = $("f-dl-cq");
+      box?.focus();
+      try { box?.setSelectionRange(pos, pos); } catch { /* search input */ }
+    }, 250);
+  });
+  bindStdDetails(panel);
 }
 
 function renderAll() {
@@ -1132,7 +1357,7 @@ function renderAll() {
   renderAudit();
   renderRiderCash();
   renderCommission();
-  renderDeliveryMix();
+  renderDelivery();
   setActiveTab(state.tab);
 }
 
@@ -1146,7 +1371,7 @@ function setActiveTab(tab) {
     "audit",
     "rider-cash",
     "commission",
-    "delivery-mix",
+    "delivery",
   ]);
   if (!isAdmin && adminOnly.has(tab)) tab = "daily";
   state.tab = tab;

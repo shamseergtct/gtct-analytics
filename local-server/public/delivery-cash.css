@@ -717,3 +717,50 @@
 #payment-history-panel[hidden] { display: none !important; }
 .cash-history-head-actions { display: flex; align-items: center; gap: 0.5rem; }
 .cash-history-close { min-height: 40px; white-space: nowrap; }
+
+/* ---- GTCT standard look (summary + bill details) ---- */
+.cash-heading { background:#fff; border:1px solid #e3e9f0; border-radius:14px; padding:14px 18px; }
+.cash-summary-table thead th { font-size:.7rem; letter-spacing:.05em; text-transform:uppercase; color:#5b6b7c; }
+.cash-summary-table td.num { font-variant-numeric:tabular-nums; }
+.cash-summary-table td.cash-due { color:#b54708; font-weight:800; }
+.cash-summary-table tr.cash-summary-total td { background:#f1f5fa; font-weight:800; border-top:2px solid #c9d6e4; }
+.cash-hidden-note { margin:0; padding:8px 16px 12px; font-size:.8rem; color:var(--muted); }
+.cash-hidden-note[hidden] { display:none; }
+.cash-std-shell { border:1px solid #dbe5f0; border-radius:12px; background:#fbfdff; padding:14px 16px; display:grid; gap:10px; }
+.cash-std-head { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.cash-std-head h3 { margin:0; font-size:1.05rem; color:#142033; }
+.cash-std-cards.reports-stat-grid { grid-template-columns:repeat(6, minmax(0, 1fr)); margin:0; }
+@media (max-width: 900px) { .cash-std-cards.reports-stat-grid { grid-template-columns:repeat(3, minmax(0, 1fr)); } }
+.cash-std-section { border:1px solid #e3e9f0; border-radius:12px; background:#fff; overflow:hidden; }
+.cash-std-section > summary { list-style:none; display:flex; justify-content:space-between; align-items:center; gap:10px; padding:.65rem .9rem; cursor:pointer; font-weight:800; color:#142033; }
+.cash-std-section > summary::-webkit-details-marker { display:none; }
+.cash-std-section > summary::after { content:"▸"; color:#0b539e; margin-left:.4rem; }
+.cash-std-section[open] > summary::after { content:"▾"; }
+.cash-std-section-sum { margin-left:auto; font-variant-numeric:tabular-nums; }
+.cash-std-section-sum.muted { color:var(--muted); font-weight:600; }
+.cash-std-section .reports-table-wrap { margin:0 .6rem .6rem; }
+.cash-std-table th.num, .cash-std-table td.num { text-align:right; }
+.cash-std-of { color:var(--muted); font-size:.75rem; }
+.cash-std-calc { margin-left:auto; width:min(420px,100%); box-sizing:border-box; border:1px solid #e3e9f0; border-radius:12px; padding:.7rem 1rem; background:#fff; }
+.cash-std-calc > div { display:flex; justify-content:space-between; gap:10px; padding:.18rem 0; font-variant-numeric:tabular-nums; }
+.cash-std-calc > div.is-total { border-top:2px solid #0c447c; margin-top:.35rem; padding-top:.45rem; font-size:1.12rem; color:#027a48; }
+/* The open-rider row clears padding for its own cell only; restore it for the bill tables inside. */
+.cash-detail-row > td { padding:12px 16px 16px !important; }
+.cash-detail-row .cash-std-table th,
+.cash-detail-row .cash-std-table td { padding:.55rem .75rem !important; border-top:1px solid #e8eef5 !important; background:transparent; }
+.cash-detail-row .cash-std-table thead th { background:#f4f7fb; }
+.cash-detail-row .cash-std-table tr.reports-total-row td { background:#f1f5fa; border-top:2px solid #c9d6e4 !important; }
+.cash-out-pill { display:inline-block; padding:.1rem .55rem; border-radius:999px; background:#fff4e5; color:#b54708; font-weight:800; font-size:.82rem; }
+.cash-std-section.is-out { border-color:#f5d9a8; }
+.cash-std-section.is-out > summary { background:#fffaf2; }
+.cash-std-out-note { margin:0 .9rem .7rem; font-size:.8rem; color:#8a5a12; }
+.cash-out-bar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:.5rem .9rem; border-top:1px solid #f5d9a8; border-bottom:1px solid #f5d9a8; background:#fffdf8; }
+.cash-out-all { display:inline-flex; align-items:center; gap:6px; font-weight:700; cursor:pointer; }
+.cash-out-count { color:#8a5a12; font-size:.85rem; margin-right:auto; }
+.cash-out-tick { width:36px; text-align:center !important; }
+.cash-std-section.is-out tbody tr:not(.reports-total-row) { cursor:pointer; }
+.cash-out-bar input, .cash-out-tick input { width:18px; height:18px; }
+.cash-pay-tag { display:inline-block; padding:.05rem .45rem; border-radius:999px; font-size:.72rem; font-weight:800; vertical-align:middle; }
+.cash-pay-tag.is-paid { background:#e6f1fb; color:#0c447c; }
+.cash-pay-tag.is-credit { background:#f1ebfb; color:#5b21b6; }
+.cash-pay-tag.is-part { background:#fff4e5; color:#b54708; }

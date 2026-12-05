@@ -2,6 +2,8 @@ import fs from "node:fs";
 import { getPaymentEditInfo, editOrderPayment } from "../services/paymentEdit.js";
 import { quickAddItems } from "../services/quickAdd.js";
 import { setOrderDiscount } from "../services/orderDiscount.js";
+import { callBackDelivery } from "../services/deliveryCallback.js";
+import { getInvoiceNumbering, updateInvoiceNumbering, findOrderByInvoiceSeq } from "../services/invoiceNumbering.js";
 import { getCustomerCredit, createCreditReceipt, cancelCreditReceipt, creditOpenByCustomer, listCreditCustomers, listRecentReceipts, printCreditReceipt } from "../services/creditReceipts.js";
 import http from "node:http";
 import https from "node:https";
@@ -1891,6 +1893,45 @@ export function createServer(config) {
         return;
       }
 
+      // Preparation centre switches (Menu Setup): Print on/off, Screen on/off. Admin only.
+      const stationSwitch = /^\/v1\/stations\/([^/]+)\/switches$/.exec(path);
+      if (method === "PATCH" && stationSwitch) {
+        const auth = requireAuth(req, res, config, ["admin"]);
+        if (!auth) return;
+        try {
+          const id = decodeURIComponent(stationSwitch[1]);
+          const before = getStation(id);
+          if (!before || !before.is_active || id === "station_cashier") {
+            sendJson(res, 404, { error: "Preparation center not found." });
+            return;
+          }
+          const body = await readBody(req);
+          const next = {
+            print: body?.printEnabled === undefined ? Number(before.print_enabled ?? 1) : body.printEnabled ? 1 : 0,
+            screen: body?.screenEnabled === undefined ? Number(before.screen_enabled ?? 1) : body.screenEnabled ? 1 : 0,
+          };
+          getDb()
+            .prepare(`UPDATE stations SET print_enabled = ?, screen_enabled = ?, updated_at = ? WHERE station_id = ?`)
+            .run(next.print, next.screen, new Date().toISOString(), id);
+          recordAudit({
+            actorRole: auth.role,
+            actorUserId: auth.userId || "",
+            action: "station.switches",
+            entityType: "station",
+            entityId: id,
+            detail: {
+              name: before.name,
+              before: { print: Number(before.print_enabled ?? 1), screen: Number(before.screen_enabled ?? 1) },
+              after: next,
+            },
+          });
+          sendJson(res, 200, { station: getStation(id) });
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       const stationDelete = /^\/v1\/stations\/([^/]+)$/.exec(path);
       if (method === "DELETE" && stationDelete) {
         const auth = requireAuth(req, res, config, ["admin"]);
@@ -2744,9 +2785,10 @@ export function createServer(config) {
         return;
       }
       if (path === '/v1/business-shift/open' && method === 'POST') {
-        const auth = requireAuth(req, res, config, ['admin']);
+        // Cashier or admin may open / close (change) the shift; reopening a closed one stays admin-only.
+        const auth = requireAuth(req, res, config, ['admin', 'cashier']);
         if (!auth) return;
-        if (!auth.userId) { sendJson(res, 403, { error: 'Admin login required.' }); return; }
+        if (!auth.userId) { sendJson(res, 403, { error: 'Cashier or admin login required.' }); return; }
         try {
           const body = await readBody(req);
           const shift = openBusinessShift(config.testTenantId, body.businessDate, auth);
@@ -2771,9 +2813,10 @@ export function createServer(config) {
         return;
       }
       if (path === '/v1/business-shift/close' && method === 'POST') {
-        const auth = requireAuth(req, res, config, ['admin']);
+        // Cashier or admin may open / close (change) the shift; reopening a closed one stays admin-only.
+        const auth = requireAuth(req, res, config, ['admin', 'cashier']);
         if (!auth) return;
-        if (!auth.userId) { sendJson(res, 403, { error: 'Admin login required.' }); return; }
+        if (!auth.userId) { sendJson(res, 403, { error: 'Cashier or admin login required.' }); return; }
         try {
           const body = await readBody(req);
           const shift = closeBusinessShift(config.testTenantId, body.shiftId, auth, body.confirm === true);
@@ -3198,6 +3241,54 @@ export function createServer(config) {
         return;
       }
 
+      // Invoice number setup (Shop Settings): read for everyone signed in, change = admin.
+      if (path === "/v1/shop-settings/invoice-number" && (method === "GET" || method === "PUT")) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        try {
+          if (method === "GET") sendJson(res, 200, getInvoiceNumbering(config.testTenantId));
+          else {
+            const body = await readBody(req);
+            sendJson(res, 200, updateInvoiceNumbering(config.testTenantId, body, { role: auth.role, userId: auth.userId }));
+          }
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+      // Scanned bill barcode → order id (running bill number).
+      const billCodeMatch = path.match(/^\/v1\/orders\/by-bill-code\/(\d{1,12})$/);
+      if (method === "GET" && billCodeMatch) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!(auth.role === "admin" || authAllows(auth, "sales.orders.view") || authAllows(auth, "sales.order.create"))) {
+          sendJson(res, 403, { error: "Sales permission required." });
+          return;
+        }
+        const orderId = findOrderByInvoiceSeq(config.testTenantId, billCodeMatch[1]);
+        if (!orderId) sendJson(res, 404, { error: `Bill ${billCodeMatch[1]} not found`, code: "BILL_NOT_FOUND" });
+        else sendJson(res, 200, { orderId });
+        return;
+      }
+
+      // Admin ↩ Call back on a delivery order: undo Delivered, or take it back from the rider.
+      const callbackMatch = path.match(/^\/v1\/orders\/([^/]+)\/delivery-callback$/);
+      if (method === "POST" && callbackMatch) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) {
+          sendJson(res, 403, { error: "Only an admin can call back an order.", code: "CALLBACK_FORBIDDEN" });
+          return;
+        }
+        try {
+          const body = await readBody(req);
+          sendJson(res, 200, callBackDelivery(config.testTenantId, decodeURIComponent(callbackMatch[1]), body, { role: auth.role, userId: auth.userId }));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       // Whole-bill discount on a saved order (order Details → 🏷 Discount). Admin + cashier.
       const discountMatch = path.match(/^\/v1\/orders\/([^/]+)\/discount$/);
       if (method === "POST" && discountMatch) {
@@ -3350,6 +3441,54 @@ export function createServer(config) {
         }catch(err){
           const safe=toPublicSettlementError(err);
           sendJson(res,safe.status||400,{error:safe.message,code:safe.code||'SETTLEMENT_ERROR'});
+        }
+        return;
+      }
+
+      // Rider cash page: orders still out with a rider (claimed, not delivered / cancelled). Read-only.
+      if (path === '/v1/delivery-riders/out-for-delivery' && method === 'GET') {
+        const auth = requireAuth(req,res,config,['admin','cashier']);
+        if (!auth || forbidUnless(auth,res,'sales.payment.receive')) return;
+        try {
+          const rows = getDb().prepare(
+            `SELECT o.order_id, o.order_number, o.token_number,
+                    COALESCE(NULLIF(o.business_date,''), substr(o.created_at,1,10)) AS business_date,
+                    o.total_cents, o.currency_code, o.currency_decimals, o.customer_name, o.block_number,
+                    o.created_at, c.driver_user_id, c.accepted_at, COALESCE(l.status,'PENDING') AS life_status,
+                    COALESCE(l.version,0) AS life_version,
+                    COALESCE((SELECT SUM(a.cash_cents + a.bank_cents) FROM order_payment_allocations a
+                              WHERE a.shop_id = o.tenant_id AND a.order_id = o.order_id), 0)
+                      + COALESCE((SELECT s.amount_cents FROM order_settlements s
+                                  WHERE s.shop_id = o.tenant_id AND s.order_id = o.order_id), 0) AS paid_cents,
+                    COALESCE((SELECT SUM(a.credit_cents) FROM order_payment_allocations a
+                              WHERE a.shop_id = o.tenant_id AND a.order_id = o.order_id), 0) AS credit_cents
+             FROM orders o
+             JOIN order_delivery_claims c ON c.shop_id = o.tenant_id AND c.order_id = o.order_id
+             LEFT JOIN delivery_order_lifecycle l ON l.shop_id = o.tenant_id AND l.order_id = o.order_id
+             WHERE o.tenant_id = ? AND o.is_test = 1 AND o.status = 'OPEN' AND o.fulfillment_behavior = 'DELIVERY'
+               AND COALESCE(l.status,'PENDING') IN ('PENDING','CANCEL_REQUESTED')
+             ORDER BY c.accepted_at`
+          ).all(config.testTenantId);
+          sendJson(res,200,{orders: rows.map((r) => ({
+            orderId: r.order_id,
+            orderNumber: r.order_number,
+            tokenNumber: r.token_number == null || r.token_number === '' ? null : Number(r.token_number),
+            businessDate: r.business_date || '',
+            amountMinor: Number(r.total_cents || 0),
+            currencyCode: r.currency_code || 'BHD',
+            currencyDecimals: r.currency_decimals == null ? 3 : Number(r.currency_decimals),
+            customerName: r.customer_name || '',
+            blockNumber: r.block_number || '',
+            riderUserId: r.driver_user_id,
+            assignedAt: r.accepted_at || null,
+            status: r.life_status,
+            version: Number(r.life_version || 0),
+            // Already settled at the shop before delivery (the rider has no cash for this part).
+            shopPaidMinor: Number(r.paid_cents || 0),
+            creditMinor: Number(r.credit_cents || 0),
+          }))});
+        } catch(err) {
+          sendJson(res,err.status || 400,{error:err.message});
         }
         return;
       }
@@ -3518,7 +3657,7 @@ export function createServer(config) {
             delete report.riderCash;
             delete report.riderDays;
             delete report.commission;
-            delete report.deliveryMix;
+            delete report.delivery;
           }
           sendJson(res, 200, { report });
         } catch (err) {

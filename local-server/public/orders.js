@@ -1,9 +1,9 @@
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=dc1";
+import { renderBoard } from "./orderBoard.js?v=cb2";
 import { openPaymentEdit } from "./paymentEdit.js?v=2";
 import { openQuickAdd } from "./quickAdd.js?v=2";
-import { openDiscount } from "./discount.js?v=1";
+import { openDiscount } from "./discount.js?v=2";
 registerPwa();
 
 const VIEW_KEY = "gtct.orders.view";
@@ -1304,7 +1304,8 @@ async function loadShift() {
   } else {
     $('shift-info').textContent = `No shift${result.json.requiresManualStart ? ' — open to take orders' : ''}`;
   }
-  const admin = state.role === 'admin';
+  // Cashier or admin may open / close the shift.
+  const admin = state.role === 'admin' || state.role === 'cashier';
   $('shift-actions').hidden = !admin;
   $('shift-close').hidden = !admin || !active;
   $('shift-open').hidden = !admin || Boolean(active);

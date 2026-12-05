@@ -313,8 +313,43 @@ function buildOpsAudit(db, shopId, filters) {
     discounts = [];
   }
 
+  // Delivery call-backs (admin undid Delivered, or took the order back from the rider).
+  let callbacks = [];
+  try {
+    callbacks = db
+      .prepare(
+        `SELECT cb.callback_id, cb.order_id, cb.kind, cb.rider_name, cb.from_status, cb.reason, cb.created_at,
+                o.order_number, o.token_number, o.customer_name, o.total_cents, o.block_number,
+                COALESCE(NULLIF(u.full_name, ''), u.username, cb.by_user_id) AS by_name
+         FROM delivery_callbacks cb
+         JOIN orders o ON o.order_id = cb.order_id
+         LEFT JOIN staff_users u ON u.user_id = cb.by_user_id
+         WHERE cb.shop_id = ? AND ${filters.shiftId ? "o.business_shift_id = ?" : "substr(cb.created_at, 1, 10) >= ? AND substr(cb.created_at, 1, 10) <= ?"}
+         ORDER BY cb.created_at DESC LIMIT 300`
+      )
+      .all(shopId, ...(filters.shiftId ? [filters.shiftId] : [filters.from, filters.to]))
+      .map((r) => ({
+        callbackId: r.callback_id,
+        orderId: r.order_id,
+        orderNumber: r.order_number,
+        tokenNumber: r.token_number == null || r.token_number === "" ? null : Number(r.token_number),
+        customerName: r.customer_name || "",
+        blockNumber: r.block_number || "",
+        totalCents: Number(r.total_cents || 0),
+        kind: r.kind,
+        riderName: r.rider_name || "",
+        fromStatus: r.from_status || "",
+        reason: r.reason || "",
+        at: r.created_at,
+        by: r.by_name || "",
+      }));
+  } catch {
+    callbacks = [];
+  }
+
   return {
     discounts,
+    callbacks,
     voidCount: voids.length,
     editCount: edits.length,
     voids,
@@ -506,70 +541,6 @@ function buildCommissionStatus(db, shopId, filters) {
       payableCents: rows.reduce((n, r) => n + r.payableCents, 0),
     },
     note: "Commission subledger only — accrued vs paid via rider net settlement. Not shop general ledger.",
-  };
-}
-
-function buildDeliverySalesMix(db, shopId, filters, orders) {
-  const delivery = {
-    orderCount: 0,
-    totalCents: 0,
-    goodsCents: 0,
-    taxCents: 0,
-    deliveryChargeCents: 0,
-  };
-  const nonDelivery = {
-    orderCount: 0,
-    totalCents: 0,
-    goodsCents: 0,
-    taxCents: 0,
-    deliveryChargeCents: 0,
-  };
-  for (const order of orders) {
-    const bucket =
-      String(order.fulfillment_behavior || "").toUpperCase() === "DELIVERY"
-        ? delivery
-        : nonDelivery;
-    bucket.orderCount += 1;
-    bucket.totalCents += Number(order.total_cents || 0);
-    bucket.goodsCents += Number(order.goods_cents || 0);
-    bucket.taxCents += Number(order.tax_cents || 0);
-    bucket.deliveryChargeCents += Number(order.delivery_charge_cents || 0);
-  }
-
-  const scope = orderScopeSql(filters);
-  const byRider = db
-    .prepare(
-      `SELECT c.driver_user_id AS rider_user_id,
-              COALESCE(NULLIF(u.full_name, ''), u.username, c.driver_user_id) AS rider_name,
-              COUNT(*) AS order_count,
-              SUM(o.total_cents) AS total_cents,
-              SUM(o.delivery_charge_cents) AS delivery_charge_cents
-       FROM orders o
-       INNER JOIN order_delivery_claims c
-         ON c.shop_id = o.tenant_id AND c.order_id = o.order_id
-       LEFT JOIN staff_users u ON u.shop_id = c.shop_id AND u.user_id = c.driver_user_id
-       WHERE ${scope.sql}
-         AND o.fulfillment_behavior = 'DELIVERY'
-       GROUP BY c.driver_user_id, rider_name
-       ORDER BY total_cents DESC, rider_name ASC`
-    )
-    .all(shopId, ...scope.params)
-    .map((r) => ({
-      riderUserId: r.rider_user_id,
-      riderName: r.rider_name,
-      orderCount: Number(r.order_count || 0),
-      totalCents: Number(r.total_cents || 0),
-      deliveryChargeCents: Number(r.delivery_charge_cents || 0),
-    }));
-
-  const allTotal = delivery.totalCents + nonDelivery.totalCents;
-  return {
-    delivery,
-    nonDelivery,
-    deliverySharePct:
-      allTotal > 0 ? Math.round((delivery.totalCents / allTotal) * 1000) / 10 : 0,
-    byRider,
-    note: "Delivery vs other fulfillment from TEST orders in range.",
   };
 }
 
@@ -862,6 +833,8 @@ export function getShopReports(shopId, query = {}, options = {}) {
   const db = getDb();
   const money = moneyMeta(shopId);
   const orders = listScopedOrders(db, shopId, filters);
+  const riderFilterId = String(query.riderId || "").trim();
+  const riderDays = buildRiderDays(db, shopId, filters, options.actor || null, riderFilterId);
 
   const dailyMap = new Map();
   const typeMap = new Map();
@@ -1314,10 +1287,122 @@ export function getShopReports(shopId, query = {}, options = {}) {
     hourly: buildHourlyHeat(orders, money.timezone || "UTC"),
     opsAudit: buildOpsAudit(db, shopId, filters),
     riderCash: buildRiderCashHandover(db, shopId, filters),
-    riderDays: buildRiderDays(db, shopId, filters, options.actor || null, String(query.riderId || "").trim()),
+    riderDays,
     commission: buildCommissionStatus(db, shopId, filters),
-    deliveryMix: buildDeliverySalesMix(db, shopId, filters, orders),
+    delivery: buildDeliveryReport(
+      db,
+      shopId,
+      filters,
+      money.timezone || "UTC",
+      riderFilterId ? buildRiderDays(db, shopId, filters, options.actor || null, "") : riderDays
+    ),
   };
+}
+
+/**
+ * Delivery tab: one compact row per delivery order (the page groups them by
+ * day / rider / customer / block / hour / weekday and applies filters),
+ * rider-day commission, and the previous period of the same length.
+ */
+function buildDeliveryReport(db, shopId, filters, timeZone, riderDays) {
+  const scope = orderScopeSql(filters);
+  let rows = [];
+  try {
+    rows = db
+      .prepare(
+        `SELECT o.order_id, o.order_number, o.token_number, ${orderDateExpr()} AS d, o.created_at,
+                o.total_cents, o.goods_cents, o.delivery_charge_cents, o.configured_delivery_cents,
+                o.delivery_fee_override, o.block_number, o.road_number, o.building_number,
+                o.order_type_name, o.order_type, o.customer_id, o.customer_name, o.customer_phone,
+                c.driver_user_id, l.status AS life_status, l.updated_at AS life_at,
+                sc.name AS cust_name, sc.phone AS cust_phone, sc.customer_no
+         FROM orders o
+         LEFT JOIN order_delivery_claims c ON c.shop_id = o.tenant_id AND c.order_id = o.order_id
+         LEFT JOIN delivery_order_lifecycle l ON l.shop_id = o.tenant_id AND l.order_id = o.order_id
+         LEFT JOIN shop_customers sc ON sc.shop_id = o.tenant_id AND sc.customer_id = o.customer_id
+         WHERE ${scope.sql} AND o.fulfillment_behavior = 'DELIVERY'
+         ORDER BY o.created_at`
+      )
+      .all(shopId, ...scope.params);
+  } catch {
+    rows = [];
+  }
+  const names = new Map();
+  try {
+    for (const r of db.prepare(`SELECT user_id, full_name, username FROM staff_users WHERE shop_id = ?`).all(shopId)) {
+      names.set(r.user_id, r.full_name || r.username || r.user_id);
+    }
+  } catch {
+    /* ignore */
+  }
+  const orders = rows.map((r) => {
+    const delivered = r.life_status === "DELIVERED";
+    let minutes = null;
+    if (delivered && r.life_at && r.created_at) {
+      const m = Math.round((Date.parse(r.life_at) - Date.parse(r.created_at)) / 60000);
+      if (Number.isFinite(m) && m >= 0 && m <= 24 * 60) minutes = m;
+    }
+    const configured = r.configured_delivery_cents == null ? null : Number(r.configured_delivery_cents);
+    const charge = Number(r.delivery_charge_cents || 0);
+    return {
+      orderId: r.order_id,
+      orderNumber: r.order_number,
+      tokenNumber: r.token_number == null || r.token_number === "" ? null : Number(r.token_number),
+      date: r.d || "",
+      hour: hourInZone(r.created_at, timeZone),
+      weekday: r.d ? new Date(`${r.d}T12:00:00Z`).getUTCDay() : null,
+      type: r.order_type_name || r.order_type || "",
+      totalCents: Number(r.total_cents || 0),
+      goodsCents: Number(r.goods_cents || 0),
+      chargeCents: charge,
+      // Free / reduced: charged less than the block's normal rate.
+      waivedCents: configured != null && configured > charge ? configured - charge : 0,
+      block: String(r.block_number || "").trim(),
+      customerId: r.customer_id || "",
+      customerCode: r.customer_no != null ? formatCustomerCode(r.customer_no) : "",
+      customerName: r.cust_name || r.customer_name || "",
+      customerPhone: r.cust_phone || r.customer_phone || "",
+      riderId: r.driver_user_id || "",
+      riderName: r.driver_user_id ? names.get(r.driver_user_id) || r.driver_user_id : "",
+      status: r.life_status || (r.driver_user_id ? "ASSIGNED" : "NOT ASSIGNED"),
+      minutes,
+    };
+  });
+
+  const commission = (riderDays?.rows || riderDays || [])
+    .filter((r) => r && !r.error && Number(r.commissionCents || 0) > 0)
+    .map((r) => ({
+      riderId: r.riderUserId,
+      riderName: r.riderName,
+      date: r.businessDate,
+      commissionCents: Number(r.commissionCents || 0),
+      pending: Boolean(r.commissionPending),
+    }));
+
+  // Previous period of the same length (date ranges only).
+  let previous = null;
+  if (!filters.shiftId && filters.from && filters.to) {
+    const from = new Date(`${filters.from}T12:00:00Z`);
+    const to = new Date(`${filters.to}T12:00:00Z`);
+    const days = Math.round((to - from) / 86400000) + 1;
+    if (days > 0 && days <= 400) {
+      const pTo = new Date(from.getTime() - 86400000).toISOString().slice(0, 10);
+      const pFrom = new Date(from.getTime() - days * 86400000).toISOString().slice(0, 10);
+      try {
+        const r = db
+          .prepare(
+            `SELECT COUNT(*) AS n, COALESCE(SUM(o.total_cents), 0) AS total, COALESCE(SUM(o.delivery_charge_cents), 0) AS charge
+             FROM orders o WHERE o.tenant_id = ? AND o.is_test = 1 AND o.status != 'VOID'
+               AND o.fulfillment_behavior = 'DELIVERY' AND ${orderDateExpr()} >= ? AND ${orderDateExpr()} <= ?`
+          )
+          .get(shopId, pFrom, pTo);
+        previous = { from: pFrom, to: pTo, orderCount: Number(r.n || 0), totalCents: Number(r.total || 0), chargeCents: Number(r.charge || 0) };
+      } catch {
+        previous = null;
+      }
+    }
+  }
+  return { orders, commission, previous };
 }
 
 

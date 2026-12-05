@@ -12,6 +12,7 @@ import {
   readOrderOperationalState,
 } from './orderOperationalState.js';
 import { countOrdersByType, getOrderRegisterDetail, listOrderRegister } from './orderRegister.js';
+import { readCallbackOptions } from './deliveryCallback.js';
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -156,7 +157,12 @@ function buildOrderMonitorList(shopId, query) {
 export function getOrderMonitorDetail(shopId, orderId) {
   const db = getDb();
   const row = orderRow(db, shopId, orderId);
-  return { ...getOrderRegisterDetail(shopId, orderId), ...readOrderOperationalState(db, shopId, row) };
+  return {
+    ...getOrderRegisterDetail(shopId, orderId),
+    ...readOrderOperationalState(db, shopId, row),
+    // Admin ↩ Call back (Details): what is allowed now.
+    deliveryCallback: readCallbackOptions(shopId, row?.order_id || orderId),
+  };
 }
 
 /** Requires server-authorized Admin/Cashier staff; caller checks permissions.

@@ -41,3 +41,6 @@
 .pe-row[hidden], .pc-change[hidden], .pe-hint[hidden] { display: none; }
 /* top bar button */
 .tt-find { display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; }
+.qf-scan-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 2147483000; background: #b42318; color: #fff; font-weight: 800; padding: 12px 18px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+.qf-scan-toast.is-ok { background: #067647; }
+.qf-scan-toast[hidden] { display: none; }

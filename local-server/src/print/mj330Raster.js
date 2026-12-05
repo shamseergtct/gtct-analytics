@@ -11,7 +11,7 @@ const printableDots = bytesPerRow * 8;
 const columns = 42; // Matches renderTicketText's 80 mm layout.
 
 // Code 39 patterns for numeric reference tokens (alternating bar/space widths).
-function referenceBarcode(token) {
+function referenceBarcode(token, height = 46) {
   const patterns = ['111221211','211211112','112211112','212211111','111221112',
     '211221111','112221111','111211212','211211211','112211211'];
   const symbols = ['121121211', ...Array.from(token, digit => patterns[Number(digit)]), '121121211'];
@@ -25,7 +25,7 @@ function referenceBarcode(token) {
       if (index % 2 === 0) row[x >> 3] |= 0x80 >> (x & 7);
     }
   }
-  return Buffer.concat([Buffer.from([29,118,48,0,bytesPerRow,0,46,0]), ...Array(46).fill(row)]);
+  return Buffer.concat([Buffer.from([29,118,48,0,bytesPerRow,0,height,0]), ...Array(height).fill(row)]);
 }
 
 // Characters the MJ330 font does not have: print a close ASCII form instead of
@@ -52,7 +52,16 @@ export function renderMj330Raster(rawText) {
   const text = mj330PrintableText(rawText);
   const bands = [];
   let previousWasToken = false;
-  for (const [index, source] of text.replace(/\r\n/g, '\n').split('\n').entries()) {
+  // Lines under "DELIVERY ADDRESS" (until the next ---- line) print bold and tall.
+  let inAddress = false;
+  for (const [index, rawSource] of text.replace(/\r\n/g, '\n').split('\n').entries()) {
+    // "Bill# 000407": barcode first, then "Bill 000407" centred under it.
+    const billBar = /^Bill# (\d{1,12})$/.exec(rawSource.trim());
+    // ~10 mm tall so handheld scanners read it at a glance.
+    if (billBar) bands.push(referenceBarcode(billBar[1], 80));
+    const source = billBar
+      ? `${' '.repeat(Math.max(0, Math.floor((columns - billBar[1].length - 5) / 2)))}Bill ${billBar[1]}`
+      : rawSource;
     // The invoice metadata row pairs its order number with the order type.
     // Embolden only the right-hand label, preserving the existing body size.
     const orderTypeRow = /^Order \S+\s{2,}(\S.*)$/.exec(source);
@@ -77,7 +86,10 @@ export function renderMj330Raster(rawText) {
       ? orderTotal[1] + orderTotal[2].padStart(Math.max(32 - orderTotal[1].length, orderTotal[2].length + 1))
       : largeTotal ? total[1] + total[2].padStart(32 - total[1].length)
       : prominent ? source.trim() : source;
-    const item = /^\d+\s+(?:×\s|.*\s\d+\.\d{3}$)/.test(line);
+    if (/^[-=]{6,}$/.test(trimmed)) inAddress = false;
+    const addressLine = inAddress && trimmed !== '';
+    if (trimmed === 'DELIVERY ADDRESS') inAddress = true;
+    const item = addressLine || /^\d+\s+(?:×\s|.*\s\d+\.\d{3}$)/.test(line);
     const pitch = prominent ? 18 : 13;
     const stride = prominent ? 3 : 2;
     const capacity = prominent ? Math.floor(printableDots / pitch) : columns;
@@ -98,14 +110,14 @@ export function renderMj330Raster(rawText) {
             if (masks[offset + y * stride + (x >> 3)] & (0x80 >> (x & 7))) {
               const dot = left + col * pitch + x;
               pixels[y * bytesPerRow + (dot >> 3)] |= 0x80 >> (dot & 7);
-              if (orderTypeStart >= 0 && start + col >= orderTypeStart && dot + 1 < printableDots) {
+              if (((orderTypeStart >= 0 && start + col >= orderTypeStart) || addressLine || trimmed === 'DELIVERY ADDRESS') && dot + 1 < printableDots) {
                 pixels[y * bytesPerRow + ((dot + 1) >> 3)] |= 0x80 >> ((dot + 1) & 7);
               }
             }
           }
         }
       }
-      if (/^ {8}\S/.test(line) && !/^Reference# /.test(line.trim())) {
+      if (/^ {8}\S/.test(line) && !/^Reference# /.test(line.trim()) && !billBar) {
         for (let col = 0; col < segment.trimEnd().length; col++) {
           if (!segment[col].trim()) continue;
           for (let x = 0; x < pitch; x++) {

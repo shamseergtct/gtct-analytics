@@ -8,7 +8,8 @@ import { openRiderAssign } from "./riderAssign.js?v=p2";
 import { openPaymentEdit } from "./paymentEdit.js?v=2";
 import { openPayCollect } from "./payCollect.js?v=2";
 import { openQuickAdd } from "./quickAdd.js?v=2";
-import { openDiscount } from "./discount.js?v=1";
+import { openDiscount } from "./discount.js?v=2";
+import { openCallback } from "./callback.js?v=1";
 import { openCreditReceipt } from "./creditReceipt.js?v=3";
 import { openVoidBill, canVoidOrder } from "./voidBill.js?v=1";
 
@@ -614,6 +615,28 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     order.deliveryBoyName &&
     ["admin", "cashier"].includes(ctx.session.role) &&
     (ctx.session.permissions || []).includes("sales.orders.view");
+  // Admin ↩ Call back: undo Delivered, or take the order back from the rider.
+  if (ctx.session.role === "admin" && order.deliveryCallback?.available && order.fulfillmentStatus !== "VOID") {
+    const cbBtn = node("button", "btn ghost board-detail-callback", "↩ Call back");
+    cbBtn.type = "button";
+    cbBtn.title = order.deliveryCallback.delivered ? "Undo Delivered, or take it back from the rider" : "Take the order back from the rider";
+    cbBtn.addEventListener("click", () => {
+      openCallback({
+        order,
+        api: ctx.api,
+        onDone: async (r) => {
+          if (dlg._reload) await dlg._reload();
+          if (ctx.onRefresh) await ctx.onRefresh();
+          flashFootNote(
+            dlg.querySelector(".board-detail-footer") || foot,
+            r.kind === "UNDO_DELIVERED" ? "Delivered removed — out for delivery again." : "Called back — ready to assign again.",
+            true
+          );
+        },
+      });
+    });
+    foot.append(cbBtn);
+  }
   const riderActs = riderActionState(order, ctx);
   if (riderActs.canAssign || riderActs.canChange) {
     const assignBtn = node(
@@ -1321,8 +1344,14 @@ function renderUnifiedCard(order, ctx) {
       const rider = node("div", "oc-line oc-rider");
       rider.append(node("i", "oc-ico", "🛵"));
       rider.append(node("span", "oc-ellipsis", `Rider: ${order.deliveryBoyName}`));
-      if (order.deliveryAssignedByShop) rider.append(node("span", "oc-by-shop", "by shop"));
       body.append(rider);
+      // Tags on their own line so the rider's name is never cut off.
+      if (order.deliveryAssignedByShop || order.deliveryDeliveredByShop) {
+        const tags = node("div", "oc-line oc-rider-tags");
+        if (order.deliveryAssignedByShop) tags.append(node("span", "oc-by-shop", "Assigned by shop"));
+        if (order.deliveryDeliveredByShop) tags.append(node("span", "oc-by-shop", "Delivered · by shop"));
+        body.append(tags);
+      }
     }
   }
 

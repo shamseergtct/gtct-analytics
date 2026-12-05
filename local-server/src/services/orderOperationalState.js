@@ -124,6 +124,8 @@ function computeOrderOperationalState(db, shopId, order) {
     deliveryRiderUserId: deliveryClaim?.driver_user_id || null,
     // Given to the rider from the POS (not taken in the rider app).
     deliveryAssignedByShop: Boolean(deliveryClaim?.assigned_by_user_id),
+    // Marked Delivered from the POS (cashier / admin), not by the rider.
+    deliveryDeliveredByShop: delivered && ['admin', 'cashier'].includes(String(deliveryLifecycle?.updatedByRole || '')),
     deliveryPaymentReport,
     deliverySplitReview,
     deliveryReleaseRequest,

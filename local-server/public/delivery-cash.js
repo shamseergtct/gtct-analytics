@@ -13,6 +13,12 @@ const $ = (id) => document.getElementById(id);
 let refreshBusy = false;
 let selectedRiderId = null; // No rider selected; no cash confirmation in overview.
 let expandedBoyId = null;
+// Orders still out with a rider (not delivered yet): shown, never counted in balances.
+let outOrders = [];
+function outFor(riderId) { return outOrders.filter((o) => o.riderUserId === riderId); }
+// Ticked "Pending delivery" bills (order ids) for "Mark delivered".
+const outPicked = new Set();
+let outMarkBusy = false;
 let snapshot = { riders: [], pending: [], history: [], deliveredBusinessDates: [], settlementDates: [] };
 const submissions = new Map(); // Preserve an uncertain network retry's submission ID.
 let shopDisplayName = 'Shop';
@@ -125,6 +131,7 @@ function mapPaymentBill(o, fallback = {}) {
     commissionMinor: Number.isSafeInteger(o.commissionMinor) ? o.commissionMinor : 0,
     settled: Boolean(o.settled ?? fallback.settled),
     customerName: o.customerName || '',
+    blockNumber: o.blockNumber || '',
     businessDate: o.businessDate || fallback.businessDate || '',
     currencyCode: o.currencyCode || fallback.currencyCode || 'BHD',
     currencyDecimals: o.currencyDecimals ?? fallback.currencyDecimals ?? 3,
@@ -414,8 +421,229 @@ function printRiderBills(riderId, bills, { businessDate = '', commissionMinor = 
     },
   });
 }
+function shortDay(d) {
+  const t = new Date(`${d}T12:00:00`);
+  return d && Number.isFinite(t.getTime()) ? t.toLocaleDateString([], { day: 'numeric', month: 'short' }) : d || '';
+}
+/**
+ * One bill can be part cash / part shop / part credit, so each part goes to
+ * its own list; the lists' subtotals add up to the bills' total.
+ */
+function settlementParts(bills) {
+  const parts = { collect: [], shop: [], credit: [], collected: [] };
+  for (const b of bills) {
+    const total = Number(b.amountMinor || b.orderTotalMinor || 0);
+    const cash = Number(b.cashWithRiderMinor || 0);
+    const shop = Number(b.shopPaidMinor || 0);
+    const credit = Number(b.creditMinor || 0);
+    if (cash > 0) parts[b.settled ? 'collected' : 'collect'].push({ bill: b, part: cash, total });
+    if (shop > 0) parts.shop.push({ bill: b, part: shop, total });
+    if (credit > 0) parts.credit.push({ bill: b, part: credit, total });
+    if (!cash && !shop && !credit) parts[b.settled ? 'collected' : 'collect'].push({ bill: b, part: total, total });
+  }
+  return parts;
+}
+function settlementSection(title, rows, dec, cc, { open = false, manyDays = false, subtotalLabel = '' } = {}) {
+  const sum = rows.reduce((n, r) => n + r.part, 0);
+  const det = document.createElement('details');
+  det.className = 'cash-std-section';
+  det.open = open && rows.length > 0;
+  const summary = document.createElement('summary');
+  summary.append(
+    element('span', 'cash-std-section-title', `${title} · ${rows.length} bill${rows.length === 1 ? '' : 's'}`),
+    element('span', `cash-std-section-sum${rows.length ? '' : ' muted'}`, moneyLabel(sum, dec, cc))
+  );
+  det.append(summary);
+  if (!rows.length) return det;
+  const wrap = element('div', 'reports-table-wrap');
+  const table = document.createElement('table');
+  table.className = 'reports-table cash-std-table';
+  const head = ['Bill no.', 'Token', ...(manyDays ? ['Date'] : []), 'Customer', 'Block', 'Amount'];
+  table.innerHTML = `<thead><tr>${head.map((h, i) => `<th${i === head.length - 1 ? ' class="num"' : ''}></th>`).join('')}</tr></thead><tbody></tbody>`;
+  table.querySelectorAll('th').forEach((th, i) => { th.textContent = head[i]; });
+  const tbody = table.querySelector('tbody');
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    const cells = [
+      r.bill.orderNumber || '—',
+      formatBillToken(r.bill.tokenNumber),
+      ...(manyDays ? [shortDay(r.bill.businessDate)] : []),
+      String(r.bill.customerName || '').trim() || '—',
+      r.bill.blockNumber || '—',
+    ];
+    for (const c of cells) tr.append(element('td', '', c));
+    const amt = element('td', 'num');
+    amt.append(element('span', '', moneyLabel(r.part, dec, cc)));
+    if (r.part !== r.total) amt.append(element('small', 'cash-std-of', ` of ${moneyLabel(r.total, dec, cc)}`));
+    tr.append(amt);
+    tbody.append(tr);
+  }
+  const tot = document.createElement('tr');
+  tot.className = 'reports-total-row';
+  const label = element('td', '');
+  label.append(element('strong', '', subtotalLabel || `Subtotal · ${title.replace(/^\S+\s/, '')}`));
+  tot.append(label);
+  for (let i = 1; i < head.length - 1; i += 1) tot.append(element('td', ''));
+  const sumCell = element('td', 'num');
+  sumCell.append(element('strong', '', moneyLabel(sum, dec, cc)));
+  tot.append(sumCell);
+  tbody.append(tot);
+  wrap.append(table);
+  det.append(wrap);
+  return det;
+}
+/** How a not-yet-delivered bill was already settled at the shop (null = rider collects all). */
+function outPayTag(o, dec, cc) {
+  const total = Number(o.amountMinor || 0);
+  const paid = Number(o.shopPaidMinor || 0);
+  const credit = Number(o.creditMinor || 0);
+  const settled = paid + credit;
+  if (settled <= 0) return null;
+  if (settled >= total) {
+    if (paid && credit) return { text: 'Paid + credit', tone: 'paid' };
+    return credit ? { text: 'Credit', tone: 'credit' } : { text: 'Paid', tone: 'paid' };
+  }
+  return { text: `Part paid · collect ${moneyLabel(total - settled, dec, cc)}`, tone: 'part' };
+}
+function pendingDeliverySection(outs, dec, cc, days) {
+  for (const id of [...outPicked]) if (!outOrders.some((o) => o.orderId === id)) outPicked.delete(id);
+  const markable = outs.filter((o) => o.status === 'PENDING');
+  const sum = outs.reduce((n, o) => n + Number(o.amountMinor || 0), 0);
+  const manyDays = new Set(outs.map((o) => o.businessDate)).size > 1 || !outs.every((o) => o.businessDate === days[0]);
+  const det = document.createElement('details');
+  det.className = 'cash-std-section is-out';
+  det.open = true;
+  const summary = document.createElement('summary');
+  summary.append(
+    element('span', 'cash-std-section-title', `🛵 Pending delivery · ${outs.length} bill${outs.length === 1 ? '' : 's'}`),
+    element('span', 'cash-std-section-sum', moneyLabel(sum, dec, cc))
+  );
+  det.append(summary);
+
+  // Tick bills → Mark delivered (same "Delivered" as the order card, one by one).
+  const bar = element('div', 'cash-out-bar');
+  const allLab = element('label', 'cash-out-all');
+  const all = document.createElement('input');
+  all.type = 'checkbox';
+  allLab.append(all, element('span', '', 'Select all'));
+  const count = element('span', 'cash-out-count', '');
+  const markBtn = element('button', 'btn primary small', '');
+  markBtn.type = 'button';
+  bar.append(allLab, count, markBtn);
+  det.append(bar);
+
+  const wrap = element('div', 'reports-table-wrap');
+  const table = document.createElement('table');
+  table.className = 'reports-table cash-std-table';
+  const head = ['', 'Bill no.', 'Token', ...(manyDays ? ['Date'] : []), 'Customer', 'Block', 'Amount'];
+  table.innerHTML = `<thead><tr>${head.map((h, i) => `<th${i === head.length - 1 ? ' class="num"' : i === 0 ? ' class="cash-out-tick"' : ''}></th>`).join('')}</tr></thead><tbody></tbody>`;
+  table.querySelectorAll('th').forEach((th, i) => { th.textContent = head[i]; });
+  const tbody = table.querySelector('tbody');
+  const boxes = [];
+  for (const o of outs) {
+    const tr = document.createElement('tr');
+    const tickTd = element('td', 'cash-out-tick');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = outPicked.has(o.orderId);
+    cb.disabled = o.status !== 'PENDING';
+    cb.setAttribute('aria-label', `Select ${o.orderNumber}`);
+    if (o.status !== 'PENDING') tickTd.title = 'Rider asked to cancel this order — review it on the Orders page.';
+    cb.addEventListener('change', () => {
+      if (cb.checked) outPicked.add(o.orderId);
+      else outPicked.delete(o.orderId);
+      paint();
+    });
+    tickTd.append(cb);
+    boxes.push([cb, o]);
+    tr.append(tickTd);
+    tr.addEventListener('click', (e) => {
+      if (e.target === cb || cb.disabled) return;
+      cb.checked = !cb.checked;
+      cb.dispatchEvent(new Event('change'));
+    });
+    const cells = [o.orderNumber || '—', formatBillToken(o.tokenNumber), ...(manyDays ? [shortDay(o.businessDate)] : []), String(o.customerName || '').trim() || '—', o.blockNumber || '—'];
+    for (const c of cells) tr.append(element('td', '', c));
+    const amt = element('td', 'num');
+    const tag = outPayTag(o, dec, cc);
+    if (tag) amt.append(element('span', `cash-pay-tag is-${tag.tone}`, tag.text), ' ');
+    amt.append(element('span', '', moneyLabel(Number(o.amountMinor || 0), dec, cc)));
+    if (o.status !== 'PENDING') amt.append(element('small', 'cash-std-of', ' · cancel asked'));
+    tr.append(amt);
+    tbody.append(tr);
+  }
+  const tot = document.createElement('tr');
+  tot.className = 'reports-total-row';
+  tot.append(element('td', ''));
+  const lab = element('td', '');
+  lab.append(element('strong', '', 'Subtotal · Pending delivery'));
+  tot.append(lab);
+  for (let i = 2; i < head.length - 1; i += 1) tot.append(element('td', ''));
+  const sumCell = element('td', 'num');
+  sumCell.append(element('strong', '', moneyLabel(sum, dec, cc)));
+  tot.append(sumCell);
+  tbody.append(tot);
+  wrap.append(table);
+  det.append(wrap);
+  det.append(element('p', 'cash-std-out-note', 'Still out with the rider — not counted in Balance to pay until marked Delivered.'));
+
+  function paint() {
+    const picked = markable.filter((o) => outPicked.has(o.orderId));
+    const pickedSum = picked.reduce((n, o) => n + Number(o.amountMinor || 0), 0);
+    all.checked = markable.length > 0 && picked.length === markable.length;
+    all.indeterminate = picked.length > 0 && picked.length < markable.length;
+    all.disabled = !markable.length || outMarkBusy;
+    count.textContent = picked.length ? `${picked.length} selected · ${moneyLabel(pickedSum, dec, cc)}` : 'Tick the bills the rider delivered';
+    markBtn.textContent = outMarkBusy ? 'Marking…' : `✓ Mark delivered${picked.length ? ` (${picked.length})` : ''}`;
+    markBtn.disabled = outMarkBusy || !picked.length;
+  }
+  all.addEventListener('change', () => {
+    for (const [cb, o] of boxes) {
+      if (cb.disabled) continue;
+      cb.checked = all.checked;
+      if (all.checked) outPicked.add(o.orderId);
+      else outPicked.delete(o.orderId);
+    }
+    paint();
+  });
+  markBtn.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const picked = markable.filter((o) => outPicked.has(o.orderId));
+    if (!picked.length) return;
+    const total = picked.reduce((n, o) => n + Number(o.amountMinor || 0), 0);
+    if (!window.confirm(`Mark ${picked.length} bill${picked.length === 1 ? '' : 's'} (${moneyLabel(total, dec, cc)}) as delivered by the shop?`)) return;
+    outMarkBusy = true;
+    paint();
+    let done = 0;
+    const failed = [];
+    for (const o of picked) {
+      const r = await api(`/v1/delivery-review/${encodeURIComponent(o.orderId)}/delivered`, 'POST', { expectedVersion: Number(o.version || 0) });
+      if (r.ok) {
+        done += 1;
+        outPicked.delete(o.orderId);
+      } else {
+        failed.push(`${o.orderNumber}: ${r.json?.error || 'failed'}`);
+      }
+    }
+    outMarkBusy = false;
+    await refresh(false);
+    notice(
+      failed.length
+        ? `${done} marked delivered. Not marked: ${failed.join(' · ')}`
+        : `✓ ${done} bill${done === 1 ? '' : 's'} marked delivered — now in this rider's bills (Cash to collect / Paid at shop / Credit)${
+            picked.some((o) => !dateInBatchRange(o.businessDate))
+              ? ` (on ${[...new Set(picked.map((o) => shortDay(o.businessDate)))].join(', ')} — choose those dates to collect)`
+              : ''
+          }.`,
+      failed.length ? 'bad' : 'good'
+    );
+  });
+  paint();
+  return det;
+}
 function renderBillDetails(riderId) {
-  const wrap = element('div', 'cash-bill-groups');
+  const wrap = element('div', 'cash-bill-groups reports-page');
   const bills = billsForRider(riderId);
   const rider = getRiders().find((r) => r.userId === riderId);
   const pending = pendingFor(riderId).filter((o) => dateInBatchRange(o.businessDate));
@@ -427,86 +655,24 @@ function renderBillDetails(riderId) {
   const sample = bills[0] || pending[0];
   const dec = sample?.currencyDecimals ?? overview?.currencyDecimals ?? 3;
   const cc = sample?.currencyCode || overview?.currencyCode || 'BHD';
-  const buckets = splitBillsByPayment(bills);
-  const billTotalMinor = bills.reduce((s, o) => s + Number(o.amountMinor || 0), 0);
+  const parts = settlementParts(bills);
+  const sumOf = (list) => list.reduce((n, r) => n + r.part, 0);
   const totalMinor = bills.length
-    ? billTotalMinor
-    : overview
-      ? Number(overview.totalDeliveredMinor || 0)
-      : 0;
-  const paidMinor = buckets.paid.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
-  const creditMinor = buckets.credit.reduce((s, b) => s + Number(b.amountMinor || 0), 0);
-  const pendingMinor = buckets.pending.reduce(
-    (s, b) => s + Number(b.cashWithRiderMinor || b.amountMinor || 0),
-    0
-  );
-  const shopPaid = bills.length
-    ? bills.reduce((s, o) => s + Number(o.shopPaidMinor || 0), 0)
-    : overview
-      ? Number(overview.directShopPaidMinor || 0)
-      : 0;
-  const credit = bills.length
-    ? bills.reduce((s, o) => s + Number(o.creditMinor || 0), 0)
-    : overview
-      ? Number(overview.customerCreditAllocatedMinor || 0)
-      : 0;
-  const commission =
-    Number.isSafeInteger(available?.amount) ? available.amount : 0;
-  const balance = pending.reduce((s, o) => s + Number(o.amountCents || 0), 0);
+    ? bills.reduce((s, o) => s + Number(o.amountMinor || 0), 0)
+    : overview ? Number(overview.totalDeliveredMinor || 0) : 0;
+  const shopMinor = sumOf(parts.shop);
+  const creditMinor = sumOf(parts.credit);
+  const collectedMinor = sumOf(parts.collected);
+  const collectMinor = bills.length ? sumOf(parts.collect) : pending.reduce((s, o) => s + Number(o.amountCents || 0), 0);
+  const commission = Number.isSafeInteger(available?.amount) ? available.amount : 0;
+  const balance = Math.max(0, collectMinor - commission);
+  const days = [...new Set(bills.map((b) => b.businessDate).filter(Boolean))].sort();
+  const dayText = days.length > 1 ? `${shortDay(days[0])} – ${shortDay(days[days.length - 1])}` : days[0] ? shortDay(days[0]) : '';
 
-  const shell = element('div', 'cash-expand-shell');
-  const shellHead = element('div', 'cash-expand-shell-head');
-  shellHead.append(
-    element('strong', '', rider?.fullName || 'Delivery Boy'),
-    element(
-      'span',
-      '',
-      `${bills.length || pending.length} bill${(bills.length || pending.length) === 1 ? '' : 's'} · ${moneyLabel(totalMinor, dec, cc)}`
-    )
-  );
-  shell.append(shellHead);
-
-  const groupsHost = element('div', 'cash-bill-groups-inner');
-  if (!bills.length) {
-    groupsHost.append(element('p', 'cash-empty', 'No delivery bills for this rider.'));
-  } else {
-    for (const [groupName, rows] of buildBillGroups(bills)) {
-      const groupTotal = rows.reduce((s, r) => s + Number(r.amountMinor || 0), 0);
-      const group = element('div', 'cash-bill-group');
-      const head = element('div', 'cash-bill-group-head');
-      head.append(
-        element('strong', '', groupName || 'Bills'),
-        element(
-          'span',
-          '',
-          `${rows.length} bill${rows.length === 1 ? '' : 's'} · ${moneyLabel(groupTotal, dec, cc)}`
-        )
-      );
-      group.append(head);
-      appendPaymentSections(group, rows, dec, cc);
-      groupsHost.append(group);
-    }
-  }
-  shell.append(groupsHost);
-
-  const foot = element('div', 'cash-expand-foot');
-  const metrics = [
-    ['Bills', String(bills.length || pending.length)],
-    ['Total Amount', moneyLabel(totalMinor, dec, cc)],
-    ['Paid', moneyLabel(paidMinor || shopPaid, dec, cc), 'shop'],
-    ['Credit', moneyLabel(creditMinor || credit, dec, cc), 'credit'],
-    ['Pending', moneyLabel(pendingMinor || balance, dec, cc), 'pay'],
-    ['Commission', moneyLabel(commission, dec, cc), 'comm'],
-  ];
-  for (const [label, value, tone] of metrics) {
-    const cell = element('div', `cash-expand-metric${tone ? ` is-${tone}` : ''}`);
-    cell.append(element('span', '', label), element('strong', '', value));
-    foot.append(cell);
-  }
-  shell.append(foot);
-
-  const actions = element('div', 'cash-expand-actions');
-  const printBtn = element('button', 'btn ghost small', 'Print');
+  const shell = element('div', 'cash-std-shell');
+  const head = element('div', 'cash-std-head');
+  head.append(element('h3', '', `${rider?.fullName || 'Delivery Boy'}${dayText ? ` · ${dayText}` : ''}`));
+  const printBtn = element('button', 'btn ghost small', '🖨 Print');
   printBtn.type = 'button';
   printBtn.disabled = !bills.length;
   printBtn.addEventListener('click', (e) => {
@@ -517,8 +683,51 @@ function renderBillDetails(riderId) {
       commissionMinor: commission,
     });
   });
-  actions.append(printBtn);
-  shell.append(actions);
+  head.append(printBtn);
+  shell.append(head);
+
+  const grid = element('div', 'reports-stat-grid cash-std-cards');
+  for (const [label, value, cls] of [
+    ['Bills', String(bills.length || pending.length)],
+    ['Total', moneyLabel(totalMinor, dec, cc)],
+    ['Shop paid', moneyLabel(shopMinor, dec, cc)],
+    ['Credit', moneyLabel(creditMinor, dec, cc)],
+    ['Commission', moneyLabel(commission, dec, cc)],
+    ['Balance to pay', moneyLabel(balance, dec, cc), balance > 0 ? 'is-warn' : ''],
+  ]) {
+    const cell = element('div', cls || '');
+    cell.append(element('span', '', label), element('strong', '', value));
+    grid.append(cell);
+  }
+  shell.append(grid);
+
+  const outs = outFor(riderId);
+  if (outs.length) shell.append(pendingDeliverySection(outs, dec, cc, days));
+  if (!bills.length) {
+    shell.append(element('p', 'cash-empty', outs.length ? 'No delivered bills to collect in this date range yet.' : 'No delivery bills for this rider in this date range.'));
+  } else {
+    const manyDays = days.length > 1;
+    shell.append(
+      settlementSection('💵 Cash to collect', parts.collect, dec, cc, { open: true, manyDays }),
+      settlementSection('🏪 Paid at shop', parts.shop, dec, cc, { open: true, manyDays }),
+      settlementSection('📒 Credit', parts.credit, dec, cc, { open: true, manyDays }),
+      settlementSection('✓ Already collected', parts.collected, dec, cc, { manyDays })
+    );
+  }
+
+  const calc = element('div', 'cash-std-calc');
+  const line = (k, v, cls = '') => {
+    const row = element('div', cls);
+    row.append(element('span', '', k), element(cls ? 'strong' : 'span', '', v));
+    calc.append(row);
+  };
+  line('Total bills', moneyLabel(totalMinor, dec, cc), 'is-first');
+  line('− Paid at shop', moneyLabel(shopMinor, dec, cc));
+  line('− Credit', moneyLabel(creditMinor, dec, cc));
+  if (collectedMinor > 0) line('− Already collected', moneyLabel(collectedMinor, dec, cc));
+  line('− Commission', moneyLabel(commission, dec, cc));
+  line('= Balance to pay', moneyLabel(balance, dec, cc), 'is-total');
+  shell.append(calc);
 
   wrap.append(shell);
   return wrap;
@@ -720,12 +929,16 @@ function showRiders() {
     body.replaceChildren();
     if (!matching.length) {
       const empty = document.createElement('tr');
-      empty.innerHTML = '<td colspan="7" class="cash-empty-cell">No delivery boys found.</td>';
+      empty.innerHTML = '<td colspan="9" class="cash-empty-cell">No delivery boys found.</td>';
       body.append(empty);
     } else {
+      const hiddenRiders = [];
+      const sumRow = { bills: 0, out: 0, total: 0, shop: 0, credit: 0, commission: 0, balance: 0, count: 0, dec: 3, cc: 'BHD' };
       for (const r of matching) {
         const pending = pendingFor(r.userId);
-        const pendingMinor = pending.reduce((sum, o) => sum + Number(o.amountCents || 0), 0);
+        const pendingMinor = pending
+          .filter((o) => dateInBatchRange(o.businessDate))
+          .reduce((sum, o) => sum + Number(o.amountCents || 0), 0);
         const sample = pending[0] || historyFor(r.userId)[0];
         const dayEntry = riderDaySummaries.get(r.userId) || null;
         const overview = dayEntry?.preview?.overview || (
@@ -737,15 +950,40 @@ function showRiders() {
         const expanded = expandedBoyId === r.userId;
         const dec = overview?.currencyDecimals ?? dayEntry?.preview?.currencyDecimals ?? sample?.currencyDecimals ?? 3;
         const cc = overview?.currencyCode || dayEntry?.preview?.currencyCode || sample?.currencyCode || 'BHD';
-        const totalMinor = overview
-          ? Number(overview.totalDeliveredMinor || 0)
-          : pendingMinor;
-        const shopPaidMinor = overview ? Number(overview.directShopPaidMinor || 0) : 0;
-        const creditMinor = overview ? Number(overview.customerCreditAllocatedMinor || 0) : 0;
+        // Same figures as the opened bill list (each bill split into cash / shop / credit).
+        const rBills = billsForRider(r.userId);
+        const rParts = rBills.length ? settlementParts(rBills) : null;
+        const partSum = (list) => list.reduce((n, x) => n + x.part, 0);
+        const totalMinor = rBills.length
+          ? rBills.reduce((n, b) => n + Number(b.amountMinor || 0), 0)
+          : overview ? Number(overview.totalDeliveredMinor || 0) : pendingMinor;
+        const shopPaidMinor = rParts ? partSum(rParts.shop) : overview ? Number(overview.directShopPaidMinor || 0) : 0;
+        const creditMinor = rParts ? partSum(rParts.credit) : overview ? Number(overview.customerCreditAllocatedMinor || 0) : 0;
         const commissionMinor = summaryCommissionMinor(dayEntry, r.userId);
-        const balanceMinor = Number.isSafeInteger(dayEntry?.preview?.grossMinor)
-          ? Number(dayEntry.preview.grossMinor)
-          : pendingMinor;
+        const grossMinor = rParts
+          ? partSum(rParts.collect)
+          : Number.isSafeInteger(dayEntry?.preview?.grossMinor)
+            ? Number(dayEntry.preview.grossMinor)
+            : pendingMinor;
+        // Balance to pay = cash still with the rider − commission.
+        const balanceMinor = Math.max(0, grossMinor - commissionMinor);
+        // Only bills inside the selected date range count here.
+        const billCount = rBills.length || pending.filter((o) => dateInBatchRange(o.businessDate)).length;
+        const outCount = outFor(r.userId).length;
+        if (!billCount && !totalMinor && !grossMinor && !outCount && !selected) {
+          hiddenRiders.push(r.fullName || 'Delivery Boy');
+          continue;
+        }
+        sumRow.bills += billCount;
+        sumRow.out += outCount;
+        sumRow.total += totalMinor;
+        sumRow.shop += shopPaidMinor;
+        sumRow.credit += creditMinor;
+        sumRow.commission += commissionMinor;
+        sumRow.balance += balanceMinor;
+        sumRow.dec = dec;
+        sumRow.cc = cc;
+        sumRow.count += 1;
         const tr = document.createElement('tr');
         tr.className = 'cash-summary-row';
         if (selected) tr.classList.add('is-selected');
@@ -757,13 +995,19 @@ function showRiders() {
           <td class="num"></td>
           <td class="num"></td>
           <td class="num"></td>
+          <td class="num"></td>
+          <td class="num"></td>
           <td class="chev"><span class="cash-chevron" aria-hidden="true">▾</span></td>`;
         tr.querySelector('.boy-name').textContent = r.fullName || 'Delivery Boy';
-        tr.children[1].textContent = moneyLabel(totalMinor, dec, cc);
-        tr.children[2].textContent = moneyLabel(shopPaidMinor, dec, cc);
-        tr.children[3].textContent = moneyLabel(creditMinor, dec, cc);
-        tr.children[4].textContent = moneyLabel(commissionMinor, dec, cc);
-        tr.children[5].textContent = moneyLabel(balanceMinor, dec, cc);
+        tr.children[1].textContent = String(billCount);
+        if (outCount) tr.children[2].append(element('span', 'cash-out-pill', `🛵 ${outCount}`));
+        else tr.children[2].textContent = '—';
+        tr.children[3].textContent = moneyLabel(totalMinor, dec, cc);
+        tr.children[4].textContent = moneyLabel(shopPaidMinor, dec, cc);
+        tr.children[5].textContent = moneyLabel(creditMinor, dec, cc);
+        tr.children[6].textContent = moneyLabel(commissionMinor, dec, cc);
+        tr.children[7].textContent = moneyLabel(balanceMinor, dec, cc);
+        if (balanceMinor > 0) tr.children[7].classList.add('cash-due');
         tr.addEventListener('click', (e) => {
           e.preventDefault();
           if (expandedBoyId === r.userId && selectedRiderId === r.userId) {
@@ -780,11 +1024,31 @@ function showRiders() {
           const detail = document.createElement('tr');
           detail.className = 'cash-detail-row';
           const td = document.createElement('td');
-          td.colSpan = 7;
+          td.colSpan = 9;
           td.append(renderBillDetails(r.userId));
           detail.append(td);
           body.append(detail);
         }
+      }
+      if (sumRow.count) {
+        const tr = document.createElement('tr');
+        tr.className = 'cash-summary-total';
+        const m = (v) => moneyLabel(v, sumRow.dec, sumRow.cc);
+        const cells = [`Total · ${sumRow.count} rider${sumRow.count === 1 ? '' : 's'}`, String(sumRow.bills), sumRow.out ? `🛵 ${sumRow.out}` : '—', m(sumRow.total), m(sumRow.shop), m(sumRow.credit), m(sumRow.commission), m(sumRow.balance), ''];
+        cells.forEach((c, i) => tr.append(element('td', i > 0 && i < 8 ? 'num' : '', c)));
+        body.append(tr);
+      } else {
+        const empty = document.createElement('tr');
+        empty.innerHTML = '<td colspan="9" class="cash-empty-cell">No delivery bills in this date range.</td>';
+        body.append(empty);
+      }
+      const note = $('cash-hidden-riders');
+      if (note) {
+        const msgs = [];
+        if (hiddenRiders.length) msgs.push(`Riders with no bills in this range (${hiddenRiders.join(', ')}) are hidden.`);
+        if (sumRow.out) msgs.push('🛵 Pending delivery = orders still out with the rider, not counted until marked Delivered.');
+        note.hidden = !msgs.length;
+        note.textContent = msgs.join(' ');
       }
     }
   }
@@ -943,7 +1207,11 @@ async function refresh(showMessage = true) {
   if (showMessage && refreshBtn) refreshBtn.textContent = '↻ Refreshing…';
   let refreshedOk = false;
   try {
-    const result = await api('/v1/delivery-cash-handovers');
+    const [result, outRes] = await Promise.all([
+      api('/v1/delivery-cash-handovers'),
+      api('/v1/delivery-riders/out-for-delivery'),
+    ]);
+    outOrders = outRes.ok && Array.isArray(outRes.json?.orders) ? outRes.json.orders : [];
     if (result.status === 401) { location.replace('/monitor.html'); return; }
     if (!result.ok) { notice(result.json.error || 'Cash handover access denied.', 'bad'); return; }
     if (!Array.isArray(result.json.pending) || !Array.isArray(result.json.history)) {
@@ -1795,7 +2063,7 @@ function updateCollectionFormMode() {
   const confirmBtn = $('batch-confirm');
   const cancelBtn = $('batch-cancel-edit');
   const editing = Boolean(tenderCorrection);
-  if (title) title.textContent = editing ? 'Edit collection' : 'New Collection';
+  if (title) title.textContent = editing ? 'Edit collection' : 'New collection';
   if (confirmBtn) confirmBtn.textContent = editing ? 'Save payment edit' : 'Save Collection';
   if (cancelBtn) cancelBtn.hidden = !editing;
   if ($('collect-rider')) $('collect-rider').disabled = editing || batchConfirmBusy;

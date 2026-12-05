@@ -8,7 +8,7 @@ import { registerPwa } from "./pwa.js";
 import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLineItems.js";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
 import { initDatePicker } from "./datePicker.js?v=2";
-import { openDiscount, discountCentsFor } from "./discount.js?v=1";
+import { openDiscount, discountCentsFor } from "./discount.js?v=2";
 const DEFAULT_MODIFIERS = ["Less", "More", "No", "Extra"];
 const DEFAULT_TARGETS = ["Sugar", "Sauce", "Onion", "Salt", "Ice", "Cheese"];
 
@@ -304,7 +304,8 @@ let reviewNumberTimer = null;
 let draftSyncSeq = 0;
 
 function shopSequenceValue(orderNumber) {
-  const match = /^TEST-UI-(\d{6})$/.exec(String(orderNumber || ""));
+  // Running number inside any invoice format (UI-000123, ABQ000409/26, old TEST-UI-000123).
+  const match = /(\d{4,})/.exec(String(orderNumber || "").replace(/^TEST-/, ""));
   return match ? Number(match[1]) : null;
 }
 
@@ -838,6 +839,8 @@ async function loadBusinessShift() {
   state.activeShift = active;
   state.shiftSuggestedDate = res.json?.suggestedBusinessDate || "";
   const isAdmin = state.role === "admin";
+  // Cashier or admin may open / close / change the shift.
+  const canShift = Boolean(state.staff) && (isAdmin || state.role === "cashier");
 
   const chip = $("shift-menu-btn");
   chip?.classList.remove("is-stale");
@@ -855,9 +858,9 @@ async function loadBusinessShift() {
       chip?.classList.add("is-stale");
       label.textContent = `Shift · ${active.businessDate} · open ${days} day${days === 1 ? "" : "s"}`;
       if (detail) {
-        detail.textContent += isAdmin
+        detail.textContent += canShift
           ? ` This shift has been open ${days} day${days === 1 ? "" : "s"}. Close it at the end of each day to keep the screens fast.`
-          : ` This shift has been open ${days} day${days === 1 ? "" : "s"}. Ask an admin to close it at the end of the day.`;
+          : ` This shift has been open ${days} day${days === 1 ? "" : "s"}. Ask a cashier or admin to close it at the end of the day.`;
       }
     }
   } else {
@@ -865,13 +868,13 @@ async function loadBusinessShift() {
     if (detail) {
       detail.textContent = res.json?.requiresManualStart
         ? "Open a shift to take orders. Reports use the shift business date."
-        : "No open shift yet. First sale can auto-open a TEST shift, or Admin can open one.";
+        : "No open shift yet. First sale can auto-open a TEST shift, or a cashier / admin can open one.";
     }
   }
 
-  if (openBtn) openBtn.hidden = !(isAdmin && !active);
-  if (closeBtn) closeBtn.hidden = !(isAdmin && active);
-  if (changeBtn) changeBtn.hidden = !(isAdmin && active);
+  if (openBtn) openBtn.hidden = !(canShift && !active);
+  if (closeBtn) closeBtn.hidden = !(canShift && active);
+  if (changeBtn) changeBtn.hidden = !(canShift && active);
 }
 
 function localTimeValue(date = new Date()) {
@@ -938,7 +941,8 @@ async function refreshShiftDateOptions() {
   const shifts = res.ok ? res.json?.dateShifts || [] : [];
   const closed = shifts.filter((s) => s.status === "CLOSED");
   // Most recent closed shift for this date (API returns opened_at DESC).
-  const reopenCandidate = closed[0] || null;
+  // Reopening a closed shift stays admin-only; a cashier always opens a new one.
+  const reopenCandidate = state.role === "admin" ? closed[0] || null : null;
 
   if (reopenCandidate) {
     state._shiftReopenId = reopenCandidate.shiftId;
@@ -965,7 +969,7 @@ async function refreshShiftDateOptions() {
 }
 
 function openShiftDialog(mode) {
-  if (state.role !== "admin") return;
+  if (!["admin", "cashier"].includes(state.role)) return;
   const dialog = $("shift-dialog");
   if (!dialog) return;
   state._shiftDialogMode = mode === "change" ? "change" : "open";
@@ -1008,7 +1012,7 @@ function openShiftDialog(mode) {
 }
 
 async function confirmShiftDialog() {
-  if (state.role !== "admin") return;
+  if (!["admin", "cashier"].includes(state.role)) return;
   const dateInput = $("shift-dialog-date");
   const timeInput = $("shift-dialog-time");
   const err = $("shift-dialog-error");
@@ -1107,7 +1111,7 @@ async function confirmShiftDialog() {
 }
 
 async function closeBusinessShiftFlow() {
-  if (state.role !== "admin" || !state.activeShift) return false;
+  if (!["admin", "cashier"].includes(state.role) || !state.activeShift) return false;
   const date = state.activeShift.businessDate;
   const ok = window.confirm(
     `Close shift ${date}?\n\nNew orders will be blocked until you open (or change to) another shift.\nSales already taken stay on ${date} in reports.\nThis does NOT settle cash or payments.`
@@ -6723,6 +6727,21 @@ function openAddressEditor(address) {
   $("addr-customer-name")?.focus();
 }
 
+/** Opens the address editor for the address on this delivery (customer editor if none is saved). */
+async function editCurrentDeliveryAddress() {
+  const f = state.fulfillment;
+  if (!f?.customerId) return;
+  if (!(state.addressBook || []).length) {
+    const res = await api(`/v1/customers/${encodeURIComponent(f.customerId)}`);
+    if (res.ok && res.json.customer?.customerId === f.customerId) {
+      state.addressBook = activeAddresses(res.json.customer);
+    }
+  }
+  const addr = (state.addressBook || []).find((row) => row.addressId === String(f.addressId || ""));
+  if (addr) openAddressEditor(addr);
+  else void openCustomerEditor();
+}
+
 async function openAddressPicker(mode) {
   const host = $("address-picker-list");
   if (!host) return;
@@ -7044,6 +7063,16 @@ function renderFulfillmentFields() {
       const next = !Boolean(state._deliveryDetailsExpanded);
       state._deliveryDetailsExpanded = next;
       renderFulfillmentFields();
+    });
+    // Double-click anywhere on the customer / address lines opens the address editor
+    // (the edit buttons can be pushed out of view when the customer name is long).
+    host.querySelectorAll(".cust-delivery-card .cust-delivery-row").forEach((row) => {
+      row.title = "Double-click to edit address";
+      row.addEventListener("dblclick", (event) => {
+        if (event.target.closest("button, a, input, select, textarea")) return;
+        window.getSelection?.()?.removeAllRanges?.();
+        void editCurrentDeliveryAddress();
+      });
     });
     const block = $("dl-block");
     $("dl-save-block")?.addEventListener("change", (event) => {

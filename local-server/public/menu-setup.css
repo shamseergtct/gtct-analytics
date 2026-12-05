@@ -1415,3 +1415,15 @@ body.item-editor-open {
   line-height: 22px;
   cursor: pointer;
 }
+
+/* Preparation centre switches: Print / Screen */
+.station-switches { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.station-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border: 1px solid #d7e0ea; border-radius: 999px; background: #fff; font-weight: 700; color: #5b6b7c; cursor: pointer; user-select: none; }
+.station-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.station-switch-track { position: relative; width: 34px; height: 20px; border-radius: 999px; background: #c9d3de; transition: background .15s; flex: 0 0 auto; }
+.station-switch-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+.station-switch.is-on { color: #0c447c; border-color: #9fc0e6; background: #f1f6fc; }
+.station-switch.is-on .station-switch-track { background: #2563b8; }
+.station-switch.is-on .station-switch-track::after { transform: translateX(14px); }
+.station-switch:focus-within { outline: 2px solid #378add; outline-offset: 2px; }
+.station-admin-row.is-off .station-admin-main strong { color: #8a96a6; }

@@ -529,10 +529,23 @@ function renderStationAdmin() {
     .map((s) => {
       const count = state.items.filter((it) => (it.stationIds || []).includes(s.station_id)).length;
       const isNew = state.highlightStation === s.station_id;
-      return `<div class="station-admin-row${isNew ? " is-new" : ""}" data-station-row="${escapeHtml(s.station_id)}">
+      const printOn = Number(s.print_enabled ?? 1) === 1;
+      const screenOn = Number(s.screen_enabled ?? 1) === 1;
+      const sw = (kind, on, icon, label) => `<label class="station-switch${on ? " is-on" : ""}" title="${label} ${on ? "on" : "off"}">
+          <input type="checkbox" data-station-switch="${kind}" data-station-id="${escapeHtml(s.station_id)}" ${on ? "checked" : ""} />
+          <span class="station-switch-track" aria-hidden="true"></span>
+          <span>${icon} ${label}</span>
+        </label>`;
+      return `<div class="station-admin-row${isNew ? " is-new" : ""}${!printOn && !screenOn ? " is-off" : ""}" data-station-row="${escapeHtml(s.station_id)}">
         <div class="station-admin-main">
           <strong>${escapeHtml(s.name)}</strong>
-          <span class="muted">${count ? `${count} item${count === 1 ? "" : "s"}` : "No items yet"}</span>
+          <span class="muted">${count ? `${count} item${count === 1 ? "" : "s"}` : "No items yet"}${
+            !printOn && !screenOn ? " · Print and screen off — items go to no kitchen" : !printOn ? " · No kitchen ticket" : !screenOn ? " · Not on the Prep screen" : ""
+          }</span>
+        </div>
+        <div class="station-switches">
+          ${sw("print", printOn, "🖨", "Print")}
+          ${sw("screen", screenOn, "🖥", "Screen")}
         </div>
         <button type="button" class="btn ghost small" data-station-rename="${escapeHtml(s.station_id)}">Rename</button>
         <button type="button" class="btn ghost small station-remove-btn" data-station-remove="${escapeHtml(s.station_id)}" ${count ? `title="Move its items to another center first"` : ""}>Remove</button>
@@ -2279,6 +2292,27 @@ function bindUi() {
       e.preventDefault();
       $("new-station-btn").click();
     }
+  });
+  $("station-admin-list")?.addEventListener("change", async (e) => {
+    const box = e.target.closest("[data-station-switch]");
+    if (!box) return;
+    const id = box.dataset.stationId;
+    const kind = box.dataset.stationSwitch;
+    const s = state.stations.find((x) => x.station_id === id);
+    box.disabled = true;
+    const res = await api(`/v1/stations/${encodeURIComponent(id)}/switches`, {
+      method: "PATCH",
+      body: JSON.stringify(kind === "print" ? { printEnabled: box.checked } : { screenEnabled: box.checked }),
+    });
+    box.disabled = false;
+    if (!res.ok) {
+      box.checked = !box.checked;
+      toast(res.status === 404 && !res.json?.error ? "Restart the POS server to use these switches." : res.json?.error || "Could not save.", true);
+      return;
+    }
+    await reloadStations();
+    renderStationAdmin();
+    toast(`✓ ${s?.name || "Center"}: ${kind === "print" ? "printing" : "screen"} ${box.checked ? "on" : "off"}.`);
   });
   $("station-admin-list")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-station-rename]");

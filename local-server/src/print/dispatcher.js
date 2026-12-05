@@ -378,6 +378,16 @@ export function requestReprint(jobId) {
     );
   }
 
+  if (job.job_type === "KITCHEN" && job.station_id) {
+    const st = db.prepare(`SELECT name, print_enabled FROM stations WHERE station_id = ?`).get(job.station_id);
+    if (st && Number(st.print_enabled ?? 1) === 0) {
+      throw Object.assign(
+        new Error(`Printing is switched off for ${st.name || "this preparation center"} (Menu Setup → Preparation Centers).`),
+        { status: 409, code: "STATION_PRINT_OFF" }
+      );
+    }
+  }
+
   let payload = JSON.parse(job.payload_snapshot);
   if (job.job_type === "CASHIER") {
     // Credit payment receipts are not rebuildable from the order — keep the saved copy.

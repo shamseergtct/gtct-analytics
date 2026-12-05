@@ -120,7 +120,7 @@ export function assertOrderShiftOpenForEdit(db, shopId, order) {
 }
 
 export function openBusinessShift(shopId, requestedDate, actor) {
-  if (!actor?.userId || actor.role !== 'admin') fail(403, 'Admin required.', 'SHIFT_ADMIN_REQUIRED');
+  if (!actor?.userId || !['admin', 'cashier'].includes(actor.role)) fail(403, 'Cashier or admin required.', 'SHIFT_ADMIN_REQUIRED');
   const date = requireValidDate(requestedDate || shopDate(shopId));
   const db = getDb();
   return db.transaction(() => {
@@ -169,7 +169,7 @@ export function reopenBusinessShift(shopId, shiftId, actor) {
 }
 
 export function closeBusinessShift(shopId, shiftId, actor, confirm) {
-  if (!actor?.userId || actor.role !== 'admin') fail(403, 'Admin required.', 'SHIFT_ADMIN_REQUIRED');
+  if (!actor?.userId || !['admin', 'cashier'].includes(actor.role)) fail(403, 'Cashier or admin required.', 'SHIFT_ADMIN_REQUIRED');
   if (confirm !== true) fail(400, 'Explicit confirmation required. No shift was closed.', 'SHIFT_CONFIRM_REQUIRED');
   const db = getDb();
   return db.transaction(() => {

@@ -1,4 +1,5 @@
 import { getDb } from "../db/db.js";
+import { invoiceSeqOf } from "./invoiceNumbering.js";
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { loadConfig } from "../config.js";
@@ -317,6 +318,8 @@ export function enqueuePrintJobsForOrder(orderId, ticketRevision, config, option
     for (const [stationId, stationLines] of byStation.entries()) {
       if (!stationChanged(stationId)) continue;
       const station = stationStmt.get(stationId);
+      // Menu Setup → Preparation Centers: Print switched off = no kitchen ticket.
+      if (station && Number(station.print_enabled ?? 1) === 0) continue;
       const printer = stationPrinter(db, stationId);
       const prevStationLines = previousByStation.get(stationId) || [];
       const removedItems = orderEdited
@@ -448,6 +451,7 @@ export function enqueuePrintJobsForOrder(orderId, ticketRevision, config, option
       for (const [stationId, oldLines] of previousByStation.entries()) {
         if (byStation.has(stationId) || !stationChanged(stationId)) continue;
         const station = stationStmt.get(stationId);
+        if (station && Number(station.print_enabled ?? 1) === 0) continue;
         const printer = stationPrinter(db, stationId) || stationPrinter(db, "station_cashier");
         if (!printer) continue;
         const removedItems = removedTicketLines(oldLines, []);
@@ -621,6 +625,8 @@ function buildCashierPayload(ctx) {
     netCents: Number(order.net_cents ?? order.total_cents ?? 0),
     taxCents: Number(order.tax_cents || 0),
     ...discountFields(order),
+    // Running bill number for the barcode (works whatever prefix / suffix is set).
+    invoiceSeq: invoiceSeqOf(order),
     taxEnabled: Boolean(order.tax_enabled),
     taxMode: order.tax_mode || "",
     taxRateBps: Number(order.tax_rate_bps || 0),

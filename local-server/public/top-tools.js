@@ -43,7 +43,7 @@
 
   /** Find order: one search for any order (token / invoice / customer / building). F2 opens it. */
   function openFind() {
-    import("/quickFind.js?v=9")
+    import("/quickFind.js?v=15")
       .then((m) => m.openQuickFind())
       .catch(() => window.alert("Find order could not load. Refresh the page."));
   }
@@ -65,6 +65,58 @@
         openFind();
       }
     });
+    bindBarcodeScanner();
+  }
+
+  /**
+   * Barcode scanner (keyboard mode): digits arrive a few ms apart and end with
+   * Enter. A person typing is much slower, so only a fast burst counts. The
+   * scanned digits are taken back out of whatever box had the cursor.
+   */
+  function bindBarcodeScanner() {
+    const GAP_MS = 45; // scanners type ~5–20 ms per key; people 100 ms+
+    let buf = "";
+    let lastAt = 0;
+    let target = null;
+    let before = null;
+    document.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const now = performance.now();
+        const gap = now - lastAt;
+        lastAt = now;
+        if (e.key === "Enter") {
+          const code = buf;
+          buf = "";
+          if (/^\d{4,12}$/.test(code) && gap < GAP_MS * 3) {
+            e.preventDefault();
+            e.stopPropagation();
+            // Take the scanned digits back out of the box that had the cursor.
+            if (target && before != null && "value" in target && String(target.value).endsWith(code)) {
+              target.value = before;
+              target.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            import("/quickFind.js?v=15")
+              .then((m) => m.openBillByCode(code))
+              .catch(() => {});
+          }
+          return;
+        }
+        if (!/^\d$/.test(e.key)) {
+          buf = "";
+          return;
+        }
+        if (!buf || gap > GAP_MS) {
+          // First digit of a possible scan: remember the box and its text before it.
+          buf = "";
+          target = document.activeElement;
+          before = target && "value" in target ? String(target.value) : null;
+        }
+        buf += e.key;
+      },
+      true
+    );
   }
 
   function buildTools() {

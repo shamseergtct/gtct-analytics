@@ -1071,3 +1071,5 @@
 .ra-order-chip.is-on .ra-chip-block { color: #185fa5; }
 .ra-print.is-off { opacity: .5; }
 .ra-print.is-off input { cursor: not-allowed; }
+.oc-rider-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.oc-rider-tags .oc-by-shop { margin-left: 0; }

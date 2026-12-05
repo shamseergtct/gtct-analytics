@@ -24,7 +24,7 @@ function ensureDialog() {
   if (![...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => /paymentEdit\.css/.test(l.href))) {
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = "/paymentEdit.css?v=7";
+    link.href = "/paymentEdit.css?v=8";
     document.head.append(link);
   }
   let dlg = document.getElementById("discount-dialog");

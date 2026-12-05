@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { formatInvoiceNumber, getInvoiceNumbering, isInvoicePreviewNumber } from "./invoiceNumbering.js";
 import { getDb } from "../db/db.js";
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
@@ -31,8 +32,9 @@ function existingOrderResult(db, order) {
   return { order, jobs, created: false };
 }
 
-function formatShopOrderNumber(sequence) {
-  return `TEST-UI-${String(sequence).padStart(6, "0")}`;
+/** Bill number from the running number and the Shop Settings invoice setup. */
+function formatShopOrderNumber(sequence, shopId) {
+  return formatInvoiceNumber(sequence, getInvoiceNumbering(shopId));
 }
 
 function nextShopOrderNumber(db, shopId) {
@@ -48,11 +50,14 @@ function nextShopOrderNumber(db, shopId) {
        RETURNING last_number`
     )
     .get(shopId);
-  return formatShopOrderNumber(row.last_number);
+  return { number: formatShopOrderNumber(row.last_number, shopId), seq: Number(row.last_number) };
 }
 
-function isShopSequencePreview(orderNumber) {
-  return /^TEST-UI-\d{6}$/.test(String(orderNumber || ""));
+function isShopSequencePreview(orderNumber, shopId) {
+  // The Sales screen's offline stand-in (TEST-UI-<time>-<random>) is never a real
+  // bill number: give the order the next running number instead.
+  if (/^TEST-UI-[0-9a-z]+-[0-9a-z]{6,}$/i.test(String(orderNumber || ""))) return true;
+  return isInvoicePreviewNumber(orderNumber, getInvoiceNumbering(shopId));
 }
 
 export function peekNextOrderNumber(shopId) {
@@ -64,12 +69,12 @@ export function peekNextOrderNumber(shopId) {
   const row = db
     .prepare(`SELECT last_number FROM shop_order_counters WHERE shop_id = ?`)
     .get(shopId);
-  return formatShopOrderNumber(Number(row?.last_number || 0) + 1);
+  return formatShopOrderNumber(Number(row?.last_number || 0) + 1, shopId);
 }
 
 export function allocateOrderNumber(shopId) {
   const db = getDb();
-  return db.transaction(() => nextShopOrderNumber(db, shopId))();
+  return db.transaction(() => nextShopOrderNumber(db, shopId).number)();
 }
 
 function normalizeSubmissionId(value) {
@@ -270,6 +275,7 @@ export function createTestOrder(
       const replaceId = String(input.orderId || "").trim();
       let replacing = null;
       let shiftIdentity = null;
+      let invoiceSeq = null;
       if (replaceId) {
         replacing = db
           .prepare(`SELECT * FROM orders WHERE order_id = ? AND tenant_id = ?`)
@@ -285,10 +291,12 @@ export function createTestOrder(
         orderNumber = replacing.order_number;
       } else {
         const taken = orderNumber ? orderByNumber(db, tenantId, orderNumber) : null;
-        const preview = isShopSequencePreview(orderNumber);
+        const preview = isShopSequencePreview(orderNumber, tenantId);
         if (!orderNumber || preview || taken) {
           if (taken && !taken.submission_id && !preview) throw historicalNumberUsed();
-          orderNumber = nextShopOrderNumber(db, tenantId);
+          const next = nextShopOrderNumber(db, tenantId);
+          orderNumber = next.number;
+          invoiceSeq = next.seq;
         }
         // Token belongs to the active business shift; invoice/order_number stays shop-wide.
         shiftIdentity = allocateTokenInOrderTransaction(db, tenantId, userId);
@@ -337,8 +345,8 @@ export function createTestOrder(
           `INSERT INTO orders (
             order_id, tenant_id, order_number, order_type, destination,
             status, is_test, total_cents, created_at, updated_at,
-            submission_id, submission_fingerprint, business_shift_id, business_date, token_number
-          ) VALUES (?, ?, ?, ?, ?, 'OPEN', 1, 0, ?, ?, ?, ?, ?, ?, ?)`
+            submission_id, submission_fingerprint, business_shift_id, business_date, token_number, invoice_seq
+          ) VALUES (?, ?, ?, ?, ?, 'OPEN', 1, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           orderId,
           tenantId,
@@ -351,7 +359,8 @@ export function createTestOrder(
           fingerprint || null,
           shiftIdentity.shiftId,
           shiftIdentity.businessDate,
-          shiftIdentity.tokenNumber
+          shiftIdentity.tokenNumber,
+          invoiceSeq
         );
       }
 

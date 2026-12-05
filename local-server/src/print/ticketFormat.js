@@ -616,8 +616,21 @@ export function renderCashierReceipt(payload, options = {}) {
   } else if (!payload.taxEnabled) {
     lines.push(center("NO TAXES / PAYMENTS", width));
   }
+  // Bill barcode (scan to open the bill). MJ330 printers draw "Bill# n" as a
+  // barcode with the number under it; plain-text printers print the line.
+  const billCode = Number(payload.invoiceSeq) > 0
+    ? String(Number(payload.invoiceSeq)).padStart(6, "0")
+    : billBarcodeValue(payload.orderNumber);
+  if (billCode) lines.push(`Bill# ${billCode}`);
   lines.push("");
   return lines.join("\n");
+}
+
+/** Digits printed in the bill barcode: the bill number's number part (TEST-UI-000407 → 000407). */
+export function billBarcodeValue(orderNumber) {
+  // Only old TEST-UI-000123 numbers: newer bills carry their running number (invoiceSeq).
+  const m = /^TEST-UI-(\d{1,12})$/.exec(String(orderNumber || "").trim());
+  return m ? m[1] : "";
 }
 
 export function renderTicketText(jobType, payload, options = {}) {
