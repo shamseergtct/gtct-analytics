@@ -597,6 +597,63 @@ exports.requestReleaseRestaurantDeliveryOrder = onCall(
   }
 );
 
+/**
+ * Rider marked an order delivered by mistake: asks the shop to undo it.
+ * The POS cashier allows or refuses through the bridge; on allow the POS
+ * reopens the order (posCallbackId) so it is out for delivery again with him.
+ */
+exports.requestUndoDeliveredRestaurantDeliveryOrder = onCall(
+  { region: "asia-south1" },
+  async (request) => {
+    const orderDocId = String(request.data?.orderDocId || "").trim();
+    const reason = String(request.data?.reason || "").replace(/[\x00-\x1f]/g, " ").trim().slice(0, 200);
+    if (!orderDocId) {
+      throw new HttpsError("invalid-argument", "orderDocId is required.");
+    }
+    if (reason.length < 3) {
+      throw new HttpsError("invalid-argument", "Give a reason for the shop.");
+    }
+    const ref = db.collection(RESTAURANT_DELIVERY_ORDERS).doc(orderDocId);
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw new HttpsError("not-found", "Order not found.");
+      const order = snap.data() || {};
+      const actor = await assertDeliveryBoyCaller(request, order.clientId);
+      if (order.claimedByDeliveryBoyId !== actor.deliveryBoyId) {
+        throw new HttpsError("permission-denied", "Not your delivery.");
+      }
+      const delivered =
+        String(order.status || "").toUpperCase() === "DELIVERED" ||
+        String(order.deliveryLifecycle?.status || "").toUpperCase() === "DELIVERED";
+      if (!delivered) {
+        throw new HttpsError("failed-precondition", "Only a delivered order can be undone.");
+      }
+      if (Number(order.shopPayment?.riderCashCents || 0) > 0) {
+        throw new HttpsError("failed-precondition", "Your cash for this bill was already handed over. Ask the shop.");
+      }
+      if (order.undoRequest?.status === "PENDING") {
+        return { alreadyRequested: true, requestId: order.undoRequest.requestId };
+      }
+      const now = Date.now();
+      const requestId = `${now}_${Math.random().toString(36).slice(2, 10)}`;
+      tx.update(ref, {
+        undoRequest: {
+          status: "PENDING",
+          requestId,
+          reason,
+          deliveryBoyId: actor.deliveryBoyId,
+          deliveryBoyName: actor.deliveryBoyName,
+          requestedAt: now,
+        },
+        localUndoApplied: false,
+        updatedAt: now,
+      });
+      return { alreadyRequested: false, requestId };
+    });
+    return { ok: true, ...result };
+  }
+);
+
 exports.reportRestaurantDeliveryPayment = onCall(
   { region: "asia-south1" },
   async (request) => {
@@ -882,6 +939,33 @@ exports.restaurantDeliveryBridge = onRequest(
         }
       });
       releaseDecided.push(requestId);
+    }
+
+    // POS answers to rider "undo delivered" requests. On allow the POS also sends
+    // a call-back id with the order, which reopens it for the same rider.
+    const undoDecided = [];
+    for (const d of (Array.isArray(body.undoDecisions) ? body.undoDecisions : []).slice(0, 100)) {
+      const requestId = String(d?.requestId || "");
+      const decision = String(d?.decision || "").toUpperCase();
+      const localOrderId = String(d?.localOrderId || "").trim();
+      let id = String(d?.id || "");
+      if (!requestId || !["APPROVED", "REJECTED"].includes(decision)) continue;
+      if (!id && localOrderId) id = `${clientId}_${localOrderId}`;
+      if (!id || !id.startsWith(`${clientId}_`) || !ownAckId(id)) continue;
+      const ref = db.collection(RESTAURANT_DELIVERY_ORDERS).doc(id);
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return;
+        const o = snap.data() || {};
+        const ur = o.undoRequest;
+        if (!ur || ur.requestId !== requestId || ur.status !== "PENDING") return;
+        tx.update(ref, {
+          undoRequest: { ...ur, status: decision, note: String(d.note || "").slice(0, 200), decidedAt: now },
+          localUndoApplied: true,
+          updatedAt: now,
+        });
+      });
+      undoDecided.push(requestId);
     }
 
     // Stable compare so unchanged POS publishes do not rewrite Firestore every
@@ -1226,6 +1310,9 @@ exports.restaurantDeliveryBridge = onRequest(
     const pendingReleases = clientOrders.filter(
       (row) => row.releaseRequest?.status === "PENDING" && row.localReleaseApplied === false
     );
+    const pendingUndos = clientOrders.filter(
+      (row) => row.undoRequest?.status === "PENDING" && row.localUndoApplied === false
+    );
 
     for (const id of (Array.isArray(body.ackClaimIds) ? body.ackClaimIds : []).filter(ownAckId)) {
       const ref = db.collection(RESTAURANT_DELIVERY_ORDERS).doc(String(id));
@@ -1242,6 +1329,10 @@ exports.restaurantDeliveryBridge = onRequest(
     for (const id of (Array.isArray(body.ackReleaseIds) ? body.ackReleaseIds : []).filter(ownAckId)) {
       const ref = db.collection(RESTAURANT_DELIVERY_ORDERS).doc(String(id));
       await ref.set({ localReleaseApplied: true, updatedAt: now }, { merge: true });
+    }
+    for (const id of (Array.isArray(body.ackUndoIds) ? body.ackUndoIds : []).filter(ownAckId)) {
+      const ref = db.collection(RESTAURANT_DELIVERY_ORDERS).doc(String(id));
+      await ref.set({ localUndoApplied: true, updatedAt: now }, { merge: true });
     }
 
     // Commission settings of the delivery boys working this shop's orders (from
@@ -1318,6 +1409,8 @@ exports.restaurantDeliveryBridge = onRequest(
       pendingPayments,
       pendingReleases,
       releaseDecided,
+      pendingUndos,
+      undoDecided,
       riders,
       poolStats,
     });

@@ -41,6 +41,8 @@ const acceptOrderFn = httpsCallable(functions, "acceptRestaurantDeliveryOrder");
 const updateStatusFn = httpsCallable(functions, "updateRestaurantDeliveryStatus");
 const reportPaymentFn = httpsCallable(functions, "reportRestaurantDeliveryPayment");
 const requestReleaseFn = httpsCallable(functions, "requestReleaseRestaurantDeliveryOrder");
+const requestUndoFn = httpsCallable(functions, "requestUndoDeliveredRestaurantDeliveryOrder");
+const UNDO_REASONS = ["Pressed by mistake", "Customer not reached", "Wrong bill"];
 
 const TABS = [
   { id: "new", label: "New" },
@@ -680,6 +682,7 @@ const OrderCard = memo(function OrderCard({
   onDeliver,
   onSavePayment,
   onRequestRelease,
+  onRequestUndo,
   expanded,
   onToggleBill,
   currencyDecimals,
@@ -734,6 +737,22 @@ const OrderCard = memo(function OrderCard({
     (order.deliveryLifecycle?.status || "PENDING") === "PENDING" &&
     (payment.status || PAYMENT_STATUS.UNMARKED) === PAYMENT_STATUS.UNMARKED &&
     !releasePending;
+  // Delivered by mistake: ask the shop to undo (until the cash was handed over).
+  const undo = order.undoRequest || null;
+  const mineUndo =
+    String(undo?.deliveryBoyId || "") === String(deliveryBoy?.id || order.claimedByDeliveryBoyId || "");
+  const undoPending = undo?.status === "PENDING";
+  const isDelivered =
+    String(order.status || "") === POOL_STATUS.DELIVERED ||
+    String(order.deliveryLifecycle?.status || "") === "DELIVERED";
+  const canRequestUndo =
+    tab === "delivered" &&
+    isDelivered &&
+    !undoPending &&
+    Number(order.shopPayment?.riderCashCents || 0) <= 0 &&
+    String(order.claimedByDeliveryBoyId || "") === String(deliveryBoy?.id || order.claimedByDeliveryBoyId || "");
+  const [undoOpen, setUndoOpen] = useState(false);
+  const [undoReason, setUndoReason] = useState("");
   const showPaymentForm =
     paymentEditable &&
     !releasePending &&
@@ -937,6 +956,17 @@ const OrderCard = memo(function OrderCard({
         </div>
       ) : null}
 
+      {undoPending && mineUndo ? (
+        <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-100">
+          Undo delivered requested — waiting for the shop.
+        </div>
+      ) : undo?.status === "REJECTED" && mineUndo && isDelivered ? (
+        <div className="mt-3.5 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100">
+          Shop refused the undo: it stays delivered.
+          {undo.note ? ` (${undo.note})` : ""}
+        </div>
+      ) : null}
+
       {tab === "new" ? (
         <button
           type="button"
@@ -1133,6 +1163,70 @@ const OrderCard = memo(function OrderCard({
 
       {showMoney ? billDetails : null}
 
+      {canRequestUndo && !undoOpen ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setUndoOpen(true);
+            setUndoReason("");
+          }}
+          className="mt-3 w-full rounded-2xl border border-amber-400/30 bg-transparent px-3 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-500/10 disabled:opacity-60"
+        >
+          Marked delivered by mistake? Ask shop to undo
+        </button>
+      ) : null}
+      {canRequestUndo && undoOpen ? (
+        <div className="mt-3 space-y-2.5 rounded-2xl border border-amber-400/30 bg-amber-500/5 p-3">
+          <div className="text-sm font-semibold text-amber-100">Ask the shop to undo “Delivered”</div>
+          <div className="flex flex-wrap gap-1.5">
+            {UNDO_REASONS.map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setUndoReason(r)}
+                className={`rounded-full px-3 py-1.5 text-xs font-semibold ring-1 transition ${
+                  undoReason === r
+                    ? "bg-amber-400 text-slate-950 ring-amber-300"
+                    : "bg-white/[0.03] text-amber-100 ring-amber-400/30 hover:bg-amber-500/10"
+                }`}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            value={undoReason}
+            maxLength={200}
+            onChange={(e) => setUndoReason(e.target.value)}
+            placeholder="Reason"
+            className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setUndoOpen(false)}
+              className="rounded-2xl border border-white/10 px-3 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/[0.06] disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy || undoReason.trim().length < 3}
+              onClick={() => {
+                onRequestUndo(order, undoReason.trim());
+                setUndoOpen(false);
+              }}
+              className="rounded-2xl bg-amber-400 px-3 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-60"
+            >
+              {busy ? "Sending…" : "Send to shop"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {canRequestRelease ? (
         <button
           type="button"
@@ -1240,6 +1334,8 @@ export default function RestaurantShopOrders({
             o.calledBackByShop?.at || "",
             o.releaseRequest?.status || "",
             o.releaseRequest?.requestId || "",
+            o.undoRequest?.status || "",
+            o.undoRequest?.requestId || "",
             o.splitReview?.complete ?? "",
             o.totalCents ?? "",
             o.claimedByDeliveryBoyId || "",
@@ -1607,6 +1703,18 @@ export default function RestaurantShopOrders({
           reason: String(reason || "").slice(0, 200),
         }),
       `Release requested for ${order.orderNumber}. Waiting for the shop.`
+    );
+  }, []);
+
+  const requestUndo = useCallback((order, reason) => {
+    void runAction(
+      order.id,
+      () =>
+        requestUndoFn({
+          orderDocId: order.id,
+          reason: String(reason || "").slice(0, 200),
+        }),
+      `Undo requested for ${order.orderNumber}. Waiting for the shop.`
     );
   }, []);
 
@@ -1986,6 +2094,7 @@ export default function RestaurantShopOrders({
                   onDeliver={deliver}
                   onSavePayment={savePayment}
                   onRequestRelease={requestRelease}
+                  onRequestUndo={requestUndo}
                 />
               ))}
             </div>
