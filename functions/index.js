@@ -570,9 +570,10 @@ exports.requestReleaseRestaurantDeliveryOrder = onCall(
       if (order.status !== "CLAIMED" || (order.deliveryLifecycle?.status || "PENDING") !== "PENDING") {
         throw new HttpsError("failed-precondition", "Only an accepted order that is not delivered can be released.");
       }
-      const pay = String(order.paymentReport?.status || "UNMARKED");
-      if (pay !== "UNMARKED") {
-        throw new HttpsError("failed-precondition", "Payment is already marked. Ask the shop.");
+      // A payment mark no longer blocks it (the shop clears it when it allows);
+      // cash already handed over to the shop does.
+      if (Number(order.shopPayment?.riderCashCents || 0) > 0) {
+        throw new HttpsError("failed-precondition", "Your cash for this bill was already handed over. Ask the shop.");
       }
       if (order.releaseRequest?.status === "PENDING") {
         return { alreadyRequested: true, requestId: order.releaseRequest.requestId };

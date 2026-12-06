@@ -43,6 +43,7 @@ const reportPaymentFn = httpsCallable(functions, "reportRestaurantDeliveryPaymen
 const requestReleaseFn = httpsCallable(functions, "requestReleaseRestaurantDeliveryOrder");
 const requestUndoFn = httpsCallable(functions, "requestUndoDeliveredRestaurantDeliveryOrder");
 const UNDO_REASONS = ["Pressed by mistake", "Customer not reached", "Wrong bill"];
+const RELEASE_REASONS = ["Too far / busy", "Bike problem", "Customer not answering", "Wrong rider"];
 
 const TABS = [
   { id: "new", label: "New" },
@@ -833,8 +834,9 @@ const OrderCard = memo(function OrderCard({
     tab === "view" &&
     order.status === POOL_STATUS.CLAIMED &&
     (order.deliveryLifecycle?.status || "PENDING") === "PENDING" &&
-    (payment.status || PAYMENT_STATUS.UNMARKED) === PAYMENT_STATUS.UNMARKED &&
+    Number(order.shopPayment?.riderCashCents || 0) <= 0 &&
     !releasePending;
+  const [releaseReason, setReleaseReason] = useState("");
   // Delivered by mistake: ask the shop to undo (until the cash was handed over).
   const undo = order.undoRequest || null;
   const mineUndo =
@@ -1239,7 +1241,7 @@ const OrderCard = memo(function OrderCard({
       {showMoney ? (
         <div
           className={`mt-3.5 grid gap-2 ${
-            tab === "delivered" ? "grid-cols-2" : "grid-cols-1"
+            tab === "delivered" || tab === "view" ? "grid-cols-2" : "grid-cols-1"
           }`}
         >
           <button
@@ -1249,11 +1251,12 @@ const OrderCard = memo(function OrderCard({
           >
             {expanded ? "Hide bill" : "View bill"}
           </button>
-          {tab === "delivered" ? (
+          {tab === "delivered" || tab === "view" ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => {
+                setReleaseReason("");
                 setEditOpen((open) => !open);
                 setEditing(false);
                 setUndoOpen(false);
@@ -1369,19 +1372,82 @@ const OrderCard = memo(function OrderCard({
         </div>
       ) : null}
 
-      {showMoney ? billDetails : null}
-
-
-      {canRequestRelease ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onRequestRelease(order)}
-          className="mt-3 w-full rounded-2xl border border-rose-400/30 bg-transparent px-3 py-2.5 text-sm font-semibold text-rose-200 transition hover:bg-rose-500/10 disabled:opacity-60"
-        >
-          Release order (give back)
-        </button>
+      {tab === "view" && editOpen ? (
+        <div className="mt-3 space-y-3 rounded-2xl border border-teal-400/25 bg-teal-500/5 p-3 ring-1 ring-teal-400/15">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-teal-200/80">
+            What do you want to change?
+          </div>
+          <div className="grid grid-cols-1 gap-2">
+            <div
+              className={`rounded-xl px-3 py-2.5 text-sm font-semibold ${
+                canRequestRelease
+                  ? "bg-rose-500/10 text-white ring-2 ring-rose-300/60"
+                  : "bg-white/[0.03] text-slate-400 ring-1 ring-white/10"
+              }`}
+            >
+              🛵 Give back to shop
+              <span className="block text-[11px] font-normal text-slate-400">
+                {canRequestRelease
+                  ? "The shop allows it, then the order goes to another rider"
+                  : releasePending
+                    ? "Already asked: waiting for the shop"
+                    : "Cash already handed over: ask the shop"}
+              </span>
+            </div>
+          </div>
+          {canRequestRelease ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap gap-1.5">
+                {RELEASE_REASONS.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setReleaseReason(r)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold ring-1 transition ${
+                      releaseReason === r
+                        ? "bg-rose-300 text-slate-950 ring-rose-200"
+                        : "bg-white/[0.03] text-rose-100 ring-rose-400/30 hover:bg-rose-500/10"
+                    }`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={releaseReason}
+                maxLength={200}
+                onChange={(e) => setReleaseReason(e.target.value)}
+                placeholder="Reason"
+                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-500"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setEditOpen(false)}
+                  className="rounded-2xl border border-white/10 px-3 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/[0.06] disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || releaseReason.trim().length < 3}
+                  onClick={() => {
+                    onRequestRelease(order, releaseReason.trim());
+                    setEditOpen(false);
+                  }}
+                  className="rounded-2xl bg-rose-300 px-3 py-2.5 text-sm font-bold text-slate-950 hover:bg-rose-200 disabled:opacity-60"
+                >
+                  {busy ? "Sending…" : "Send to shop"}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
       ) : null}
+
+      {showMoney ? billDetails : null}
       </div>
     </article>
   );
@@ -1848,12 +1914,7 @@ export default function RestaurantShopOrders({
     [deliveryBoyId]
   );
 
-  const requestRelease = useCallback((order) => {
-    const reason = window.prompt(
-      `Release ${order.orderNumber}? The shop must allow it, then it goes back to New orders.\n\nReason (optional):`,
-      ""
-    );
-    if (reason === null) return;
+  const requestRelease = useCallback((order, reason) => {
     void runAction(
       order.id,
       () =>
@@ -1861,7 +1922,7 @@ export default function RestaurantShopOrders({
           orderDocId: order.id,
           reason: String(reason || "").slice(0, 200),
         }),
-      `Release requested for ${order.orderNumber}. Waiting for the shop.`
+      `Give back requested for ${order.orderNumber}. Waiting for the shop.`
     );
   }, []);
 
