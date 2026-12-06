@@ -803,9 +803,13 @@ exports.restaurantDeliveryBridge = onRequest(
               restaurantPosShiftStatus: "OPEN",
               restaurantPosShiftId: shiftId,
               restaurantPosShiftSyncedAt: now,
+              restaurantPosLastSyncAt: now,
             },
             { merge: true }
           );
+        } else if (now - Number(prev.restaurantPosLastSyncAt || 0) >= 60000) {
+          // "Updated from shop" on the rider app (at most one write a minute).
+          await settingsRef.set({ restaurantPosLastSyncAt: now }, { merge: true });
         }
         const opsId = String(prev.operationsShiftId || "").trim();
         if (opsId) {
@@ -1001,6 +1005,9 @@ exports.restaurantDeliveryBridge = onRequest(
           claimedByName: row.claimedByName || "",
           posDelivered: row.posDelivered === true,
           posCallbackId: row.posCallbackId || "",
+          posVoided: row.posVoided === true,
+          posMoney: row.posMoney || null,
+          posRiderDay: row.posRiderDay || null,
           paymentReport: row.paymentReport || null,
           deliveryLifecycle: row.deliveryLifecycle || null,
         });
@@ -1027,6 +1034,25 @@ exports.restaurantDeliveryBridge = onRequest(
       const posHasClaim = Boolean(posClaimBoyId);
       const prevStatus = String(prev.status || "").toUpperCase();
       const lifeStatus = String(prev.deliveryLifecycle?.status || "PENDING").toUpperCase();
+      // Voided on the POS: out of the rider pool and lists (a delivered order cannot be voided).
+      if (order.posVoided === true) {
+        if (!existing.exists) continue;
+        const voidNext = {
+          ...prev,
+          posVoided: true,
+          posMoney: null,
+          posRiderDay: order.posRiderDay || null,
+          status: prevStatus === "DELIVERED" ? "DELIVERED" : "CANCELLED",
+          localClaimApplied: true,
+          localStatusApplied: true,
+          localPaymentApplied: true,
+        };
+        if (publishFingerprint(prev) !== publishFingerprint(voidNext)) {
+          await ref.set({ ...voidNext, updatedAt: now }, { merge: true });
+          published.push(localOrderId);
+        }
+        continue;
+      }
       // Admin "Call back" on the POS: a delivered order is reopened once per
       // call-back id (undo delivered → back with the rider; recall → back to the pool).
       const posCallbackId = String(order.posCallbackId || "").trim();

@@ -259,6 +259,8 @@ export default function DeliveryApp() {
   const [terminals, setTerminals] = useState([]);
   const [bankAccounts, setBankAccounts] = useState([]);
   const [businessDate, setBusinessDate] = useState(todayYYYYMMDD());
+  // Last time the shop POS synced (rider app shows how fresh the shop figures are).
+  const [posSyncAt, setPosSyncAt] = useState(0);
   const [selectedTerminalId, setSelectedTerminalId] = useState("");
   const [billNumber, setBillNumber] = useState("");
   const [billAmount, setBillAmount] = useState("");
@@ -933,6 +935,7 @@ export default function DeliveryApp() {
           shiftUnsub = null;
         }
         const settings = settingsSnap.data() || {};
+        setPosSyncAt(Number(settings.restaurantPosLastSyncAt || settings.restaurantPosShiftSyncedAt || 0));
         // Restaurant pilot POS is source of truth when its shift is open.
         const posDate = String(settings.restaurantPosBusinessDate || "").slice(0, 10);
         const posOpen =
@@ -1958,6 +1961,7 @@ export default function DeliveryApp() {
           deliveryBoyId={deliveryBoyId}
           deliveryBoy={deliveryBoy}
           businessDate={businessDate}
+          posSyncAt={posSyncAt}
         />
       ) : (
         <>

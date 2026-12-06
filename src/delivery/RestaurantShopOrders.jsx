@@ -421,12 +421,39 @@ function SplitReviewStatus({ order }) {
   );
 }
 
-function DeliveredTotals({ summary, currencyDecimals, currencyCode }) {
+function DeliveredTotals({ summary, currencyDecimals, currencyCode, posSyncAt = 0 }) {
   const money = (value) => {
     const formatted = formatMoney(value, currencyDecimals);
     return currencyCode ? `${formatted} ${currencyCode}` : formatted;
   };
-  const rows = [
+  // How fresh the shop's figures are (POS sync heartbeat, about once a minute).
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(t);
+  }, []);
+  const syncAgeMs = posSyncAt ? nowMs - Number(posSyncAt) : Infinity;
+  const stale = !summary.fromShop || syncAgeMs > 150000;
+  const syncTime = posSyncAt
+    ? new Date(Number(posSyncAt)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : "";
+  const countMismatch = summary.fromShop && summary.count !== summary.phoneCount;
+  const rows = summary.fromShop
+    ? [
+        { label: "Order total", value: summary.all },
+        { label: "Cash collection", value: summary.collection },
+        { label: "Paid at shop", value: summary.shopPaid },
+        { label: "Customer credit", value: summary.credit },
+        ...(summary.unmarked > 0 ? [{ label: "Payment not set (ask the shop)", value: summary.unmarked }] : []),
+        ...(summary.alreadyCollected > 0
+          ? [{ label: "Already collected by shop", value: summary.alreadyCollected }]
+          : []),
+        { label: "Commission to deduct", value: summary.commission },
+        ...(summary.commissionPaid > 0
+          ? [{ label: "Commission already deducted", value: summary.commissionPaid }]
+          : []),
+      ]
+    : [
     { label: "Order total", value: summary.all },
     { label: "Cash collection", value: summary.collection },
     { label: "Paid at shop", value: summary.shopPaid },
@@ -439,7 +466,7 @@ function DeliveredTotals({ summary, currencyDecimals, currencyCode }) {
     ...(summary.alreadySettled > 0
       ? [{ label: "Already settled with shop", value: summary.alreadySettled }]
       : []),
-  ];
+      ];
   const shopOwesRider = summary.balanceToShop < 0;
   return (
     <section className="space-y-4">
@@ -452,6 +479,23 @@ function DeliveredTotals({ summary, currencyDecimals, currencyCode }) {
             ? `${summary.count} delivered order${summary.count === 1 ? "" : "s"}`
             : "No delivered orders yet"}
         </p>
+        <p
+          className={`mt-1 text-xs font-semibold ${
+            stale ? "text-amber-300" : "text-emerald-300/90"
+          }`}
+        >
+          {!summary.fromShop
+            ? "Estimate — the shop's figures have not arrived yet"
+            : stale
+              ? `Not up to date${syncTime ? ` (shop last updated ${syncTime})` : ""} — figures may change`
+              : `Shop figures · updated ${syncTime}`}
+        </p>
+        {countMismatch ? (
+          <p className="mt-1 text-xs font-semibold text-amber-300">
+            The shop has {summary.count} delivered bill{summary.count === 1 ? "" : "s"}; this phone shows{" "}
+            {summary.phoneCount}. The totals above are the shop's.
+          </p>
+        ) : null}
         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="rounded-2xl bg-teal-500/10 px-4 py-4 ring-1 ring-teal-400/25">
             <div className="text-[11px] font-medium uppercase tracking-wide text-teal-200/80">
@@ -502,6 +546,22 @@ function DeliveredTotals({ summary, currencyDecimals, currencyCode }) {
  * Anything neither source explains is "not yet marked".
  */
 export function splitDeliveredOrder(order) {
+  // The shop POS is the source of truth for money: use its exact split when it sent one.
+  const pm = order?.posMoney;
+  if (pm && Number(pm.v) === 1) {
+    const collected = Math.max(0, Number(pm.collectedCents || 0));
+    return {
+      total: Math.max(0, Number(pm.totalCents || 0)),
+      riderCash: Math.max(0, Number(pm.riderCashCents || 0)),
+      riderHanded: collected,
+      riderShopCash: collected,
+      commissionOffset: 0,
+      shopPaid: Math.max(0, Number(pm.shopPaidCents || 0)),
+      credit: Math.max(0, Number(pm.creditCents || 0)),
+      unmarked: Math.max(0, Number(pm.notSetCents || 0)),
+      fromShop: true,
+    };
+  }
   const total = Math.max(0, Math.round(Number(order?.totalCents || 0)));
   const shop = order?.shopPayment || {};
   const posCredit = Math.max(0, Number(shop.creditCents || 0));
@@ -562,6 +622,44 @@ export function splitDeliveredOrder(order) {
     shopPaid,
     credit,
     unmarked,
+  };
+}
+
+/**
+ * Day totals straight from the shop POS (Rider cash → Balance to pay) for this
+ * rider and shift date. null when the POS has not sent them (older POS / offline).
+ */
+function shopDayTotals(orders, businessDate, deliveredCount = orders.length) {
+  const day = String(businessDate || "").slice(0, 10);
+  let best = null;
+  let bestAt = -1;
+  for (const o of orders) {
+    const d = o?.posRiderDay;
+    if (!d || Number(d.v) !== 1 || String(d.businessDate || "") !== day) continue;
+    const at = Number(o.updatedAt || o.publishedAt || 0);
+    if (at > bestAt) {
+      best = d;
+      bestAt = at;
+    }
+  }
+  if (!best) return null;
+  const decimals = best.currencyDecimals != null ? Number(best.currencyDecimals) : orderCurrencyDecimals(orders[0]);
+  const scale = 10 ** decimals;
+  const m = (cents) => roundMoney(Number(cents || 0) / scale, decimals);
+  return {
+    fromShop: true,
+    count: Number(best.billCount || 0),
+    phoneCount: deliveredCount,
+    all: m(best.totalCents),
+    collection: m(best.riderCashCents),
+    alreadyCollected: m(best.collectedCents),
+    alreadySettled: m(best.collectedCents),
+    shopPaid: m(best.shopPaidCents),
+    credit: m(best.creditCents),
+    unmarked: m(best.notSetCents),
+    commission: m(best.commissionDueCents),
+    commissionPaid: m(best.commissionDeductedCents),
+    balanceToShop: m(best.balanceCents),
   };
 }
 
@@ -752,6 +850,7 @@ const OrderCard = memo(function OrderCard({
     Number(order.shopPayment?.riderCashCents || 0) <= 0 &&
     String(order.claimedByDeliveryBoyId || "") === String(deliveryBoy?.id || order.claimedByDeliveryBoyId || "");
   const [undoOpen, setUndoOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [undoReason, setUndoReason] = useState("");
   const showPaymentForm =
     paymentEditable &&
@@ -899,109 +998,7 @@ const OrderCard = memo(function OrderCard({
     </div>
   ) : null;
 
-  return (
-    <article
-      id={`shop-order-${order.id}`}
-      className="overflow-hidden rounded-3xl border border-white/10 bg-slate-950/80 shadow-[0_12px_30px_rgba(0,0,0,0.28)]"
-    >
-      <div className="h-1 w-full bg-gradient-to-r from-teal-400 via-cyan-400 to-emerald-400" />
-      <div className="p-4">
-      <header className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-            <span className="text-[15px] font-semibold tracking-tight text-white">
-              {order.orderNumber}
-            </span>
-            <span className="rounded-lg bg-teal-500/15 px-2 py-0.5 text-[11px] font-bold tracking-wide text-teal-200 ring-1 ring-teal-400/30">
-              {token || "TOKEN —"}
-            </span>
-          </div>
-        </div>
-        <div className="flex shrink-0 flex-col items-end gap-1">
-          <span className="rounded-full bg-white/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-300 ring-1 ring-white/10">
-            {riderStatusLabel(order, tab)}
-          </span>
-          {tab !== "new" &&
-          (order.posAssignedByShop || order.assignedByShop) &&
-          String(order.status || "") !== "CLAIMED" ? (
-            <span className="rounded-full bg-sky-500/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-sky-200 ring-1 ring-sky-500/30">
-              Assigned by shop
-            </span>
-          ) : null}
-          {order.calledBackByShop && ["CLAIMED", "AVAILABLE"].includes(String(order.status || "")) ? (
-            <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-amber-200 ring-1 ring-amber-400/30">
-              Called back by shop
-            </span>
-          ) : null}
-        </div>
-      </header>
-
-      <CustomerDetails order={order} />
-
-      {showMoney && paymentStatusChip ? (
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          {paymentStatusChip}
-        </div>
-      ) : null}
-      {showMoney ? <SplitReviewStatus order={order} /> : null}
-
-      {releasePending ? (
-        <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-100">
-          Release requested — waiting for the shop to allow it.
-        </div>
-      ) : releaseRefused && order.status === POOL_STATUS.CLAIMED ? (
-        <div className="mt-3.5 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100">
-          Shop refused the release. Please deliver this order.
-          {release.note ? ` (${release.note})` : ""}
-        </div>
-      ) : null}
-
-      {undoPending && mineUndo ? (
-        <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-100">
-          Undo delivered requested — waiting for the shop.
-        </div>
-      ) : undo?.status === "REJECTED" && mineUndo && isDelivered ? (
-        <div className="mt-3.5 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100">
-          Shop refused the undo: it stays delivered.
-          {undo.note ? ` (${undo.note})` : ""}
-        </div>
-      ) : null}
-
-      {tab === "new" ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onAccept(order)}
-          className="mt-3.5 w-full rounded-2xl bg-teal-400 px-3 py-3 text-sm font-bold text-slate-950 transition hover:bg-teal-300 disabled:opacity-60"
-        >
-          {busy ? "Accepting…" : "Accept delivery"}
-        </button>
-      ) : null}
-
-      {/* Payment + Mark delivered come first for active deliveries. */}
-      {canMarkDelivered && shopPay.settled && !releasePending ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            const totalCents = Number(order.totalCents || 0);
-            onDeliver(order, {
-              reportType: shopPay.reportType,
-              multi: false,
-              cashCents: 0,
-              shopPaidCents:
-                shopPay.kind === "PAID" ? totalCents : Number(shopPay.bankCents || 0),
-              creditCents: shopPay.kind === "CREDIT" ? totalCents : 0,
-              shopAlreadyPaid: true,
-            });
-          }}
-          className="mt-3.5 w-full rounded-2xl bg-emerald-400 px-3 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-60"
-        >
-          {busy ? "Saving…" : "Mark delivered"}
-        </button>
-      ) : null}
-
-      {showPaymentForm ? (
+  const paymentFormEl = showPaymentForm ? (
         <div className="mt-3.5 space-y-3 rounded-2xl border border-teal-400/25 bg-teal-500/5 p-3.5 ring-1 ring-teal-400/20">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -1122,7 +1119,10 @@ const OrderCard = memo(function OrderCard({
               onClick={() => {
                 const payload = resolvePaymentOrAlert();
                 if (!payload) return;
-                onSavePayment(order, payload, () => setEditing(false));
+                onSavePayment(order, payload, () => {
+                  setEditing(false);
+                  setEditOpen(false);
+                });
               }}
               className="w-full rounded-2xl border border-teal-400/30 bg-teal-500/10 px-3 py-2.5 text-sm font-semibold text-teal-100 disabled:opacity-60"
             >
@@ -1130,12 +1130,116 @@ const OrderCard = memo(function OrderCard({
             </button>
           )}
         </div>
+  ) : null;
+
+  return (
+    <article
+      id={`shop-order-${order.id}`}
+      className="overflow-hidden rounded-3xl border border-white/10 bg-slate-950/80 shadow-[0_12px_30px_rgba(0,0,0,0.28)]"
+    >
+      <div className="h-1 w-full bg-gradient-to-r from-teal-400 via-cyan-400 to-emerald-400" />
+      <div className="p-4">
+      <header className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+            <span className="text-[15px] font-semibold tracking-tight text-white">
+              {order.orderNumber}
+            </span>
+            <span className="rounded-lg bg-teal-500/15 px-2 py-0.5 text-[11px] font-bold tracking-wide text-teal-200 ring-1 ring-teal-400/30">
+              {token || "TOKEN —"}
+            </span>
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          <span className="rounded-full bg-white/5 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-300 ring-1 ring-white/10">
+            {riderStatusLabel(order, tab)}
+          </span>
+          {tab !== "new" &&
+          (order.posAssignedByShop || order.assignedByShop) &&
+          String(order.status || "") !== "CLAIMED" ? (
+            <span className="rounded-full bg-sky-500/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-sky-200 ring-1 ring-sky-500/30">
+              Assigned by shop
+            </span>
+          ) : null}
+          {order.calledBackByShop && ["CLAIMED", "AVAILABLE"].includes(String(order.status || "")) ? (
+            <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-amber-200 ring-1 ring-amber-400/30">
+              Called back by shop
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      <CustomerDetails order={order} />
+
+      {showMoney && paymentStatusChip ? (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {paymentStatusChip}
+        </div>
       ) : null}
+      {showMoney ? <SplitReviewStatus order={order} /> : null}
+
+      {releasePending ? (
+        <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-100">
+          Release requested — waiting for the shop to allow it.
+        </div>
+      ) : releaseRefused && order.status === POOL_STATUS.CLAIMED ? (
+        <div className="mt-3.5 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100">
+          Shop refused the release. Please deliver this order.
+          {release.note ? ` (${release.note})` : ""}
+        </div>
+      ) : null}
+
+      {undoPending && mineUndo ? (
+        <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-100">
+          Undo delivered requested — waiting for the shop.
+        </div>
+      ) : undo?.status === "REJECTED" && mineUndo && isDelivered ? (
+        <div className="mt-3.5 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-100">
+          Shop refused the undo: it stays delivered.
+          {undo.note ? ` (${undo.note})` : ""}
+        </div>
+      ) : null}
+
+      {tab === "new" ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAccept(order)}
+          className="mt-3.5 w-full rounded-2xl bg-teal-400 px-3 py-3 text-sm font-bold text-slate-950 transition hover:bg-teal-300 disabled:opacity-60"
+        >
+          {busy ? "Accepting…" : "Accept delivery"}
+        </button>
+      ) : null}
+
+      {/* Payment + Mark delivered come first for active deliveries. */}
+      {canMarkDelivered && shopPay.settled && !releasePending ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            const totalCents = Number(order.totalCents || 0);
+            onDeliver(order, {
+              reportType: shopPay.reportType,
+              multi: false,
+              cashCents: 0,
+              shopPaidCents:
+                shopPay.kind === "PAID" ? totalCents : Number(shopPay.bankCents || 0),
+              creditCents: shopPay.kind === "CREDIT" ? totalCents : 0,
+              shopAlreadyPaid: true,
+            });
+          }}
+          className="mt-3.5 w-full rounded-2xl bg-emerald-400 px-3 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-60"
+        >
+          {busy ? "Saving…" : "Mark delivered"}
+        </button>
+      ) : null}
+
+      {tab !== "delivered" ? paymentFormEl : null}
 
       {showMoney ? (
         <div
           className={`mt-3.5 grid gap-2 ${
-            tab === "delivered" && paymentEditable ? "grid-cols-2" : "grid-cols-1"
+            tab === "delivered" ? "grid-cols-2" : "grid-cols-1"
           }`}
         >
           <button
@@ -1145,38 +1249,73 @@ const OrderCard = memo(function OrderCard({
           >
             {expanded ? "Hide bill" : "View bill"}
           </button>
-          {tab === "delivered" && paymentEditable ? (
+          {tab === "delivered" ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => {
-                setEditing((open) => !open);
+                setEditOpen((open) => !open);
+                setEditing(false);
+                setUndoOpen(false);
                 setLocalError("");
               }}
-              className="w-full rounded-2xl border border-teal-400/30 bg-teal-500/10 px-3 py-2.5 text-sm font-semibold text-teal-100 transition hover:bg-teal-500/15 disabled:opacity-60"
+              className={`w-full rounded-2xl border px-3 py-2.5 text-sm font-semibold transition disabled:opacity-60 ${
+                editOpen
+                  ? "border-teal-300 bg-teal-400/20 text-white"
+                  : "border-teal-400/30 bg-teal-500/10 text-teal-100 hover:bg-teal-500/15"
+              }`}
             >
-              {editing ? "Cancel" : "Edit payment"}
+              {editOpen ? "Close" : "✎ Edit"}
             </button>
           ) : null}
         </div>
       ) : null}
 
-      {showMoney ? billDetails : null}
-
-      {canRequestUndo && !undoOpen ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setUndoOpen(true);
-            setUndoReason("");
-          }}
-          className="mt-3 w-full rounded-2xl border border-amber-400/30 bg-transparent px-3 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-500/10 disabled:opacity-60"
-        >
-          Marked delivered by mistake? Ask shop to undo
-        </button>
-      ) : null}
-      {canRequestUndo && undoOpen ? (
+      {tab === "delivered" && editOpen ? (
+        <div className="mt-3 space-y-3 rounded-2xl border border-teal-400/25 bg-teal-500/5 p-3 ring-1 ring-teal-400/15">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-teal-200/80">
+            What do you want to change?
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busy || !paymentEditable}
+              title={paymentEditable ? "" : "Payment locked: the shop already confirmed it"}
+              onClick={() => {
+                setEditing(true);
+                setUndoOpen(false);
+                setLocalError("");
+              }}
+              className={`rounded-xl px-3 py-2.5 text-left text-sm font-semibold transition disabled:opacity-45 ${
+                editing ? "bg-teal-400/20 text-white ring-2 ring-teal-300" : "bg-white/[0.03] text-slate-100 ring-1 ring-white/10"
+              }`}
+            >
+              💵 Payment
+              <span className="block text-[11px] font-normal text-slate-400">
+                {paymentEditable ? "Cash, shop paid, credit" : "Locked: shop confirmed"}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={busy || !canRequestUndo}
+              title={canRequestUndo ? "" : undoPending ? "Already asked: waiting for the shop" : "Cash already handed over: ask the shop"}
+              onClick={() => {
+                setUndoOpen(true);
+                setUndoReason("");
+                setEditing(false);
+              }}
+              className={`rounded-xl px-3 py-2.5 text-left text-sm font-semibold transition disabled:opacity-45 ${
+                undoOpen ? "bg-amber-400/20 text-white ring-2 ring-amber-300" : "bg-white/[0.03] text-slate-100 ring-1 ring-white/10"
+              }`}
+            >
+              ↩ Undo delivered
+              <span className="block text-[11px] font-normal text-slate-400">
+                {canRequestUndo ? "Ask the shop" : undoPending ? "Waiting for the shop" : "Cash handed over"}
+              </span>
+            </button>
+          </div>
+          {editing ? paymentFormEl : null}
+          {undoOpen && canRequestUndo ? (
         <div className="mt-3 space-y-2.5 rounded-2xl border border-amber-400/30 bg-amber-500/5 p-3">
           <div className="text-sm font-semibold text-amber-100">Ask the shop to undo “Delivered”</div>
           <div className="flex flex-wrap gap-1.5">
@@ -1207,7 +1346,7 @@ const OrderCard = memo(function OrderCard({
             <button
               type="button"
               disabled={busy}
-              onClick={() => setUndoOpen(false)}
+              onClick={() => setEditOpen(false)}
               className="rounded-2xl border border-white/10 px-3 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/[0.06] disabled:opacity-60"
             >
               Cancel
@@ -1218,6 +1357,7 @@ const OrderCard = memo(function OrderCard({
               onClick={() => {
                 onRequestUndo(order, undoReason.trim());
                 setUndoOpen(false);
+                setEditOpen(false);
               }}
               className="rounded-2xl bg-amber-400 px-3 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-60"
             >
@@ -1225,7 +1365,12 @@ const OrderCard = memo(function OrderCard({
             </button>
           </div>
         </div>
+          ) : null}
+        </div>
       ) : null}
+
+      {showMoney ? billDetails : null}
+
 
       {canRequestRelease ? (
         <button
@@ -1253,6 +1398,7 @@ export default function RestaurantShopOrders({
   deliveryBoyId,
   deliveryBoy = null,
   businessDate = "",
+  posSyncAt = 0,
 }) {
   const [tab, setTab] = useState("new");
   const [deliveredPane, setDeliveredPane] = useState("totals"); // totals | orders
@@ -1336,6 +1482,11 @@ export default function RestaurantShopOrders({
             o.releaseRequest?.requestId || "",
             o.undoRequest?.status || "",
             o.undoRequest?.requestId || "",
+            // Shop money figures (POS) and voids must redraw the totals.
+            o.posVoided ? 1 : 0,
+            JSON.stringify(o.posMoney || null),
+            JSON.stringify(o.posRiderDay || null),
+            o.shopPayment ? JSON.stringify(o.shopPayment) : "",
             o.splitReview?.complete ?? "",
             o.totalCents ?? "",
             o.claimedByDeliveryBoyId || "",
@@ -1499,8 +1650,16 @@ export default function RestaurantShopOrders({
     normalizeAddressPart(blockFilter) || normalizeAddressPart(roadFilter)
   );
   const deliveredSummary = useMemo(
-    () => summarizeShopOrders(filteredDeliveredOrders, deliveryBoy),
-    [filteredDeliveredOrders, deliveryBoy]
+    () => {
+      // Whole day (no block / road filter): the shop's own totals, so both sides match.
+      const filtering = Boolean(String(blockFilter || "").trim() || String(roadFilter || "").trim());
+      // Every one of his bills carries the day totals (also before the first delivery).
+      const shop = filtering
+        ? null
+        : shopDayTotals([...deliveredOrders, ...viewOrders], activeShiftDate, deliveredOrders.length);
+      return shop || { ...summarizeShopOrders(filteredDeliveredOrders, deliveryBoy), fromShop: false };
+    },
+    [filteredDeliveredOrders, deliveredOrders, viewOrders, deliveryBoy, blockFilter, roadFilter, activeShiftDate]
   );
   const currencyDecimals = orderCurrencyDecimals(list[0] || deliveredOrders[0]);
 
@@ -2046,6 +2205,7 @@ export default function RestaurantShopOrders({
                 summary={deliveredSummary}
                 currencyDecimals={currencyDecimals}
                 currencyCode={currencyCode}
+                posSyncAt={posSyncAt}
               />
             ) : null}
           </div>
