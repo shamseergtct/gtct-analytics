@@ -217,7 +217,7 @@ function paint() {
 }
 
 async function openDetails(order, trigger) {
-  const mod = await import("/orderBoard.js?v=cb2");
+  const mod = await import("/orderBoard.js?v=cb4");
   // Picking a bill closes the search window; F2 / 🔍 Find opens it again (last search kept).
   if (dlg?.open) dlg.close();
   await mod.openOrderDetails(order, {
@@ -280,6 +280,24 @@ export async function openBillByCode(code) {
   allDays.checked = true;
   results = [order];
   await openDetails(order, null);
+}
+
+/** Open one order's Details from anywhere (🔔 rider requests). */
+export async function openOrderById(orderId) {
+  ensureCss();
+  if (!session) {
+    const me = await api("/v1/session/me");
+    if (!me.ok || !me.json?.authenticated) return;
+    session = { role: me.json.role, permissions: me.json.permissions || [], staff: Boolean(me.json.staff) };
+  }
+  ensureDialog();
+  const detail = await api(`/v1/order-monitor/${encodeURIComponent(orderId)}`);
+  if (!detail.ok || !detail.json?.order) {
+    scanToast(detail.json?.error || "This order could not be opened.");
+    return;
+  }
+  results = [detail.json.order];
+  await openDetails(detail.json.order, null);
 }
 
 export async function openQuickFind() {

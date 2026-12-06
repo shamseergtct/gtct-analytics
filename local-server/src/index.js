@@ -66,6 +66,19 @@ async function boot() {
   const cloudBridge = startCloudDeliveryBridgeLoop(config);
 
   await new Promise((resolve, reject) => {
+    // Port taken = another GTCT POS copy is already serving. Say so once and stop
+    // (exit code 3) instead of crashing; the launcher then leaves the running copy alone.
+    server.once("error", (err) => {
+      if (err?.code === "EADDRINUSE") {
+        log.warn("Another GTCT POS is already running on this port; this copy is stopping", {
+          host: config.host,
+          port: config.port,
+        });
+        setTimeout(() => process.exit(3), 200).unref();
+        return;
+      }
+      reject(err);
+    });
     server.listen(config.port, config.host, (err) => {
       if (err) reject(err);
       else resolve();

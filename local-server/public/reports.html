@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>GTCT Reports</title>
     <link rel="stylesheet" href="/styles.css?v=dl1" />
+    <link rel="stylesheet" href="/reportsPin.css?v=1" />
   </head>
   <body class="reports-page">
     <div id="app">
@@ -81,6 +82,19 @@
           <a href="/">Back to Sales</a>
         </div>
 
+        <!-- 🔒 Reports PIN (Shop Settings): asked every time this page is opened. -->
+        <div id="reports-pin" class="reports-pin" hidden>
+          <div class="rp-card" role="dialog" aria-labelledby="rp-title" aria-describedby="rp-help">
+            <div class="rp-lock" aria-hidden="true">🔒</div>
+            <h2 id="rp-title">Reports are locked</h2>
+            <p id="rp-help" class="rp-help">Enter the 4-digit Reports PIN.</p>
+            <div class="rp-dots" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+            <input id="rp-input" class="rp-input" type="password" inputmode="numeric" autocomplete="off" maxlength="4" aria-label="Reports PIN" />
+            <p id="rp-error" class="rp-error" role="alert" hidden></p>
+            <div class="rp-keys" role="group" aria-label="PIN keypad"></div>
+          </div>
+        </div>
+
         <div id="reports-shell" class="reports-shell" hidden>
           <header class="reports-hero">
             <div>
@@ -154,9 +168,9 @@
         </div>
       </section>
     </div>
-    <script type="module" src="/reports.js?v=cb1"></script>
+    <script type="module" src="/reports.js?v=pin1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=20"></script>
+    <script defer src="/top-tools.js?v=24"></script>
   </body>
 </html>

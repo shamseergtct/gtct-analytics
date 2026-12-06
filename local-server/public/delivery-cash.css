@@ -764,3 +764,11 @@
 .cash-pay-tag.is-paid { background:#e6f1fb; color:#0c447c; }
 .cash-pay-tag.is-credit { background:#f1ebfb; color:#5b21b6; }
 .cash-pay-tag.is-part { background:#fff4e5; color:#b54708; }
+
+/* Delivered bills with no payment recorded */
+.cash-std-notset { border-color: #f5c27a; }
+.cash-notset-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; padding: 0.6rem 0.8rem; background: #fff7e8; color: #633806; font-weight: 600; }
+
+/* Rider app sync failing: the rider's phone may show old figures */
+.cash-sync-banner { margin: 0.5rem 0; padding: 0.6rem 0.8rem; border-radius: 10px; border: 1px solid #f5c27a; background: #fff7e8; color: #633806; font-weight: 600; }
+.cash-sync-banner[hidden] { display: none; }

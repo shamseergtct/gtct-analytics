@@ -133,7 +133,7 @@ function cashOrders(db,shopId,riderId,day){
   return rows;
 }
 /** Per-bill shop/credit/cash split for delivery payment UI (preview + history). */
-function orderPaymentParts(db,shopId,orderId,totalCents){
+export function orderPaymentParts(db,shopId,orderId,totalCents){
   const report=db.prepare(`SELECT report_type,amount_cents,cash_cents,shop_paid_cents,credit_cents
     FROM delivery_order_payment_reports WHERE shop_id=? AND order_id=?`).get(shopId,orderId)||null;
   const allocated=readAllocationSummary(db,shopId,orderId,totalCents);
@@ -162,9 +162,16 @@ function orderPaymentParts(db,shopId,orderId,totalCents){
   if((netSettled||handed) && riderOrigin>0) cashWithRiderMinor=riderOrigin;
   const coveredWithoutRider=(shopPaidMinor+creditMinor)>=totalCents && cashWithRiderMinor===0;
   const settled=netSettled||handed||coveredWithoutRider;
-  return {shopPaidMinor,creditMinor,cashWithRiderMinor,settled};
+  // Delivered with no payment recorded anywhere (e.g. marked delivered by the shop
+  // before the payment choice existed): the shop must say how it was paid.
+  const legacyCredit=Boolean(db.prepare(`SELECT 1 FROM delivery_shop_credit_authorizations
+    WHERE shop_id=? AND order_id=? AND state='APPROVED'`).get(shopId,orderId))||Boolean(db.prepare(
+    `SELECT 1 FROM delivery_credit_reviews WHERE shop_id=? AND order_id=? AND decision='CREDIT_APPROVED'`).get(shopId,orderId));
+  const paymentNotSet=!report&&!legacyCredit&&!netSettled&&!handed&&Number(allocated.unallocatedCents||0)>0;
+  const notSetMinor=paymentNotSet?Number(allocated.unallocatedCents||0):0;
+  return {shopPaidMinor,creditMinor,cashWithRiderMinor,settled,paymentNotSet,notSetMinor};
 }
-function dailySummary(db,shopId,riderId,day){
+export function dailySummary(db,shopId,riderId,day){
   const orders=db.prepare(`SELECT o.order_id,o.order_number,o.token_number,o.customer_name,
       o.block_number,o.delivery_charge_cents,o.business_date,
       o.total_cents,o.currency_code,o.currency_decimals
@@ -200,7 +207,7 @@ function dailySummary(db,shopId,riderId,day){
       amountMinor:o.total_cents,orderTotalMinor:o.total_cents,
       shopPaidMinor:parts.shopPaidMinor,creditMinor:parts.creditMinor,
       cashWithRiderMinor:parts.cashWithRiderMinor,commissionMinor:null,
-      settled:parts.settled,
+      settled:parts.settled,paymentNotSet:parts.paymentNotSet,notSetMinor:parts.notSetMinor,
       currencyCode:o.currency_code,currencyDecimals:o.currency_decimals,
     });
   }
@@ -211,7 +218,7 @@ function dailySummary(db,shopId,riderId,day){
     cashWithRiderMinor:cashWithRider,settledBillCount:settledBills,bills,
     currencyCode:orders[0]?.currency_code||null,currencyDecimals:orders[0]?.currency_decimals??null};
 }
-function accrualFor(db,shopId,riderId,day){
+export function accrualFor(db,shopId,riderId,day){
   // Prefer an unpaid accrual (including same-day top-ups). Otherwise the latest paid one.
   const unpaid=db.prepare(`SELECT a.* FROM delivery_commission_accruals a
     WHERE a.shop_id=? AND a.rider_user_id=? AND a.business_date=?

@@ -8,6 +8,7 @@ import {
   formatPrintToken,
   groupPrintBillsByDate,
 } from './delivery-cash-print.js';
+import { openDeliveredPayment } from './deliveredPay.js?v=2';
 
 const $ = (id) => document.getElementById(id);
 let refreshBusy = false;
@@ -130,6 +131,9 @@ function mapPaymentBill(o, fallback = {}) {
     cashWithRiderMinor: Number.isFinite(cash) ? cash : 0,
     commissionMinor: Number.isSafeInteger(o.commissionMinor) ? o.commissionMinor : 0,
     settled: Boolean(o.settled ?? fallback.settled),
+    // Delivered with no payment recorded (shop must set it).
+    paymentNotSet: Boolean(o.paymentNotSet),
+    notSetMinor: Number(o.notSetMinor || 0),
     customerName: o.customerName || '',
     blockNumber: o.blockNumber || '',
     businessDate: o.businessDate || fallback.businessDate || '',
@@ -430,7 +434,7 @@ function shortDay(d) {
  * its own list; the lists' subtotals add up to the bills' total.
  */
 function settlementParts(bills) {
-  const parts = { collect: [], shop: [], credit: [], collected: [] };
+  const parts = { collect: [], shop: [], credit: [], collected: [], notSet: [] };
   for (const b of bills) {
     const total = Number(b.amountMinor || b.orderTotalMinor || 0);
     const cash = Number(b.cashWithRiderMinor || 0);
@@ -439,6 +443,11 @@ function settlementParts(bills) {
     if (cash > 0) parts[b.settled ? 'collected' : 'collect'].push({ bill: b, part: cash, total });
     if (shop > 0) parts.shop.push({ bill: b, part: shop, total });
     if (credit > 0) parts.credit.push({ bill: b, part: credit, total });
+    // Delivered with no payment recorded: the shop must set it (never guessed as rider cash).
+    if (b.paymentNotSet) {
+      parts.notSet.push({ bill: b, part: Number(b.notSetMinor || total - shop - credit), total });
+      continue;
+    }
     if (!cash && !shop && !credit) parts[b.settled ? 'collected' : 'collect'].push({ bill: b, part: total, total });
   }
   return parts;
@@ -611,33 +620,29 @@ function pendingDeliverySection(outs, dec, cc, days) {
     e.stopPropagation();
     const picked = markable.filter((o) => outPicked.has(o.orderId));
     if (!picked.length) return;
-    const total = picked.reduce((n, o) => n + Number(o.amountMinor || 0), 0);
-    if (!window.confirm(`Mark ${picked.length} bill${picked.length === 1 ? '' : 's'} (${moneyLabel(total, dec, cc)}) as delivered by the shop?`)) return;
     outMarkBusy = true;
     paint();
-    let done = 0;
-    const failed = [];
-    for (const o of picked) {
-      const r = await api(`/v1/delivery-review/${encodeURIComponent(o.orderId)}/delivered`, 'POST', { expectedVersion: Number(o.version || 0) });
-      if (r.ok) {
-        done += 1;
-        outPicked.delete(o.orderId);
-      } else {
-        failed.push(`${o.orderNumber}: ${r.json?.error || 'failed'}`);
-      }
-    }
+    await openDeliveredPayment({
+      orders: picked,
+      mode: 'deliver',
+      api,
+      onDone: async ({ done, failed }) => {
+        for (const o of picked) outPicked.delete(o.orderId);
+        await refresh(false);
+        notice(
+          failed.length
+            ? `${done} marked delivered. Not marked: ${failed.join(' · ')}`
+            : `✓ ${done} bill${done === 1 ? '' : 's'} marked delivered with payment${
+                picked.some((o) => !dateInBatchRange(o.businessDate))
+                  ? ` (on ${[...new Set(picked.map((o) => shortDay(o.businessDate)))].join(', ')} — choose those dates to collect)`
+                  : ''
+              }.`,
+          failed.length ? 'bad' : 'good'
+        );
+      },
+    });
     outMarkBusy = false;
-    await refresh(false);
-    notice(
-      failed.length
-        ? `${done} marked delivered. Not marked: ${failed.join(' · ')}`
-        : `✓ ${done} bill${done === 1 ? '' : 's'} marked delivered — now in this rider's bills (Cash to collect / Paid at shop / Credit)${
-            picked.some((o) => !dateInBatchRange(o.businessDate))
-              ? ` (on ${[...new Set(picked.map((o) => shortDay(o.businessDate)))].join(', ')} — choose those dates to collect)`
-              : ''
-          }.`,
-      failed.length ? 'bad' : 'good'
-    );
+    paint();
   });
   paint();
   return det;
@@ -663,6 +668,7 @@ function renderBillDetails(riderId) {
   const shopMinor = sumOf(parts.shop);
   const creditMinor = sumOf(parts.credit);
   const collectedMinor = sumOf(parts.collected);
+  const notSetMinor = sumOf(parts.notSet);
   const collectMinor = bills.length ? sumOf(parts.collect) : pending.reduce((s, o) => s + Number(o.amountCents || 0), 0);
   const commission = Number.isSafeInteger(available?.amount) ? available.amount : 0;
   const balance = Math.max(0, collectMinor - commission);
@@ -694,6 +700,7 @@ function renderBillDetails(riderId) {
     ['Credit', moneyLabel(creditMinor, dec, cc)],
     ['Commission', moneyLabel(commission, dec, cc)],
     ['Balance to pay', moneyLabel(balance, dec, cc), balance > 0 ? 'is-warn' : ''],
+    ...(parts.notSet.length ? [['Payment not set', `${parts.notSet.length} · ${moneyLabel(notSetMinor, dec, cc)}`, 'is-warn']] : []),
   ]) {
     const cell = element('div', cls || '');
     cell.append(element('span', '', label), element('strong', '', value));
@@ -707,6 +714,30 @@ function renderBillDetails(riderId) {
     shell.append(element('p', 'cash-empty', outs.length ? 'No delivered bills to collect in this date range yet.' : 'No delivery bills for this rider in this date range.'));
   } else {
     const manyDays = days.length > 1;
+    if (parts.notSet.length) {
+      const sec = settlementSection('⚠ Payment not set', parts.notSet, dec, cc, { open: true, manyDays });
+      sec.classList.add('cash-std-notset');
+      const bar = element('div', 'cash-notset-bar');
+      bar.append(element('span', '', 'Delivered, but how it was paid is not recorded. These are not in the balance until you set the payment.'));
+      const setBtn = element('button', 'btn primary small', `Set payment (${parts.notSet.length})`);
+      setBtn.type = 'button';
+      setBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void openDeliveredPayment({
+          orders: parts.notSet.map((r) => r.bill),
+          mode: 'set',
+          api,
+          onDone: async ({ done, failed }) => {
+            await refresh(false);
+            notice(failed.length ? `${done} saved. Not saved: ${failed.join(' · ')}` : `✓ Payment set for ${done} bill${done === 1 ? '' : 's'}.`, failed.length ? 'bad' : 'good');
+          },
+        });
+      });
+      bar.append(setBtn);
+      sec.querySelector('summary')?.after(bar);
+      shell.append(sec);
+    }
     shell.append(
       settlementSection('💵 Cash to collect', parts.collect, dec, cc, { open: true, manyDays }),
       settlementSection('🏪 Paid at shop', parts.shop, dec, cc, { open: true, manyDays }),
@@ -725,6 +756,7 @@ function renderBillDetails(riderId) {
   line('− Paid at shop', moneyLabel(shopMinor, dec, cc));
   line('− Credit', moneyLabel(creditMinor, dec, cc));
   if (collectedMinor > 0) line('− Already collected', moneyLabel(collectedMinor, dec, cc));
+  if (notSetMinor > 0) line('− Payment not set (set it to include)', moneyLabel(notSetMinor, dec, cc));
   line('− Commission', moneyLabel(commission, dec, cc));
   line('= Balance to pay', moneyLabel(balance, dec, cc), 'is-total');
   shell.append(calc);
@@ -1200,6 +1232,18 @@ async function confirmItem(o, button) {
     button.disabled = false;
   }
 }
+/** The rider app gets its figures from this POS: say so when that sync is failing. */
+function renderRiderSyncBanner(health) {
+  const box = $('rider-sync-banner');
+  if (!box) return;
+  const since = health?.failingSince ? new Date(health.failingSince).getTime() : NaN;
+  const offline = Boolean(health?.configured) && Number.isFinite(since) && Date.now() - since > 45000;
+  box.hidden = !offline;
+  if (!offline) return;
+  const last = health.lastOkAt ? new Date(health.lastOkAt) : null;
+  box.textContent = `Rider app not updating${last ? ` since ${last.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} (no internet / cloud sync failing). Riders' phones may show old balances; the figures on this page are correct.`;
+}
+
 async function refresh(showMessage = true) {
   if (refreshBusy) return;
   refreshBusy = true; $('refresh').disabled = true;
@@ -1207,10 +1251,12 @@ async function refresh(showMessage = true) {
   if (showMessage && refreshBtn) refreshBtn.textContent = '↻ Refreshing…';
   let refreshedOk = false;
   try {
-    const [result, outRes] = await Promise.all([
+    const [result, outRes, ridersRes] = await Promise.all([
       api('/v1/delivery-cash-handovers'),
       api('/v1/delivery-riders/out-for-delivery'),
+      api('/v1/delivery-riders'),
     ]);
+    renderRiderSyncBanner(ridersRes.ok ? ridersRes.json?.riderApp : null);
     outOrders = outRes.ok && Array.isArray(outRes.json?.orders) ? outRes.json.orders : [];
     if (result.status === 401) { location.replace('/monitor.html'); return; }
     if (!result.ok) { notice(result.json.error || 'Cash handover access denied.', 'bad'); return; }

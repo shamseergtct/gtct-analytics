@@ -28,6 +28,8 @@ import { readSplitReview } from "./deliverySplitReview.js";
 import { assignStaffRiderCommissionInTx } from "./deliveryCommissionSettings.js";
 import { getBusinessShift } from "./businessShifts.js";
 import { latestCallback } from "./deliveryCallback.js";
+import { createMoneyCache } from "./riderMoneySync.js";
+import { recordUndoRequest, unsentUndoDecisions, markUndoDecisionsSent } from "./deliveryUndoRequests.js";
 import { log } from "../util/logger.js";
 
 /**
@@ -558,6 +560,9 @@ export function ensureLocalDriverForCloudBoy(shopId, cloudBoyId, name = "") {
 const lastPublishFp = new Map();
 /** Database version whose publish payloads were last sent successfully. */
 let lastPublishedVersion = "";
+// More changed orders than one sync may send: keep publishing until all are out.
+let publishBacklog = false;
+const PUBLISH_PER_SYNC = 150;
 
 function publishPayloadFingerprint(payload) {
   try {
@@ -589,6 +594,9 @@ function publishPayloadFingerprint(payload) {
       posAssignedByShop: Boolean(payload.posAssignedByShop),
       posDelivered: Boolean(payload.posDelivered),
       posCallbackId: payload.posCallbackId || "",
+      posVoided: Boolean(payload.posVoided),
+      posMoney: payload.posMoney || null,
+      posRiderDay: payload.posRiderDay || null,
       claimRevision: payload.claimRevision || "",
       prepRevision: payload.prepRevision || "",
       lines: payload.lines || [],
@@ -598,7 +606,7 @@ function publishPayloadFingerprint(payload) {
   }
 }
 
-function buildPublishPayload(shopId, order) {
+function buildPublishPayload(shopId, order, moneyCache = null) {
   let bill = null;
   try {
     bill = getDeliveryBillSnapshot(shopId, order.orderId);
@@ -612,7 +620,14 @@ function buildPublishPayload(shopId, order) {
       .digest("hex");
   const totalCents = Number(order.totalCents ?? bill?.totalCents ?? 0);
   const shopPayment = readShopPaymentSnapshot(shopId, order.orderId);
+  // POS is the single source of truth for rider money: the rider app shows these.
+  const money = moneyCache
+    ? moneyCache.forOrder(order.claimedByLocal || "", order.businessDate || "", order.orderId)
+    : { posMoney: null, posRiderDay: null };
   return {
+    posVoided: Boolean(order.voided),
+    posMoney: money.posMoney,
+    posRiderDay: money.posRiderDay,
     localOrderId: order.orderId,
     localShopId: shopId,
     orderNumber: order.orderNumber,
@@ -979,19 +994,24 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
   } catch {
     buildVersion = "";
   }
-  const unchanged = Boolean(buildVersion) && buildVersion === lastPublishedVersion;
+  const unchanged = Boolean(buildVersion) && buildVersion === lastPublishedVersion && !publishBacklog;
   const publishSource = unchanged ? null : listPublishableDeliveryOrders(shopId);
   const publishOrders = [];
   const seenPublishIds = new Set();
+  const moneyCache = publishSource ? createMoneyCache(getDb(), shopId) : null;
+  let changedCount = 0;
   for (const order of publishSource || []) {
-    const payload = buildPublishPayload(shopId, order);
+    const payload = buildPublishPayload(shopId, order, moneyCache);
     const id = String(payload.localOrderId || "");
     if (!id) continue;
     seenPublishIds.add(id);
     const fp = publishPayloadFingerprint(payload);
     if (lastPublishFp.get(id) === fp) continue;
-    publishOrders.push(payload);
+    // Only CHANGED orders count against the per-sync limit; the rest go next sync.
+    changedCount += 1;
+    if (publishOrders.length < PUBLISH_PER_SYNC) publishOrders.push(payload);
   }
+  publishBacklog = changedCount > publishOrders.length;
   if (publishSource) {
     for (const id of [...lastPublishFp.keys()]) {
       if (!seenPublishIds.has(id)) lastPublishFp.delete(id);
@@ -1000,6 +1020,8 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
 
   // Cashier answers to rider "release order" requests (resent until the cloud confirms).
   const releaseDecisions = unsentReleaseDecisions(shopId);
+  // Answers to rider "undo delivered" requests (resent until the cloud confirms).
+  const undoDecisions = unsentUndoDecisions(shopId);
   // Riders follow this shop's open POS business date (not a stale Analytics shift).
   const activeShift = getBusinessShift(shopId).active;
   const businessShift = activeShift
@@ -1015,8 +1037,10 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
     publishOrders,
     businessShift,
     ...(releaseDecisions.length ? { releaseDecisions } : {}),
+    ...(undoDecisions.length ? { undoDecisions } : {}),
   });
   markReleaseDecisionsSent(shopId, response.releaseDecided);
+  markUndoDecisionsSent(shopId, response.undoDecided);
   for (const payload of publishOrders) {
     const id = String(payload.localOrderId || "");
     if (id) lastPublishFp.set(id, publishPayloadFingerprint(payload));
@@ -1076,7 +1100,19 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
     }
   }
 
-  if (ackClaimIds.length || ackStatusIds.length || ackPaymentIds.length || ackReleaseIds.length) {
+  const ackUndoIds = [];
+  for (const row of response.pendingUndos || []) {
+    try {
+      if (recordUndoRequest(shopId, row)) ackUndoIds.push(row.id);
+    } catch (err) {
+      log.warn("cloud undo request not recorded", {
+        orderId: row.localOrderId,
+        error: err.message,
+      });
+    }
+  }
+
+  if (ackClaimIds.length || ackStatusIds.length || ackPaymentIds.length || ackReleaseIds.length || ackUndoIds.length) {
     await postBridge(cfg.url, cfg, {
       clientId: cfg.clientId,
       publishOrders: [],
@@ -1084,6 +1120,7 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
       ackStatusIds,
       ackPaymentIds,
       ...(ackReleaseIds.length ? { ackReleaseIds } : {}),
+      ...(ackUndoIds.length ? { ackUndoIds } : {}),
     });
   }
 
@@ -1095,6 +1132,7 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
     statusesApplied: ackStatusIds.length,
     paymentsApplied: ackPaymentIds.length,
     releaseRequests: ackReleaseIds.length,
+    undoRequests: ackUndoIds.length,
   };
 }
 
@@ -1177,8 +1215,54 @@ function listPublishableDeliveryOrders(shopId) {
       delivered: claimed && o.life_status === "DELIVERED",
       callback: latestCallback(db, shopId, o.order_id),
       expectedRevision: state.dispatch.revision || "",
+      claimedByLocal: claimed ? String(o.claimed_by || "") : "",
     });
-    if (out.length >= 150) break;
+  }
+  // Voided delivery orders (recent): tell the cloud so they leave the rider pool / lists.
+  try {
+    const voided = db
+      .prepare(
+        `SELECT o.order_id, o.order_number, o.token_number, o.business_date, o.customer_name, o.customer_phone,
+                o.block_number, o.road_number, o.building_number, o.address_note, o.order_note, o.currency_code,
+                o.currency_decimals, o.total_cents, o.created_at, o.updated_at
+         FROM orders o
+         WHERE o.tenant_id = ? AND o.is_test = 1 AND o.status = 'VOID' AND o.fulfillment_behavior = 'DELIVERY'
+           AND (? = '' OR COALESCE(o.business_date, substr(o.created_at, 1, 10)) >= date(?, '-2 days'))
+         ORDER BY o.updated_at DESC LIMIT 100`
+      )
+      .all(shopId, shiftDay, shiftDay);
+    for (const o of voided) {
+      if (seen.has(o.order_id)) continue;
+      seen.add(o.order_id);
+      out.push({
+        orderId: o.order_id,
+        orderNumber: o.order_number,
+        tokenNumber: o.token_number == null ? null : Number(o.token_number),
+        businessDate: o.business_date || "",
+        customerName: o.customer_name || "",
+        customerPhone: o.customer_phone || "",
+        blockNumber: o.block_number || "",
+        roadNumber: o.road_number || "",
+        buildingNumber: o.building_number || "",
+        addressNote: o.address_note || "",
+        orderNote: o.order_note || "",
+        currencyCode: o.currency_code || "",
+        currencyDecimals: Number(o.currency_decimals ?? 2),
+        totalCents: Number(o.total_cents || 0),
+        createdAt: o.created_at,
+        updatedAt: o.updated_at,
+        claimedBy: "",
+        claimedByName: "",
+        assignedByShop: false,
+        delivered: false,
+        callback: null,
+        expectedRevision: "",
+        claimedByLocal: "",
+        voided: true,
+      });
+    }
+  } catch {
+    /* older database */
   }
   return out;
 }

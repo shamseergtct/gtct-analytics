@@ -3,6 +3,10 @@ import { getPaymentEditInfo, editOrderPayment } from "../services/paymentEdit.js
 import { quickAddItems } from "../services/quickAdd.js";
 import { setOrderDiscount } from "../services/orderDiscount.js";
 import { callBackDelivery } from "../services/deliveryCallback.js";
+import { listRiderRequests } from "../services/riderRequests.js";
+import { reportsLockStatus, updateReportsLock, unlockReports, reportsLockBlocker } from "../services/reportsLock.js";
+import { decideUndoRequest } from "../services/deliveryUndoRequests.js";
+import { shopMarkDeliveredWithPayment, shopSetDeliveryPayment, readDeliveryPaymentOptions } from "../services/shopDeliveryPayment.js";
 import { getInvoiceNumbering, updateInvoiceNumbering, findOrderByInvoiceSeq } from "../services/invoiceNumbering.js";
 import { getCustomerCredit, createCreditReceipt, cancelCreditReceipt, creditOpenByCustomer, listCreditCustomers, listRecentReceipts, printCreditReceipt } from "../services/creditReceipts.js";
 import http from "node:http";
@@ -2953,6 +2957,26 @@ export function createServer(config) {
         } catch(err) { sendJson(res, err.status || 400, {error:err.message,code:err.code}); }
         return;
       }
+      // 🔔 Rider requests waiting for the shop (bell on every staff page).
+      if (path === '/v1/rider-requests' && method === 'GET') {
+        const auth = requireAuth(req, res, config, ['admin','cashier']);
+        if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
+        try { sendJson(res, 200, listRiderRequests(config.testTenantId)); }
+        catch(err) { sendJson(res, err.status || 400, { error: err.message }); }
+        return;
+      }
+      // Rider asked to undo "Delivered" (marked by mistake): cashier / admin allows or refuses.
+      const undoReqMatch = path.match(/^\/v1\/delivery-review\/([^/]+)\/undo-request$/);
+      if (method === 'POST' && undoReqMatch) {
+        const auth = requireAuth(req, res, config, ['admin','cashier']);
+        if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
+        try {
+          const body = await readBody(req);
+          sendJson(res, 200, { ok: true, ...decideUndoRequest(config.testTenantId, decodeURIComponent(undoReqMatch[1]), body,
+            { role: auth.role, userId: auth.userId, permissions: auth.permissions || [] }) });
+        } catch(err) { sendJson(res,err.status || 400,{error:err.message,code:err.code}); }
+        return;
+      }
       const deliveryCancelMatch = path.match(/^\/v1\/delivery-review\/([^/]+)\/cancellation$/);
       if (method === 'POST' && deliveryCancelMatch) {
         const auth = requireAuth(req, res, config, ['admin','cashier']);
@@ -3023,8 +3047,24 @@ export function createServer(config) {
         if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
         try {
           const body = await readBody(req);
-          sendJson(res, 200, shopMarkDelivered(config.testTenantId,
-            decodeURIComponent(shopDeliveredMatch[1]), body.expectedVersion, auth));
+          // Mark delivered + how it was paid (rider cash / shop cash / bank / credit / multiple).
+          sendJson(res, 200, shopMarkDeliveredWithPayment(config.testTenantId,
+            decodeURIComponent(shopDeliveredMatch[1]), body, auth));
+        } catch(err) { sendJson(res,err.status || 400,{error:err.message,code:err.code}); }
+        return;
+      }
+      // Delivery payment window: what is due, rider report, bank accounts.
+      const shopDlvPayMatch = path.match(/^\/v1\/delivery-review\/([^/]+)\/payment(-options)?$/);
+      if (shopDlvPayMatch && ((method === 'GET' && shopDlvPayMatch[2]) || (method === 'POST' && !shopDlvPayMatch[2]))) {
+        const auth = requireAuth(req, res, config, ['admin','cashier']);
+        if (!auth || forbidUnless(auth, res, 'sales.orders.view')) return;
+        try {
+          const id = decodeURIComponent(shopDlvPayMatch[1]);
+          if (method === 'GET') sendJson(res, 200, readDeliveryPaymentOptions(config.testTenantId, id, auth));
+          else {
+            const body = await readBody(req);
+            sendJson(res, 200, shopSetDeliveryPayment(config.testTenantId, id, body, auth));
+          }
         } catch(err) { sendJson(res,err.status || 400,{error:err.message,code:err.code}); }
         return;
       }
@@ -3271,18 +3311,18 @@ export function createServer(config) {
         return;
       }
 
-      // Admin ↩ Call back on a delivery order: undo Delivered, or take it back from the rider.
+      // ↩ Call back on a delivery order (admin / cashier): change rider, edit, change payment, undo delivered.
       const callbackMatch = path.match(/^\/v1\/orders\/([^/]+)\/delivery-callback$/);
       if (method === "POST" && callbackMatch) {
         const auth = requireAuth(req, res, config);
         if (!auth) return;
-        if (auth.role !== "admin" || !auth.userId) {
-          sendJson(res, 403, { error: "Only an admin can call back an order.", code: "CALLBACK_FORBIDDEN" });
+        if (!["admin", "cashier"].includes(auth.role) || !auth.userId) {
+          sendJson(res, 403, { error: "Only a cashier or admin can call back an order.", code: "CALLBACK_FORBIDDEN" });
           return;
         }
         try {
           const body = await readBody(req);
-          sendJson(res, 200, callBackDelivery(config.testTenantId, decodeURIComponent(callbackMatch[1]), body, { role: auth.role, userId: auth.userId }));
+          sendJson(res, 200, callBackDelivery(config.testTenantId, decodeURIComponent(callbackMatch[1]), body, { role: auth.role, userId: auth.userId, permissions: auth.permissions || [] }));
         } catch (err) {
           sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
         }
@@ -3590,6 +3630,39 @@ export function createServer(config) {
         return;
       }
 
+      // 🔒 Reports PIN lock: status (any signed-in staff), change (admin), unlock (PIN → page token).
+      if (path === "/v1/shop-settings/reports-lock" && (method === "GET" || method === "PUT")) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        try {
+          if (method === "GET") sendJson(res, 200, reportsLockStatus(config.testTenantId));
+          else sendJson(res, 200, updateReportsLock(config.testTenantId, await readBody(req), { role: auth.role, userId: auth.userId }));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+      if (method === "POST" && path === "/v1/reports/unlock") {
+        const auth = requireAuth(req, res, config, ["admin", "cashier"]);
+        if (!auth) return;
+        try {
+          const body = await readBody(req);
+          sendJson(res, 200, unlockReports(config.testTenantId, body?.pin, { role: auth.role, userId: auth.userId }));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+      // Report data needs a fresh unlock while the lock is on (the screen is not the only guard).
+      if (method === "GET" && path.startsWith("/v1/reports/")) {
+        const auth = requireAuth(req, res, config, ["admin", "cashier"]);
+        if (!auth) return;
+        const locked = reportsLockBlocker(config.testTenantId, req.headers["x-reports-unlock"], auth);
+        if (locked) {
+          sendJson(res, 423, { error: locked, code: "REPORTS_LOCKED" });
+          return;
+        }
+      }
       if (method === "GET" && path === "/v1/reports/shifts") {
         const auth = requireAuth(req, res, config, ["admin", "cashier"]);
         if (!auth) return;

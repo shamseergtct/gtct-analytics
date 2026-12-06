@@ -9,7 +9,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="stylesheet" href="/styles.css?v=dc1" />
     <link rel="stylesheet" href="/menu-setup.css" />
-    <link rel="stylesheet" href="/shop-settings.css?v=inv1" />
+    <link rel="stylesheet" href="/shop-settings.css?v=pin1" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
   </head>
   <body class="menu-setup-page shop-settings-page">
@@ -247,6 +247,29 @@
                 <p id="inv-msg" class="inv-msg" hidden></p>
                 <div class="inv-actions">
                   <button type="button" id="inv-save" class="btn primary">Save invoice number</button>
+                </div>
+              </div>
+              <div class="ms-card ss-card" id="reports-pin-card">
+                <h2>🔒 Reports PIN</h2>
+                <p class="muted helper">When on, everyone (admin too) must enter this 4-digit PIN every time the Reports page is opened. It locks again after 15 minutes without use.</p>
+                <label class="rpin-switch">
+                  <input id="rpin-enabled" type="checkbox" role="switch" />
+                  <span>Lock Reports with a PIN</span>
+                </label>
+                <div class="ss-fields rpin-grid">
+                  <label class="field">
+                    <span id="rpin-new-label">New PIN</span>
+                    <input id="rpin-new" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password" placeholder="4 digits" />
+                  </label>
+                  <label class="field">
+                    <span>Confirm PIN</span>
+                    <input id="rpin-confirm" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password" placeholder="4 digits" />
+                  </label>
+                </div>
+                <p id="rpin-state" class="muted inv-note"></p>
+                <p id="rpin-msg" class="inv-msg" hidden></p>
+                <div class="inv-actions">
+                  <button type="button" id="rpin-save" class="btn primary">Save Reports PIN</button>
                 </div>
               </div>
             </section>
@@ -589,8 +612,9 @@
     </div>
     <script type="module" src="/shop-settings.js"></script>
     <script type="module" src="/invoiceNumber.js?v=3"></script>
+    <script type="module" src="/reportsPinSettings.js?v=1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=20"></script>
+    <script defer src="/top-tools.js?v=24"></script>
   </body>
 </html>

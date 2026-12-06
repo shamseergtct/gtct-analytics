@@ -394,7 +394,7 @@ async function main() {
     const claimOf = (id) => db.prepare('SELECT driver_user_id d FROM order_delivery_claims WHERE order_id=?').get(id)?.d;
     must(relOrders.every((id) => claimOf(id) === 'cdb_boyQA15'), 'cloud rider holds K, L, M');
     cloudClaims = [];
-    // M: rider already reported cash -> release must be blocked.
+    // M: rider already reported cash (not handed over) -> release may still be allowed.
     markDeliveryPayment(shopId, M, 'CASH_WITH_BOY', 0, { ...actor, userId:'cdb_boyQA15' });
     const relRow = (id, rq) => ({ id:`clientQA_${id}`, localOrderId:id, claimedByDeliveryBoyId:'boyQA15', claimedByName:'Cloud Boy',
       releaseRequest:{ status:'PENDING', requestId:rq, reason:'Too far', deliveryBoyId:'boyQA15', deliveryBoyName:'Cloud Boy', requestedAt:Date.now() } });
@@ -422,15 +422,17 @@ async function main() {
     // Refuse L
     r = await httpJson(config.port,'POST',`/v1/delivery-review/${L}/release`,cashier,{ requestId:'rqL', decision:'REFUSE' });
     must(r.status === 200 && claimOf(L) === 'cdb_boyQA15', 'L refused: stays with rider');
-    // M blocked (payment reported)
+    // M: rider marked cash but nothing was handed over -> the shop may allow it; his mark is cleared.
     r = await httpJson(config.port,'POST',`/v1/delivery-review/${M}/release`,cashier,{ requestId:'rqM', decision:'ALLOW' });
-    must(r.status === 409 && r.json.code === 'RELEASE_BLOCKED' && claimOf(M) === 'cdb_boyQA15', `M blocked ${r.status} ${r.json?.code}`);
+    must(r.status === 200 && !claimOf(M) &&
+      !db.prepare(`SELECT 1 FROM delivery_order_payment_reports WHERE order_id=?`).get(M), `M allowed + mark cleared ${r.status} ${r.json?.code}`);
     // Decisions go to the cloud, K is published again as a free order.
     cloudBodies.length = 0;
     await syncCloudDeliveryBridge(shopId, config);
     const sent = cloudBodies[0]?.releaseDecisions || [];
-    must(sent.length === 2 && sent.some((d) => d.requestId === 'rqK' && d.decision === 'APPROVED' && d.id === `clientQA_${K}`) &&
-      sent.some((d) => d.requestId === 'rqL' && d.decision === 'REJECTED'), `decisions sent ${JSON.stringify(sent)}`);
+    must(sent.length === 3 && sent.some((d) => d.requestId === 'rqK' && d.decision === 'APPROVED' && d.id === `clientQA_${K}`) &&
+      sent.some((d) => d.requestId === 'rqL' && d.decision === 'REJECTED') &&
+      sent.some((d) => d.requestId === 'rqM' && d.decision === 'APPROVED'), `decisions sent ${JSON.stringify(sent)}`);
     must((cloudBodies[0].publishOrders || []).some((o) => o.localOrderId === K), 'K published again for all riders');
     cloudBodies.length = 0;
     await syncCloudDeliveryBridge(shopId, config);

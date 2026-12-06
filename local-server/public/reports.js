@@ -17,9 +17,14 @@ async function api(path, options = {}) {
     headers: {
       Accept: "application/json",
       ...(options.body ? { "Content-Type": "application/json" } : {}),
+      // 🔒 Reports PIN: this page's unlock (memory only — a reload asks again).
+      ...(pin.token ? { "X-Reports-Unlock": pin.token } : {}),
     },
     ...options,
   });
+  if (res.status === 423 && path.startsWith("/v1/reports/")) {
+    lockReports("Locked again — enter the Reports PIN.");
+  }
   const text = await res.text();
   let json = null;
   if (text) {
@@ -832,7 +837,15 @@ function renderAudit() {
     escapeHtml(`${r.tokenNumber != null ? `#${String(r.tokenNumber).padStart(3, "0")} · ` : ""}${r.orderNumber}`),
     escapeHtml(r.customerName || "—"),
     escapeHtml(r.riderName || "—"),
-    r.kind === "UNDO_DELIVERED" ? "↩ Undo delivered" : `↩ Called back from rider${r.fromStatus === "DELIVERED" ? " (was delivered)" : ""}`,
+    r.kind === "UNDO_DELIVERED"
+      ? "↩ Undo delivered"
+      : r.kind === "CHANGE_RIDER"
+        ? `🛵 Rider changed${r.newRiderName ? ` → ${r.newRiderName}` : ""}`
+        : r.kind === "EDIT_ORDER"
+          ? "✎ Taken back to edit"
+          : r.kind === "CHANGE_PAYMENT"
+            ? "💵 Payment changed"
+            : `↩ Called back from rider${r.fromStatus === "DELIVERED" ? " (was delivered)" : ""}`,
     escapeHtml(formatMoney(r.totalCents)),
     escapeHtml(r.reason),
     escapeHtml(r.by || "—"),
@@ -1410,6 +1423,7 @@ async function loadReport() {
   if (state.riderId) qs.set("riderId", state.riderId);
   setStatus("Loading…", true);
   const res = await api(`/v1/reports/summary?${qs.toString()}`);
+  if (res.status === 423) return; // PIN pad is showing
   if (!res.ok) {
     setStatus(res.json?.error || "Failed to load report", false);
     return;
@@ -1568,11 +1582,110 @@ async function login() {
 
 async function logout() {
   await api("/v1/session/logout", { method: "POST", body: "{}" });
+  pin.token = "";
   state.role = null;
   state.permissions = [];
   state.report = null;
   showLogin();
 }
+
+/* ---------- 🔒 Reports PIN ---------- */
+const pin = { token: "", on: false, lastUse: Date.now(), idleMs: 15 * 60 * 1000, busy: false, built: false };
+
+function lockReports(message = "") {
+  pin.token = "";
+  state.report = null;
+  $("reports-shell").hidden = true;
+  showPinPad(message);
+}
+
+function paintDots() {
+  const n = $("rp-input").value.length;
+  document.querySelectorAll("#reports-pin .rp-dots span").forEach((d, i) => d.classList.toggle("is-on", i < n));
+}
+
+function showPinPad(message = "") {
+  const box = $("reports-pin");
+  box.hidden = false;
+  const err = $("rp-error");
+  err.hidden = !message;
+  err.textContent = message;
+  $("rp-input").value = "";
+  paintDots();
+  if (!pin.built) {
+    pin.built = true;
+    const keys = box.querySelector(".rp-keys");
+    for (const k of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "⌫"]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = k ? "rp-key" : "rp-key is-blank";
+      b.textContent = k;
+      if (!k) b.disabled = true;
+      if (k === "⌫") b.setAttribute("aria-label", "Delete");
+      b.addEventListener("click", () => {
+        const input = $("rp-input");
+        if (k === "⌫") input.value = input.value.slice(0, -1);
+        else if (input.value.length < 4) input.value += k;
+        paintDots();
+        input.focus();
+        if (input.value.length === 4) void submitPin();
+      });
+      keys.append(b);
+    }
+    $("rp-input").addEventListener("input", (e) => {
+      e.target.value = e.target.value.replace(/\D/g, "").slice(0, 4);
+      paintDots();
+      if (e.target.value.length === 4) void submitPin();
+    });
+  }
+  setTimeout(() => $("rp-input").focus(), 30);
+}
+
+async function submitPin() {
+  if (pin.busy) return;
+  const value = $("rp-input").value;
+  if (!/^\d{4}$/.test(value)) return;
+  pin.busy = true;
+  const res = await api("/v1/reports/unlock", { method: "POST", body: JSON.stringify({ pin: value }) });
+  pin.busy = false;
+  if (!res.ok) {
+    $("rp-input").value = "";
+    paintDots();
+    const err = $("rp-error");
+    err.hidden = false;
+    err.textContent = res.json?.error || "Could not check the PIN.";
+    $("reports-pin").querySelector(".rp-card").classList.remove("is-shake");
+    void $("reports-pin").offsetWidth;
+    $("reports-pin").querySelector(".rp-card").classList.add("is-shake");
+    return;
+  }
+  pin.token = res.json?.token || "";
+  pin.idleMs = Number(res.json?.idleMinutes || 15) * 60000;
+  pin.lastUse = Date.now();
+  $("reports-pin").hidden = true;
+  $("reports-shell").hidden = false;
+  await loadReport();
+}
+
+/** Open the reports: PIN first when the lock is on. */
+async function openReports() {
+  const st = await api("/v1/shop-settings/reports-lock");
+  pin.on = Boolean(st.ok && st.json?.enabled);
+  if (pin.on && !pin.token) {
+    lockReports();
+    return;
+  }
+  $("reports-pin").hidden = true;
+  await loadReport();
+}
+
+// Locks itself after 15 minutes without use (someone walked away).
+for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+  document.addEventListener(ev, () => { pin.lastUse = Date.now(); }, { passive: true });
+}
+setInterval(() => {
+  if (pin.on && pin.token && Date.now() - pin.lastUse > pin.idleMs) lockReports("Locked after 15 minutes without use.");
+}, 20000);
 
 async function ensureSession() {
   const me = await api("/v1/session/me");
@@ -1587,7 +1700,7 @@ async function ensureSession() {
     return false;
   }
   showMain();
-  if (canViewReports()) await loadReport();
+  if (canViewReports()) await openReports();
   return true;
 }
 

@@ -197,7 +197,8 @@ export function markDeliveryPayment(shopId, orderId, reportType, expectedVersion
       db.prepare(`UPDATE delivery_order_payment_reports
         SET report_type = ?, amount_cents = ?, currency_code = ?, currency_decimals = ?,
             version = version + 1, updated_at = ?,
-            cash_cents = ?, shop_paid_cents = ?, credit_cents = ?
+            cash_cents = ?, shop_paid_cents = ?, credit_cents = ?,
+            entered_by_user_id = NULL, entered_by_role = NULL
         WHERE shop_id = ? AND order_id = ? AND driver_user_id = ?`)
         .run(kind, Number(order.total_cents), order.currency_code || '',
           Number(order.currency_decimals ?? 2), now,

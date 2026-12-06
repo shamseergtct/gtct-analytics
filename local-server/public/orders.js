@@ -1,6 +1,6 @@
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=cb2";
+import { renderBoard } from "./orderBoard.js?v=cb4";
 import { openPaymentEdit } from "./paymentEdit.js?v=2";
 import { openQuickAdd } from "./quickAdd.js?v=2";
 import { openDiscount } from "./discount.js?v=2";

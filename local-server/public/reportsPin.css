@@ -1,0 +1,23 @@
+/* 🔒 Reports PIN pad (reports.html) */
+.reports-pin { display: flex; justify-content: center; padding: 48px 16px; }
+.reports-pin[hidden] { display: none; }
+.rp-card { width: min(360px, 94vw); background: #fff; border: 1px solid #d7e0ea; border-radius: 20px; padding: 24px 22px 22px; text-align: center; box-shadow: 0 18px 48px rgba(15, 22, 33, 0.12); }
+.rp-card.is-shake { animation: rp-shake .35s ease; }
+@keyframes rp-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+.rp-lock { font-size: 34px; line-height: 1; }
+.rp-card h2 { margin: 10px 0 4px; font-size: 1.25rem; font-weight: 800; color: #142033; }
+.rp-help { margin: 0 0 14px; color: #5b6b7c; }
+.rp-dots { display: flex; justify-content: center; gap: 14px; margin: 6px 0 10px; }
+.rp-dots span { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #9fb3c8; }
+.rp-dots span.is-on { background: #0c447c; border-color: #0c447c; }
+.rp-input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.rp-error { margin: 4px 0 8px; color: #b42318; font-weight: 700; }
+.rp-error[hidden] { display: none; }
+.rp-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
+.rp-key { min-height: 58px; border-radius: 14px; border: 1px solid #d7e0ea; background: #f6f8fb; color: #0c447c; font: inherit; font-size: 1.35rem; font-weight: 800; cursor: pointer; }
+.rp-key:hover { background: #e6f1fb; }
+.rp-key:focus-visible { outline: 2px solid #378add; outline-offset: 2px; }
+.rp-key.is-blank { visibility: hidden; }
+
+/* Nothing of the report shows while it is locked. */
+#reports-shell[hidden] { display: none !important; }

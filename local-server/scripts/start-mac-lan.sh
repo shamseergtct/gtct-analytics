@@ -10,7 +10,11 @@ cd "$ROOT"
 
 # Only ONE copy of this script may run: several copies fight over port 8787 and
 # keep restarting each other (the page then "cannot be found" at random times).
-LOCK_FILE="${TMPDIR:-/tmp}/gtct-pos-start.pid"
+# One fixed place for every way of starting (Terminal, launchd auto-start): TMPDIR
+# differs between them, so a lock there let two launchers run at once.
+LOCK_DIR="$HOME/Library/Application Support/GTCT/RestaurantLocalServer"
+mkdir -p "$LOCK_DIR" 2>/dev/null || true
+LOCK_FILE="$LOCK_DIR/pos-start.pid"
 if [[ -f "$LOCK_FILE" ]]; then
   OTHER="$(cat "$LOCK_FILE" 2>/dev/null || true)"
   if [[ -n "$OTHER" && "$OTHER" != "$$" ]] && kill -0 "$OTHER" 2>/dev/null \
@@ -200,8 +204,16 @@ while true; do
   sleep "$WATCH_SECS"
 
   if [[ -n "$SERVER_PID" ]] && ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo "Server exited — restarting…"
+    wait "$SERVER_PID" 2>/dev/null && CODE=0 || CODE=$?
     SERVER_PID=""
+    # Exit 3 = port already used by another running POS copy. Leave it serving and
+    # stop this launcher (restarting every 15s only fills the log).
+    if [[ "$CODE" == "3" ]] || curl -fsS -o /dev/null --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null; then
+      echo "Another GTCT POS copy is already serving on port ${PORT}. This launcher stops."
+      echo "To restart the POS: bash scripts/restart-pos.sh"
+      exit 0
+    fi
+    echo "Server exited — restarting…"
     NEW_IP="$(detect_lan_ip)"
     if [[ -n "$NEW_IP" ]]; then
       start_lan "$NEW_IP"

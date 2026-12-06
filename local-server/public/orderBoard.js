@@ -9,7 +9,8 @@ import { openPaymentEdit } from "./paymentEdit.js?v=2";
 import { openPayCollect } from "./payCollect.js?v=2";
 import { openQuickAdd } from "./quickAdd.js?v=2";
 import { openDiscount } from "./discount.js?v=2";
-import { openCallback } from "./callback.js?v=1";
+import { openCallback } from "./callback.js?v=2";
+import { openDeliveredPayment } from "./deliveredPay.js?v=2";
 import { openCreditReceipt } from "./creditReceipt.js?v=3";
 import { openVoidBill, canVoidOrder } from "./voidBill.js?v=1";
 
@@ -616,10 +617,10 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     ["admin", "cashier"].includes(ctx.session.role) &&
     (ctx.session.permissions || []).includes("sales.orders.view");
   // Admin ↩ Call back: undo Delivered, or take the order back from the rider.
-  if (ctx.session.role === "admin" && order.deliveryCallback?.available && order.fulfillmentStatus !== "VOID") {
+  if (["admin", "cashier"].includes(ctx.session.role) && order.deliveryCallback?.available && order.fulfillmentStatus !== "VOID") {
     const cbBtn = node("button", "btn ghost board-detail-callback", "↩ Call back");
     cbBtn.type = "button";
-    cbBtn.title = order.deliveryCallback.delivered ? "Undo Delivered, or take it back from the rider" : "Take the order back from the rider";
+    cbBtn.title = "Change rider, edit the order, change payment or undo delivered";
     cbBtn.addEventListener("click", () => {
       openCallback({
         order,
@@ -629,7 +630,13 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
           if (ctx.onRefresh) await ctx.onRefresh();
           flashFootNote(
             dlg.querySelector(".board-detail-footer") || foot,
-            r.kind === "UNDO_DELIVERED" ? "Delivered removed — out for delivery again." : "Called back — ready to assign again.",
+            r.kind === "UNDO_DELIVERED"
+              ? "Delivered removed — out for delivery again."
+              : r.kind === "CHANGE_RIDER"
+                ? `Given to ${r.newRiderName || "the new rider"}.`
+                : r.kind === "CHANGE_PAYMENT"
+                  ? "Payment changed."
+                  : "Called back — ready to assign again.",
             true
           );
         },
@@ -1037,24 +1044,13 @@ function openAssignFor(order, ctx) {
 }
 
 async function markDeliveredByShop(order, ctx, btn) {
-  const ok = await confirmNear(
-    btn,
-    `Mark ${order.orderNumber} delivered by ${order.deliveryBoyName || "the rider"}?`,
-    { confirmLabel: "Delivered", cancelLabel: "Cancel" }
-  );
-  if (!ok) return;
-  btn.disabled = true;
-  const result = await ctx.api(
-    `/v1/delivery-review/${encodeURIComponent(order.orderId)}/delivered`,
-    "POST",
-    { expectedVersion: Number(order.deliveryLifecycle?.version || 0) }
-  );
-  if (!result.ok) {
-    window.alert(result.json?.error || "Could not mark delivered. Refresh and try again.");
-    btn.disabled = false;
-    return;
-  }
-  await ctx.onRefresh();
+  // Mark delivered + how it was paid (rider cash / shop / bank / credit / multiple).
+  await openDeliveredPayment({
+    orders: [order],
+    mode: "deliver",
+    api: ctx.api,
+    onDone: () => ctx.onRefresh(),
+  });
 }
 
 async function printRiderCopy(order, ctx, btn) {

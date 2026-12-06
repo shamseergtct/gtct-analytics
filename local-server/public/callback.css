@@ -1,0 +1,16 @@
+/* ↩ Call back window (callback.js). Builds on paymentEdit.css. */
+.cb-dialog { width: min(560px, 96vw); }
+.cb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+.cb-opt { position: relative; display: block; padding: 0.65rem 0.75rem; border: 1px solid #d7e0ea; border-radius: 12px; background: #fff; cursor: pointer; }
+.cb-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.cb-opt-body { display: grid; gap: 0.15rem; }
+.cb-opt-body strong { font-size: 1rem; }
+.cb-opt-body span { color: #5b6b7c; font-size: .84rem; }
+.cb-opt:has(input:checked) { border: 2px solid #0c447c; background: #e6f1fb; color: #0c447c; }
+.cb-opt:has(input:checked) .cb-opt-body span { color: #185fa5; }
+.cb-opt:has(input:focus-visible) { outline: 2px solid #378add; outline-offset: 2px; }
+.cb-opt.is-off { opacity: .45; cursor: default; }
+.cb-section { display: grid; gap: 0.4rem; }
+.cb-section[hidden] { display: none; }
+.cb-hint { font-weight: 600; color: #0c447c; }
+@media (max-width: 480px) { .cb-grid { grid-template-columns: 1fr; } }

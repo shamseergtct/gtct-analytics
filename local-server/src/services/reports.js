@@ -319,6 +319,7 @@ function buildOpsAudit(db, shopId, filters) {
     callbacks = db
       .prepare(
         `SELECT cb.callback_id, cb.order_id, cb.kind, cb.rider_name, cb.from_status, cb.reason, cb.created_at,
+                cb.new_rider_name,
                 o.order_number, o.token_number, o.customer_name, o.total_cents, o.block_number,
                 COALESCE(NULLIF(u.full_name, ''), u.username, cb.by_user_id) AS by_name
          FROM delivery_callbacks cb
@@ -338,6 +339,7 @@ function buildOpsAudit(db, shopId, filters) {
         totalCents: Number(r.total_cents || 0),
         kind: r.kind,
         riderName: r.rider_name || "",
+        newRiderName: r.new_rider_name || "",
         fromStatus: r.from_status || "",
         reason: r.reason || "",
         at: r.created_at,

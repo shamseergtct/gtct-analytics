@@ -898,6 +898,8 @@ function closeShiftDialog() {
   }
   const modeBox = $("shift-dialog-mode");
   if (modeBox) modeBox.hidden = true;
+  const pickWrap = $("shift-reopen-pick-wrap");
+  if (pickWrap) pickWrap.hidden = true;
   state._shiftReopenId = null;
 }
 
@@ -939,10 +941,49 @@ async function refreshShiftDateOptions() {
   const res = await api(`/v1/business-shift?businessDate=${encodeURIComponent(businessDate)}`);
   if (!$("shift-dialog")?.open) return;
   const shifts = res.ok ? res.json?.dateShifts || [] : [];
-  const closed = shifts.filter((s) => s.status === "CLOSED");
-  // Most recent closed shift for this date (API returns opened_at DESC).
+  // Closed shifts of this date that have sales (an empty shift is the same as a new one,
+  // so it is never offered). The current shift is never a candidate.
+  // Most tokens first, so the real day's shift is the default when a date has several.
+  const closed = shifts
+    .filter((s) => s.status === "CLOSED" && Number(s.lastTokenNumber || 0) > 0)
+    .filter((s) => s.shiftId !== state.activeShift?.shiftId)
+    .sort((a, b) => Number(b.lastTokenNumber || 0) - Number(a.lastTokenNumber || 0) ||
+      String(b.openedAt || "").localeCompare(String(a.openedAt || "")));
   // Reopening a closed shift stays admin-only; a cashier always opens a new one.
   const reopenCandidate = state.role === "admin" ? closed[0] || null : null;
+  const pickWrap = $("shift-reopen-pick-wrap");
+  const pick = $("shift-reopen-pick");
+  if (pickWrap) pickWrap.hidden = true;
+  if (reopenCandidate && pick && pickWrap && closed.length > 1) {
+    const when = (iso) => {
+      const d = new Date(iso || "");
+      return Number.isNaN(d.getTime())
+        ? ""
+        : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    };
+    pick.replaceChildren(
+      ...closed.map((s) => {
+        const last = String(s.lastTokenNumber || 0).padStart(3, "0");
+        return new Option(`Opened ${when(s.openedAt)} · tokens 001–${last}`, s.shiftId);
+      })
+    );
+    pick.value = reopenCandidate.shiftId;
+    pickWrap.hidden = false;
+    pick.onchange = () => {
+      const chosen = closed.find((s) => s.shiftId === pick.value);
+      if (!chosen) return;
+      state._shiftReopenId = chosen.shiftId;
+      const detail = $("shift-mode-reopen-detail");
+      if (detail) {
+        detail.textContent = `Closed shift · last token ${String(chosen.lastTokenNumber || 0).padStart(3, "0")}, continues at ${String(chosen.nextTokenNumber || 1).padStart(3, "0")}.`;
+      }
+      const reopen = $("shift-mode-reopen");
+      if (reopen && !reopen.checked) {
+        reopen.checked = true;
+        syncShiftConfirmLabel();
+      }
+    };
+  }
 
   if (reopenCandidate) {
     state._shiftReopenId = reopenCandidate.shiftId;

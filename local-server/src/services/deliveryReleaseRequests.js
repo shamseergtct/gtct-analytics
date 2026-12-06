@@ -61,6 +61,22 @@ export function releaseBlocker(db, shopId, orderId) {
   return '';
 }
 
+/** Why a rider's give-back cannot be allowed now ('' = it can). */
+function riderReleaseBlocker(db, shopId, orderId) {
+  const order = db.prepare(`SELECT status FROM orders WHERE tenant_id=? AND order_id=?`).get(shopId, orderId);
+  if (!order) return 'Order not found.';
+  if (order.status !== 'OPEN') return 'Order is no longer open.';
+  const life = db.prepare(`SELECT status FROM delivery_order_lifecycle WHERE shop_id=? AND order_id=?`).get(shopId, orderId);
+  if (life && life.status !== 'PENDING') return 'The rider already marked this order as delivered or asked to cancel it.';
+  const has = (sql) => {
+    try { return Boolean(db.prepare(sql).get(shopId, orderId)); } catch { return false; }
+  };
+  if (has(`SELECT 1 FROM delivery_cash_handovers WHERE shop_id=? AND order_id=?`)) return 'Cash for this order was already handed over.';
+  if (has(`SELECT 1 FROM delivery_rider_net_settlement_orders WHERE shop_id=? AND order_id=?`)) return 'This bill is already in a rider collection (Rider cash).';
+  if (has(`SELECT 1 FROM delivery_commission_accrual_orders WHERE shop_id=? AND order_id=?`)) return 'Rider commission that includes this bill was already approved.';
+  return '';
+}
+
 /**
  * Cashier/Admin answer. decision: 'ALLOW' | 'REFUSE'.
  * ALLOW removes the rider's claim (only that rider's, only if nothing happened yet).
@@ -84,11 +100,20 @@ export function decideReleaseRequest(shopId, orderId, input, actor) {
       if (claim && req.driver_user_id && claim.driver_user_id !== req.driver_user_id) {
         fail(409, 'This order is now with another delivery boy.', 'OTHER_RIDER');
       }
-      const blocker = releaseBlocker(db, shopId, orderId);
+      // The rider asked: a payment he marked does not block it (it is cleared below,
+      // he no longer has the bill). Delivered / cancel request / money moved does.
+      const blocker = riderReleaseBlocker(db, shopId, orderId);
       if (blocker) fail(409, blocker, 'RELEASE_BLOCKED');
       if (claim) {
         db.prepare(`DELETE FROM delivery_order_lifecycle WHERE shop_id=? AND order_id=? AND status='PENDING'`).run(shopId, orderId);
         db.prepare(`DELETE FROM order_delivery_claims WHERE shop_id=? AND order_id=?`).run(shopId, orderId);
+        for (const table of ['delivery_credit_reviews', 'delivery_split_credit_decisions', 'delivery_order_payment_reports']) {
+          try {
+            db.prepare(`DELETE FROM ${table} WHERE shop_id=? AND order_id=?`).run(shopId, orderId);
+          } catch {
+            /* table not there on an older database */
+          }
+        }
       }
     }
     db.prepare(`UPDATE delivery_release_requests SET status=?, decided_by_user_id=?, decided_at=?, note=?, decision_sent=0
