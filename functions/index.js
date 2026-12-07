@@ -1007,6 +1007,7 @@ exports.restaurantDeliveryBridge = onRequest(
           posDelivered: row.posDelivered === true,
           posCallbackId: row.posCallbackId || "",
           posVoided: row.posVoided === true,
+          posOnHold: row.posOnHold === true,
           posMoney: row.posMoney || null,
           posRiderDay: row.posRiderDay || null,
           paymentReport: row.paymentReport || null,
@@ -1035,6 +1036,45 @@ exports.restaurantDeliveryBridge = onRequest(
       const posHasClaim = Boolean(posClaimBoyId);
       const prevStatus = String(prev.status || "").toUpperCase();
       const lifeStatus = String(prev.deliveryLifecycle?.status || "PENDING").toUpperCase();
+      // Taken back on the POS (back to pending): out of the rider pool and the rider's
+      // list until the shop marks it Ready again (then the normal publish below
+      // makes it AVAILABLE). Finished orders are never put on hold.
+      if (order.posOnHold === true) {
+        if (!existing.exists) continue;
+        if (
+          ["DELIVERED", "CANCELLED"].includes(prevStatus) ||
+          ["DELIVERED", "CANCELLED"].includes(lifeStatus)
+        ) {
+          continue;
+        }
+        const hadRider = ["CLAIMED", "CANCEL_REQUESTED"].includes(prevStatus);
+        const holdNext = {
+          ...prev,
+          posOnHold: true,
+          status: "ON_HOLD",
+          claimedByDeliveryBoyId: "",
+          claimedByName: "",
+          claimedByUid: "",
+          claimedAt: null,
+          paymentReport: hadRider ? { status: "UNMARKED", version: 0 } : prev.paymentReport || null,
+          lastReleasedByDeliveryBoyId: hadRider
+            ? prev.claimedByDeliveryBoyId || ""
+            : prev.lastReleasedByDeliveryBoyId || "",
+          releaseRequest:
+            prev.releaseRequest?.status === "PENDING"
+              ? { ...prev.releaseRequest, status: "APPROVED", note: "Shop took the order back", decidedAt: now }
+              : prev.releaseRequest || null,
+          localClaimApplied: true,
+          localStatusApplied: true,
+          localPaymentApplied: true,
+          localReleaseApplied: true,
+        };
+        if (publishFingerprint(prev) !== publishFingerprint(holdNext)) {
+          await ref.set({ ...holdNext, updatedAt: now }, { merge: true });
+          published.push(localOrderId);
+        }
+        continue;
+      }
       // Voided on the POS: out of the rider pool and lists (a delivered order cannot be voided).
       if (order.posVoided === true) {
         if (!existing.exists) continue;
@@ -1299,7 +1339,9 @@ exports.restaurantDeliveryBridge = onRequest(
             status: "PENDING",
             version: 0,
           },
-          localClaimApplied: false,
+          // Nothing for the POS to apply while it waits in the pool (a rider's
+          // accept sets this to false); keeps it out of the per-sync pending query.
+          localClaimApplied: true,
           localStatusApplied: true,
           localPaymentApplied: true,
           publishedAt: prev.publishedAt || now,
@@ -1312,16 +1354,48 @@ exports.restaurantDeliveryBridge = onRequest(
       published.push(localOrderId);
     }
 
-    // Single client query (no composite index). Filter pending apply flags in memory.
-    const clientOrdersSnap = await db
-      .collection(RESTAURANT_DELIVERY_ORDERS)
-      .where("clientId", "==", clientId)
-      .limit(300)
-      .get();
-    const clientOrders = clientOrdersSnap.docs.map((docSnap) => ({
-      id: docSnap.id,
-      ...docSnap.data(),
-    }));
+    // Only the orders that have something waiting for the POS (one small query per
+    // flag; equality filters only, so no composite index). The old single query read
+    // 300 of the shop's orders every sync: costly, and orders outside those 300 never
+    // reached the POS (e.g. a rider's "Delivered").
+    const pendingQuery = (field) =>
+      db
+        .collection(RESTAURANT_DELIVERY_ORDERS)
+        .where("clientId", "==", clientId)
+        .where(field, "==", false)
+        .limit(200)
+        .get();
+    const pendingSnaps = await Promise.all([
+      pendingQuery("localClaimApplied"),
+      pendingQuery("localStatusApplied"),
+      pendingQuery("localPaymentApplied"),
+      pendingQuery("localReleaseApplied"),
+      pendingQuery("localUndoApplied"),
+    ]);
+    const clientOrderMap = new Map();
+    for (const snap of pendingSnaps) {
+      for (const docSnap of snap.docs) {
+        if (!clientOrderMap.has(docSnap.id)) {
+          clientOrderMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
+        }
+      }
+    }
+    const clientOrders = [...clientOrderMap.values()];
+    // Pool orders published by older code carry localClaimApplied=false with nothing
+    // to apply: mark them once so they stop being read on every sync.
+    for (const row of clientOrders) {
+      if (row.status === "AVAILABLE" && row.localClaimApplied === false && !row.claimedByDeliveryBoyId) {
+        const healRef = db.collection(RESTAURANT_DELIVERY_ORDERS).doc(row.id);
+        // In a transaction: a rider accepting at this moment must keep its flag.
+        await db.runTransaction(async (tx) => {
+          const cur = await tx.get(healRef);
+          const d = cur.exists ? cur.data() || {} : {};
+          if (d.status === "AVAILABLE" && d.localClaimApplied === false && !d.claimedByDeliveryBoyId) {
+            tx.update(healRef, { localClaimApplied: true });
+          }
+        });
+      }
+    }
     const pendingClaims = clientOrders.filter(
       (row) =>
         row.localClaimApplied === false &&
@@ -1364,10 +1438,15 @@ exports.restaurantDeliveryBridge = onRequest(
 
     // Commission settings of the delivery boys working this shop's orders (from
     // their GTCT Analytics profile) so the POS settles with the same percentage.
+    // Riders of the pending orders, plus the shop's app riders the POS lists now and then.
+    const posRiderIds = (Array.isArray(body.riderIds) ? body.riderIds : [])
+      .map((v) => String(v || "").trim())
+      .filter((v) => /^[A-Za-z0-9_-]{1,80}$/.test(v));
     const boyIds = [
-      ...new Set(
-        clientOrders.map((row) => String(row.claimedByDeliveryBoyId || "").trim()).filter(Boolean)
-      ),
+      ...new Set([
+        ...clientOrders.map((row) => String(row.claimedByDeliveryBoyId || "").trim()).filter(Boolean),
+        ...posRiderIds,
+      ]),
     ].slice(0, 100);
     let riders = [];
     if (boyIds.length) {
@@ -1404,6 +1483,7 @@ exports.restaurantDeliveryBridge = onRequest(
       body.businessShift && typeof body.businessShift === "object"
         ? String(body.businessShift.businessDate || "").slice(0, 10)
         : "";
+    // Counts over the orders read above (only those waiting for the POS).
     const poolStats = {
       total: clientOrders.length,
       available: 0,
@@ -1440,6 +1520,8 @@ exports.restaurantDeliveryBridge = onRequest(
       undoDecided,
       riders,
       poolStats,
+      // This cloud understands "posOnHold" (order taken back on the POS).
+      features: { posOnHold: true },
     });
   }
 );

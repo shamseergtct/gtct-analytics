@@ -521,10 +521,16 @@ export default function DeliveryBoyCollection({
       setShopOrders([]);
       return undefined;
     }
-    const shopQuery = query(
-      collection(db, RESTAURANT_DELIVERY_ORDERS),
-      where("clientId", "==", clientId)
-    );
+    // Only the selected business day (everything below filters to it anyway);
+    // the whole shop history was read again on every open and every change.
+    const day = String(effectiveDate || "").slice(0, 10);
+    const shopQuery = /^\d{4}-\d{2}-\d{2}$/.test(day)
+      ? query(
+          collection(db, RESTAURANT_DELIVERY_ORDERS),
+          where("clientId", "==", clientId),
+          where("businessDate", "==", day)
+        )
+      : query(collection(db, RESTAURANT_DELIVERY_ORDERS), where("clientId", "==", clientId));
     return onSnapshot(
       shopQuery,
       (snapshot) => {
@@ -534,7 +540,7 @@ export default function DeliveryBoyCollection({
       },
       () => setShopOrders([])
     );
-  }, [clientId]);
+  }, [clientId, effectiveDate]);
 
   useEffect(() => {
     if (!clientId || !effectiveDate) {

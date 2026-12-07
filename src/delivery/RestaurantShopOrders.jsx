@@ -633,13 +633,18 @@ export function splitDeliveredOrder(order) {
 function shopDayTotals(orders, businessDate, deliveredCount = orders.length) {
   const day = String(businessDate || "").slice(0, 10);
   let best = null;
+  let bestRev = -1;
   let bestAt = -1;
   for (const o of orders) {
     const d = o?.posRiderDay;
     if (!d || Number(d.v) !== 1 || String(d.businessDate || "") !== day) continue;
+    // Newest totals win: the POS stamps each version ("rev"); older POS builds
+    // have none, then the most recently updated order decides.
+    const rev = Number(d.rev || 0);
     const at = Number(o.updatedAt || o.publishedAt || 0);
-    if (at > bestAt) {
+    if (rev > bestRev || (rev === bestRev && at > bestAt)) {
       best = d;
+      bestRev = rev;
       bestAt = at;
     }
   }
@@ -1516,15 +1521,22 @@ export default function RestaurantShopOrders({
       return undefined;
     }
     setError("");
+    // Only the open shift day (the screen shows nothing else): loading the rider's
+    // whole history on every open cost Firestore reads that grew every day.
+    const shiftDayFilter = /^\d{4}-\d{2}-\d{2}$/.test(activeShiftDate)
+      ? [where("businessDate", "==", activeShiftDate)]
+      : [];
     const availableQuery = query(
       collection(db, RESTAURANT_DELIVERY_ORDERS),
       where("clientId", "==", clientId),
-      where("status", "==", POOL_STATUS.AVAILABLE)
+      where("status", "==", POOL_STATUS.AVAILABLE),
+      ...shiftDayFilter
     );
     const mineQuery = query(
       collection(db, RESTAURANT_DELIVERY_ORDERS),
       where("clientId", "==", clientId),
-      where("claimedByDeliveryBoyId", "==", deliveryBoyId)
+      where("claimedByDeliveryBoyId", "==", deliveryBoyId),
+      ...shiftDayFilter
     );
 
     let availableRows = [];
