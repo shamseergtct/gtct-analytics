@@ -43,7 +43,7 @@
 
   /** Find order: one search for any order (token / invoice / customer / building). F2 opens it. */
   function openFind() {
-    import("/quickFind.js?v=18")
+    import("/quickFind.js?v=19")
       .then((m) => m.openQuickFind())
       .catch(() => window.alert("Find order could not load. Refresh the page."));
   }
@@ -97,7 +97,7 @@
               target.value = before;
               target.dispatchEvent(new Event("input", { bubbles: true }));
             }
-            import("/quickFind.js?v=18")
+            import("/quickFind.js?v=19")
               .then((m) => m.openBillByCode(code))
               .catch(() => {});
           }
@@ -378,7 +378,7 @@
     if (!header) return;
     addStyles();
     // 🔔 Rider requests bell (Sales too).
-    ensureScript("/rider-alert.js?v=2", "GTCTRiderAlert");
+    ensureScript("/rider-alert.js?v=3", "GTCTRiderAlert");
     tools = header.querySelector(".topbar-actions");
     const marks = [["#shift-menu", "shift"], ["#caller-id-btn", "caller"], ["#pending-payments-btn", "unpaid"]];
     for (const [sel, key] of marks) {
@@ -434,7 +434,7 @@
     // Caller lookup and the print failure alert on every page.
     ensureScript("/caller-bar.js?v=2", "GTCTCallerBar");
     ensureScript("/print-alert.js?v=1", "GTCTPrintAlert");
-    ensureScript("/rider-alert.js?v=2", "GTCTRiderAlert");
+    ensureScript("/rider-alert.js?v=3", "GTCTRiderAlert");
     await refreshShift();
     await refreshCounts();
     setInterval(() => { if (!document.hidden) void refreshCounts(); }, 20000);

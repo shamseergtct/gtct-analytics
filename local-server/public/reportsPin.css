@@ -21,3 +21,8 @@
 
 /* Nothing of the report shows while it is locked. */
 #reports-shell[hidden] { display: none !important; }
+
+/* Shop time zone does not match this PC */
+.reports-tz-warn { margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; background: #fff4e5; border: 1px solid #f3c98b; color: #8a4b00; font-weight: 600; }
+.reports-tz-warn a { color: #1d4ed8; margin-left: 6px; white-space: nowrap; }
+.reports-tz-warn[hidden] { display: none !important; }

@@ -729,8 +729,10 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
           st.disabled = false;
           return;
         }
+        const assignNow = !handoff && (await askAssignAfterReady(order, ctx, st));
         document.getElementById("board-detail-dialog")?.close();
         await ctx.onRefresh();
+        if (assignNow) openAssignAfterReady(order, ctx);
       });
       foot.append(st);
     }
@@ -1043,6 +1045,24 @@ function openAssignFor(order, ctx) {
   });
 }
 
+/** After Ready on a delivery order with no rider: ask "Assign a rider now?" — Yes opens Assign rider, No just closes. */
+async function askAssignAfterReady(order, ctx, anchor) {
+  const session = ctx.session || {};
+  if (orderTypeKey(order) !== "DELIVERY" || order.deliveryBoyName) return false;
+  if (!["admin", "cashier"].includes(session.role)) return false;
+  if (!(session.permissions || []).includes("sales.orders.view")) return false;
+  const yes = await confirmNear(anchor, `${order.orderNumber} is ready. Do you want to assign a rider?`, {
+    confirmLabel: "Yes",
+    cancelLabel: "No",
+  });
+  return yes;
+}
+
+function openAssignAfterReady(order, ctx) {
+  const ready = { ...order, dispatch: { ...(order.dispatch || {}), ready: true } };
+  void openAssignFor(ready, ctx);
+}
+
 async function markDeliveredByShop(order, ctx, btn) {
   // Mark delivered + how it was paid (rider cash / shop / bank / credit / multiple).
   await openDeliveredPayment({
@@ -1135,8 +1155,14 @@ function appendActionsRow(article, order, ctx) {
         "POST",
         { expectedRevision: dispatch.revision }
       );
-      if (!result.ok) window.alert(result.json.error || "Could not confirm. Refresh and review.");
+      if (!result.ok) {
+        window.alert(result.json.error || "Could not confirm. Refresh and review.");
+        await onRefresh();
+        return;
+      }
+      const assignNow = !handoff && !riderHolding && (await askAssignAfterReady(order, ctx, actionBtn));
       await onRefresh();
+      if (assignNow) openAssignAfterReady(order, ctx);
     });
   } else if (order.fulfillmentStatus !== "VOID" && dispatch.canUnmarkReady && canDispatch) {
     const riderHolding = Boolean(order.deliveryBoyName) && !handoff;

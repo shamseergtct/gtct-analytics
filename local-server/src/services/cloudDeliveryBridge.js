@@ -563,6 +563,14 @@ let lastPublishedVersion = "";
 // More changed orders than one sync may send: keep publishing until all are out.
 let publishBacklog = false;
 const PUBLISH_PER_SYNC = 150;
+// The cloud says it understands "posOnHold" (order taken back to pending on the POS).
+// Never sent before that: an older cloud would put a not-ready order in the pool.
+let cloudHoldSupported = false;
+// The shop's app riders are sent now and then so the cloud returns their commission.
+const RIDER_IDS_EVERY_MS = 5 * 60 * 1000;
+let lastRiderIdsAt = 0;
+// Rider day totals: one "rev" per content, so the rider app can tell the newest copy.
+const riderDayRevs = new Map();
 
 function publishPayloadFingerprint(payload) {
   try {
@@ -595,6 +603,7 @@ function publishPayloadFingerprint(payload) {
       posDelivered: Boolean(payload.posDelivered),
       posCallbackId: payload.posCallbackId || "",
       posVoided: Boolean(payload.posVoided),
+      posOnHold: Boolean(payload.posOnHold),
       posMoney: payload.posMoney || null,
       posRiderDay: payload.posRiderDay || null,
       claimRevision: payload.claimRevision || "",
@@ -626,6 +635,7 @@ function buildPublishPayload(shopId, order, moneyCache = null) {
     : { posMoney: null, posRiderDay: null };
   return {
     posVoided: Boolean(order.voided),
+    posOnHold: Boolean(order.onHold),
     posMoney: money.posMoney,
     posRiderDay: money.posRiderDay,
     localOrderId: order.orderId,
@@ -1000,13 +1010,41 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
   const seenPublishIds = new Set();
   const moneyCache = publishSource ? createMoneyCache(getDb(), shopId) : null;
   let changedCount = 0;
+  // The fingerprint each sent payload was compared with (stored after success).
+  const sentFp = new Map();
+  // A rider's day totals change with every delivery; re-sending them on every order
+  // of that rider rewrote up to ~80 cloud docs each time. Only the rider's newest
+  // order of the day (the "carrier") is re-sent for a totals change; other orders
+  // carry the fresh totals only when they are sent for their own changes.
+  const carriers = new Map();
+  for (const order of publishSource || []) {
+    if (!order.claimedByLocal || !order.businessDate || order.voided) continue;
+    const key = `${order.claimedByLocal}|${order.businessDate}`;
+    const cur = carriers.get(key);
+    const at = String(order.createdAt || "");
+    if (!cur || at > cur.at || (at === cur.at && String(order.orderId) > cur.id)) {
+      carriers.set(key, { at, id: String(order.orderId) });
+    }
+  }
   for (const order of publishSource || []) {
     const payload = buildPublishPayload(shopId, order, moneyCache);
     const id = String(payload.localOrderId || "");
     if (!id) continue;
     seenPublishIds.add(id);
-    const fp = publishPayloadFingerprint(payload);
+    const dayKey = order.claimedByLocal && order.businessDate ? `${order.claimedByLocal}|${order.businessDate}` : "";
+    if (payload.posRiderDay && dayKey) {
+      const content = JSON.stringify(payload.posRiderDay);
+      let rev = riderDayRevs.get(dayKey);
+      if (!rev || rev.content !== content) {
+        rev = { content, rev: Math.max(Date.now(), (rev?.rev || 0) + 1) };
+        riderDayRevs.set(dayKey, rev);
+      }
+      payload.posRiderDay = { ...payload.posRiderDay, rev: rev.rev };
+    }
+    const isCarrier = dayKey && carriers.get(dayKey)?.id === id;
+    const fp = publishPayloadFingerprint(isCarrier ? payload : { ...payload, posRiderDay: null });
     if (lastPublishFp.get(id) === fp) continue;
+    sentFp.set(payload, fp);
     // Only CHANGED orders count against the per-sync limit; the rest go next sync.
     changedCount += 1;
     if (publishOrders.length < PUBLISH_PER_SYNC) publishOrders.push(payload);
@@ -1032,18 +1070,38 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
         lastTokenNumber: activeShift.lastTokenNumber,
       }
     : { status: "CLOSED" };
+  let riderIds = null;
+  if (Date.now() - lastRiderIdsAt >= RIDER_IDS_EVERY_MS) {
+    try {
+      riderIds = getDb()
+        .prepare(`SELECT user_id FROM staff_users WHERE shop_id = ? AND user_id LIKE 'cdb\\_%' ESCAPE '\\' LIMIT 100`)
+        .all(shopId)
+        .map((r) => String(r.user_id).slice(4))
+        .filter(Boolean);
+    } catch {
+      riderIds = null;
+    }
+  }
   const response = await postBridge(cfg.url, cfg, {
     clientId: cfg.clientId,
     publishOrders,
     businessShift,
+    ...(riderIds && riderIds.length ? { riderIds } : {}),
     ...(releaseDecisions.length ? { releaseDecisions } : {}),
     ...(undoDecisions.length ? { undoDecisions } : {}),
   });
+  if (riderIds) lastRiderIdsAt = Date.now();
+  const holdNow = response?.features?.posOnHold === true;
+  if (holdNow !== cloudHoldSupported) {
+    cloudHoldSupported = holdNow;
+    // Rebuild the publish list next sync (taken-back orders join or leave it).
+    lastPublishedVersion = "";
+  }
   markReleaseDecisionsSent(shopId, response.releaseDecided);
   markUndoDecisionsSent(shopId, response.undoDecided);
   for (const payload of publishOrders) {
     const id = String(payload.localOrderId || "");
-    if (id) lastPublishFp.set(id, publishPayloadFingerprint(payload));
+    if (id) lastPublishFp.set(id, sentFp.get(payload) || publishPayloadFingerprint(payload));
   }
   // Everything up to this database state is now in the cloud.
   if (buildVersion) lastPublishedVersion = buildVersion;
@@ -1189,7 +1247,14 @@ function listPublishableDeliveryOrders(shopId) {
     const claimed = Boolean(o.claimed_order_id);
     const state = readOrderOperationalState(db, shopId, o);
     // Unclaimed: only when ready for the pool. Claimed: always sync payment.
-    if (!claimed && !state.dispatch.ready) continue;
+    // Taken back to pending (not ready, no rider): tell the cloud "on hold" so it
+    // leaves the rider app (only when the cloud understands it).
+    const onHold =
+      !claimed &&
+      !state.dispatch.ready &&
+      cloudHoldSupported &&
+      (!o.life_status || o.life_status === "PENDING");
+    if (!claimed && !state.dispatch.ready && !onHold) continue;
     if (seen.has(o.order_id)) continue;
     seen.add(o.order_id);
     out.push({
@@ -1216,6 +1281,7 @@ function listPublishableDeliveryOrders(shopId) {
       callback: latestCallback(db, shopId, o.order_id),
       expectedRevision: state.dispatch.revision || "",
       claimedByLocal: claimed ? String(o.claimed_by || "") : "",
+      onHold,
     });
   }
   // Voided delivery orders (recent): tell the cloud so they leave the rider pool / lists.

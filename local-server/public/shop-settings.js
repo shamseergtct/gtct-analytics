@@ -2,6 +2,7 @@
  * Shop Settings — admin UI (Phase 1.7).
  */
 import { createMoneyFormatter } from "./money.js";
+import { pcTimeZone, timeZoneList, timeZoneMismatch } from "./tzCheck.js?v=1";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
 
 const $ = (id) => document.getElementById(id);
@@ -141,7 +142,7 @@ function fillForm(shop) {
   }
   if ($("f-cloud-client-id")) $("f-cloud-client-id").value = shop.cloudClientId || "";
   if ($("f-cloud-bridge-url")) $("f-cloud-bridge-url").value = shop.cloudBridgeUrl || "";
-  $("f-timezone").value = shop.timezone || "UTC";
+  fillTimeZone(shop.timezone || "UTC");
   if ($("f-phone-cc")) $("f-phone-cc").value = shop.phoneCountryCode || "";
   $("f-date-format").value = shop.dateFormat || "YYYY-MM-DD";
   const subDisplay = shop.subcategoryDisplay === "pills" ? "pills" : "cards";
@@ -1374,3 +1375,45 @@ const cidTimer = setInterval(() => {
 }, 5000);
 void cidTimer;
 setTimeout(() => void loadCallerIdAgent(), 1500);
+
+function fillTimeZone(zone) {
+  const sel = $("f-timezone");
+  if (!sel) return;
+  const { top, rest } = timeZoneList(zone);
+  sel.innerHTML = "";
+  const add = (parent, z) => {
+    const o = document.createElement("option");
+    o.value = z;
+    o.textContent = z === pcTimeZone() ? `${z} (this PC)` : z;
+    parent.append(o);
+  };
+  top.forEach((z) => add(sel, z));
+  if (rest.length) {
+    const g = document.createElement("optgroup");
+    g.label = "All time zones";
+    rest.forEach((z) => add(g, z));
+    sel.append(g);
+  }
+  sel.value = zone;
+  showTimeZoneWarn();
+}
+
+function showTimeZoneWarn() {
+  const warn = $("f-timezone-warn");
+  if (!warn) return;
+  const m = timeZoneMismatch($("f-timezone")?.value);
+  warn.hidden = !m;
+  warn.textContent = m ? `⚠ ${m.text} Pick ${m.pcZone} and Save.` : "";
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  $("f-timezone")?.addEventListener("change", showTimeZoneWarn);
+  $("f-timezone-pc")?.addEventListener("click", () => {
+    const pc = pcTimeZone();
+    if (!pc) return;
+    if (![...$("f-timezone").options].some((o) => o.value === pc)) fillTimeZone(pc);
+    $("f-timezone").value = pc;
+    // Same path as picking it by hand: marks the form changed (Save).
+    $("f-timezone").dispatchEvent(new Event("change", { bubbles: true }));
+  });
+});

@@ -141,6 +141,10 @@ function Set-NeverSleep {
 
 Set-NeverSleep
 Add-PortRule
+# Second PCs find this POS by asking on UDP 8790 (answered by the launcher).
+Remove-Rule "GTCT Restaurant Pilot Discovery"
+& netsh advfirewall firewall add rule name="GTCT Restaurant Pilot Discovery" dir=in action=allow protocol=UDP localport=8790 profile=any enable=yes | Out-Null
+Write-Log "Firewall port rule: UDP 8790 (GTCT Restaurant Pilot Discovery)"
 Add-ProgramRule $RuleNodeX64 (Join-Path $InstallDir "runtime\win-x64\node.exe")
 Add-ProgramRule $RuleNodeArm (Join-Path $InstallDir "runtime\win-arm64\node.exe")
 Set-NetworksPrivate

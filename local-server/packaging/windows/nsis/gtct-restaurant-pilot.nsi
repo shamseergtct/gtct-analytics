@@ -17,11 +17,19 @@ SetCompressor /SOLID lzma
 !define HOST_TASK_NAME "GTCT Restaurant Host"
 !define LAN_TASK_NAME "GTCT Restaurant LAN Prepare"
 !define CALLER_ID_TASK_NAME "GTCT Restaurant Caller ID Modem"
+!define TERMINAL_TASK_NAME "GTCT Restaurant Terminal"
 
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
+
+; "main" = this PC keeps the POS and its data (default, unchanged behaviour).
+; "terminal" = second PC: finds the main PC on the network by itself.
+Var Role
+Var RoleMain
+Var RoleTerminal
 
 Name "${PRODUCT_NAME_FULL}"
 OutFile "..\dist\GTCT-Restaurant-Pilot-Setup-${PRODUCT_VERSION}.exe"
@@ -36,10 +44,12 @@ ShowUnInstDetails show
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "LICENSE-PILOT.txt"
+Page custom RolePage RolePageLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\GTCTRestaurantPilot.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Open GTCT Restaurant in browser"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Open GTCT Restaurant now"
+!define MUI_FINISHPAGE_RUN_FUNCTION OpenAfterInstall
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -55,10 +65,67 @@ Function .onInit
     MessageBox MB_ICONSTOP "GTCT Restaurant Pilot requires 64-bit Windows (x64 or ARM64)."
     Abort
   ${EndIf}
+  ; Upgrade keeps the role chosen last time.
+  ReadRegStr $Role HKLM "${UNINST_KEY}" "InstallRole"
+  ${If} $Role != "terminal"
+    StrCpy $Role "main"
+  ${EndIf}
+FunctionEnd
+
+Function RolePage
+  !insertmacro MUI_HEADER_TEXT "Which PC is this?" "Choose once. The second PC finds the main PC by itself — no address to type."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateRadioButton} 0 6u 100% 14u "Main POS PC  (keeps the orders and data — install this on one PC only)"
+  Pop $RoleMain
+  ${NSD_CreateLabel} 14u 22u 95% 18u "Printers, cash and the database live here. Phones, tablets and other PCs connect to this PC."
+  Pop $0
+  ${NSD_CreateRadioButton} 0 50u 100% 14u "Second PC (terminal)  — uses the POS from the main PC"
+  Pop $RoleTerminal
+  ${NSD_CreateLabel} 14u 66u 95% 30u "One desktop icon. It finds the main PC on the shop network automatically, also after a router restart or address change. Nothing to type or scan."
+  Pop $0
+  ${If} $Role == "terminal"
+    ${NSD_Check} $RoleTerminal
+  ${Else}
+    ${NSD_Check} $RoleMain
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function RolePageLeave
+  ${NSD_GetState} $RoleTerminal $0
+  ${If} $0 == ${BST_CHECKED}
+    ; A PC that already holds POS data is almost certainly the main PC.
+    ${If} ${FileExists} "$LOCALAPPDATA\GTCT\RestaurantPilot\gtct-local.sqlite"
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This PC already has GTCT POS data (orders, shifts).$\r$\n$\r$\nChoose 'Second PC' only if the POS has moved to another PC. The data is kept, but this PC will stop running the POS.$\r$\n$\r$\nMake this PC a second PC?" IDYES +2
+      Abort
+    ${EndIf}
+    StrCpy $Role "terminal"
+  ${Else}
+    StrCpy $Role "main"
+  ${EndIf}
+FunctionEnd
+
+Function OpenAfterInstall
+  ${If} $Role == "terminal"
+    Exec '"$INSTDIR\GTCTRestaurantPilot.exe" --terminal'
+  ${Else}
+    Exec '"$INSTDIR\GTCTRestaurantPilot.exe"'
+  ${EndIf}
 FunctionEnd
 
 Section "Install" SecInstall
   SetOutPath "$INSTDIR"
+  WriteRegStr HKLM "${UNINST_KEY}" "InstallRole" "$Role"
+  ${If} $Role == "terminal"
+    Call InstallTerminal
+    Goto install_registry
+  ${EndIf}
+  ; Main PC (again): a previous "second PC" install must not keep running.
+  nsExec::ExecToLog 'schtasks /End /TN "${TERMINAL_TASK_NAME}"'
+  nsExec::ExecToLog 'schtasks /Delete /TN "${TERMINAL_TASK_NAME}" /F'
+  Delete "$DESKTOP\GTCT POS.lnk"
+  Delete "$SMPROGRAMS\GTCT\GTCT POS.lnk"
 
   ; Stop a running host/app before overwriting native modules (better-sqlite3 .node).
   ; The always-on host keeps node.exe + win32-*.node locked during upgrade.
@@ -140,6 +207,7 @@ Section "Install" SecInstall
   ; Caller ID: the host now runs the modem listener itself (hidden, one copy).
   ; (Old versions used a separate logon task with a visible window - removed above.)
 
+  install_registry:
   ; Uninstaller / ARP
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "${PRODUCT_DIR_REGKEY}" "" "$INSTDIR\GTCTRestaurantPilot.exe"
@@ -155,6 +223,10 @@ Section "Install" SecInstall
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" "$0"
 
+  ${If} $Role == "terminal"
+    DetailPrint "Second PC installed: desktop icon 'GTCT POS' finds the main PC by itself."
+    Return
+  ${EndIf}
   DetailPrint "Architecture installed: $R9"
   DetailPrint "Host starts at Windows logon (Scheduled Task)."
   DetailPrint "Tablets: https://<this-pc-lan-ip>:8787/pair.html"
@@ -162,6 +234,48 @@ Section "Install" SecInstall
   DetailPrint "If phone cannot connect later: Start Menu → GTCT → Prepare LAN Access"
   DetailPrint "Caller ID runs hidden inside the host (Start Menu: GTCT > Caller ID Status)."
 SectionEnd
+
+Function InstallTerminal
+  DetailPrint "Installing as SECOND PC (terminal)..."
+  ; This PC no longer runs the POS server (its data folder is never touched).
+  nsExec::ExecToLog 'schtasks /End /TN "${HOST_TASK_NAME}"'
+  nsExec::ExecToLog 'schtasks /Delete /TN "${HOST_TASK_NAME}" /F'
+  nsExec::ExecToLog 'schtasks /Delete /TN "${HOST_TASK_NAME} Watchdog" /F'
+  nsExec::ExecToLog 'schtasks /End /TN "${LAN_TASK_NAME}"'
+  nsExec::ExecToLog 'schtasks /Delete /TN "${LAN_TASK_NAME}" /F'
+  nsExec::ExecToLog 'schtasks /End /TN "${TERMINAL_TASK_NAME}"'
+  nsExec::ExecToLog 'taskkill /IM GTCTRestaurantPilot.exe /F'
+  Sleep 800
+
+  ${If} $R9 == "arm64"
+    File /oname=GTCTRestaurantPilot.exe "..\dist\payload\GTCTRestaurantPilot-arm64.exe"
+  ${Else}
+    File /oname=GTCTRestaurantPilot.exe "..\dist\payload\GTCTRestaurantPilot-x64.exe"
+  ${EndIf}
+  File /oname=gtct-restaurant.ico "..\icons\gtct-restaurant.ico"
+  File "..\dist\payload\APP-INFO.txt"
+  CreateDirectory "$LOCALAPPDATA\GTCT\RestaurantTerminal"
+
+  ; Replies from the main PC (UDP 8790) reach the terminal launcher.
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="GTCT POS Terminal Discovery"'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="GTCT POS Terminal Discovery" dir=in action=allow program="$INSTDIR\GTCTRestaurantPilot.exe" protocol=UDP profile=any enable=yes'
+
+  ; Old main-PC shortcuts would start a server here: replace them.
+  Delete "$DESKTOP\GTCT Restaurant Pilot.lnk"
+  Delete "$SMPROGRAMS\GTCT\Open GTCT Restaurant.lnk"
+  Delete "$SMPROGRAMS\GTCT\Prepare LAN Access.lnk"
+  Delete "$SMPROGRAMS\GTCT\Trust LAN Certificate.lnk"
+  Delete "$SMPROGRAMS\GTCT\Caller ID Status.lnk"
+  Delete "$SMPROGRAMS\GTCT\Reset Staff Password.lnk"
+  CreateDirectory "$SMPROGRAMS\GTCT"
+  CreateShortCut "$DESKTOP\GTCT POS.lnk" "$INSTDIR\GTCTRestaurantPilot.exe" "--terminal" "$INSTDIR\gtct-restaurant.ico" 0
+  CreateShortCut "$SMPROGRAMS\GTCT\GTCT POS.lnk" "$INSTDIR\GTCTRestaurantPilot.exe" "--terminal" "$INSTDIR\gtct-restaurant.ico" 0
+  CreateShortCut "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant Pilot.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
+
+  ; Start the finder at every Windows logon (no window; the icon opens the browser).
+  nsExec::ExecToLog 'schtasks /Delete /TN "${TERMINAL_TASK_NAME}" /F'
+  nsExec::ExecToLog 'schtasks /Create /F /TN "${TERMINAL_TASK_NAME}" /SC ONLOGON /RL LIMITED /TR "\"$INSTDIR\GTCTRestaurantPilot.exe\" --terminal --background"'
+FunctionEnd
 
 Section "Uninstall"
   ; Stop host / app (best-effort).
@@ -173,6 +287,12 @@ Section "Uninstall"
   nsExec::ExecToLog 'schtasks /End /TN "${CALLER_ID_TASK_NAME}"'
   nsExec::ExecToLog 'schtasks /Delete /TN "${CALLER_ID_TASK_NAME}" /F'
   nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\caller-id-modem.ps1" -StopAll'
+  nsExec::ExecToLog 'schtasks /End /TN "${TERMINAL_TASK_NAME}"'
+  nsExec::ExecToLog 'schtasks /Delete /TN "${TERMINAL_TASK_NAME}" /F'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="GTCT POS Terminal Discovery"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="GTCT Restaurant Pilot Discovery"'
+  Delete "$DESKTOP\GTCT POS.lnk"
+  Delete "$SMPROGRAMS\GTCT\GTCT POS.lnk"
   ExecWait 'taskkill /IM GTCTRestaurantPilot.exe /F'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="GTCT Restaurant Pilot HTTPS"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="GTCT Restaurant Pilot Node x64"'

@@ -331,6 +331,13 @@ export function updateShopSettings(shopId, input = {}, { role = "admin" } = {}) 
         status: 400,
       });
     }
+    try {
+      new Intl.DateTimeFormat("en-GB", { timeZone: timezone });
+    } catch {
+      throw Object.assign(new Error(`Unknown time zone "${timezone}". Pick one from the list, e.g. Asia/Bahrain.`), {
+        status: 400,
+      });
+    }
   }
 
   let dateFormat = existing.dateFormat;

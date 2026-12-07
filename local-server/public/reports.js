@@ -1,3 +1,4 @@
+import { timeZoneMismatch } from "./tzCheck.js?v=1";
 const state = {
   role: null,
   permissions: [],
@@ -1429,6 +1430,7 @@ async function loadReport() {
     return;
   }
   state.report = res.json.report;
+  renderTimeZoneWarn(state.report.money?.timezone);
   if (!$("filter-from").value) $("filter-from").value = state.report.filters.from;
   if (!$("filter-to").value) $("filter-to").value = state.report.filters.to;
   fillShiftOptions(state.report.shifts);
@@ -1759,3 +1761,13 @@ function bindUi() {
 
 bindUi();
 ensureSession();
+
+/** Report hours use the shop time zone: warn when it is not this PC's clock. */
+function renderTimeZoneWarn(zone) {
+  const el = $("reports-tz-warn");
+  if (!el) return;
+  const m = timeZoneMismatch(zone);
+  el.hidden = !m;
+  if (!m) return;
+  el.innerHTML = `⚠ ${escapeHtml(m.text)} <a href="/shop-settings.html">Fix in Shop settings → Time zone</a>`;
+}

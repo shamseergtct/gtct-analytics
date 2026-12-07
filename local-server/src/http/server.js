@@ -373,6 +373,14 @@ export function createServer(config) {
           loopback: config.loopback,
           lanAccessReady: config.lanAccessReady === true,
           tlsReady: config.tlsReady === true,
+          // Shown on a second PC when it finds more than one POS on the network.
+          shop: (() => {
+            try {
+              return String(getShopSettings(config.testTenantId).displayName || "").slice(0, 80);
+            } catch {
+              return "";
+            }
+          })(),
         });
         return;
       }

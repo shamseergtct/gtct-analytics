@@ -48,6 +48,26 @@ Developer checkout: `npm run admin:reset-password`
 
 Optional remote support form: set `GTCT_SUPPORT_MASTER_KEY` (24+ characters) on the host process, then use `/recovery.html`.
 
+## Second PC (terminal) — no URL, no QR
+
+Run the same Setup EXE on the second PC and choose **Second PC (terminal)** on the
+"Which PC is this?" page.
+
+- Desktop icon **GTCT POS** (`GTCTRestaurantPilot.exe --terminal`). A logon task
+  (`GTCT Restaurant Terminal`) keeps the finder running in the background.
+- The terminal finds the main PC by itself: it asks the network on **UDP 8790**
+  and the main PC's host answers with its current address (`instance-id.txt`
+  in the main PC's data folder identifies the shop).
+- The browser always opens **http://localhost:8788**; a small local proxy forwards
+  to the main PC. When the main PC's address changes (router restart, new Wi-Fi)
+  the proxy follows within ~10 s and the page shows "Reconnecting to the main POS
+  PC…" meanwhile — logins stay valid.
+- More than one POS on the same network: the first start asks "Which shop is this
+  PC for?" once and remembers it.
+- Logs: `%LOCALAPPDATA%\GTCT\RestaurantTerminal\logs\terminal.log`
+- Main PC firewall: `prepare-lan-access.ps1` opens UDP 8790 (rule
+  "GTCT Restaurant Pilot Discovery").
+
 ## Output
 
 After `scripts/build-installer.sh`:

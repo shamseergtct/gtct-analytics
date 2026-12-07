@@ -4,6 +4,10 @@
 //     Headless always-on host: LAN HTTPS when possible, no browser UI.
 //     Started at Windows logon via Scheduled Task.
 //
+//   GTCTRestaurantPilot.exe --terminal [--background]
+//     Second PC: finds the main POS PC on the network and opens it at
+//     http://localhost:8788 (see terminal.go).
+//
 //   GTCTRestaurantPilot.exe
 //     Opens the app in the browser. If the host is already running, only
 //     opens the browser. Otherwise starts --host in the background first.
@@ -56,10 +60,22 @@ type runtimePrefs struct {
 
 func main() {
 	hostMode := false
+	terminalMode := false
+	background := false
 	for _, a := range os.Args[1:] {
-		if a == "--host" || a == "-host" {
+		switch a {
+		case "--host", "-host":
 			hostMode = true
+		case "--terminal", "-terminal":
+			terminalMode = true
+		case "--background", "-background":
+			background = true
 		}
+	}
+	if terminalMode {
+		// Second PC: find the main POS PC by itself and open it at localhost:8788.
+		runTerminal(background)
+		return
 	}
 	if hostMode {
 		runHost()
@@ -114,6 +130,16 @@ func runHost() {
 	}
 	// Keep the PC awake while the restaurant host runs (no sleep / hibernate).
 	keepAwake()
+	// Second PCs find this POS by asking the network (UDP 8790).
+	{
+		data := dataDir()
+		_ = os.MkdirAll(filepath.Join(data, "logs"), 0o755)
+		discLog := openHostLog(data)
+		startDiscoveryResponder(data, func(format string, args ...any) {
+			line := fmt.Sprintf(time.Now().Format("2006-01-02 15:04:05")+" "+format+"\n", args...)
+			_, _ = io.WriteString(discLog, line)
+		})
+	}
 	// Always-on host: whenever the node server stops (crash, LAN address change,
 	// network back) start it again. Never give up; slow down only if it keeps
 	// failing right after start.
