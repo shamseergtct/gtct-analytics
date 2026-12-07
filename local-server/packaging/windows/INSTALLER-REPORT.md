@@ -7,13 +7,13 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-Pilot-Setup-0.1.37.exe` after build (from `b94d755`).
+See `dist/GTCT-Restaurant-Pilot-Setup-0.1.38.exe` after build (from `6661e25`).
 
 Includes:
-- Rider-request alerts (give back / undo delivered) for cashiers
-- Shop mark-delivered payment entry + rider money sync to the cloud bridge
-- Reports PIN lock (optional)
-- Prior call-back, invoice numbering, station print/screen, paid void refunds
+- Installer choice: Main PC or Second PC (terminal) that finds the main POS on the LAN
+- Shop timezone from this PC on empty installs + shop-settings / reports warnings
+- Leaner cloud publish for rider day totals and POS take-back hold
+- Prior rider-request alerts, delivered payment, reports PIN, call-back tools
 
 ## First-run
 Launcher opens `/setup.html` when no Admin exists. Collects shop, BHD, Admin (no default password), backup folder. Printers via existing `/settings.html` after sign-in.
