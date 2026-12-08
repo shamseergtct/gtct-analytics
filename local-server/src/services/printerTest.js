@@ -111,7 +111,7 @@ export async function runPrinterTest({
         !config.physicalPrintEnabled || printer.printer_id !== (receipt ? "mj330-manual-receipt" : "mj330-manual-test") ||
         printer.connection_type !== "NETWORK_TCP" || printer.host !== host ||
         printer.port !== port || !printer.is_active || !printer.capabilities?.physicalDispatchEnabled) {
-      return { ok: false, error: "Manual print requires the designated active TEST printer." };
+      return { ok: false, error: "Manual print requires the designated active printer." };
     }
     const text = previewPrinterTicket(printer, config).text;
     // Consume the disposable database's single authorization before touching the socket.

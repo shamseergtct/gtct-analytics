@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	appTitle      = "GTCT Restaurant Pilot (TEST)"
+	appTitle      = "GTCT Restaurant POS"
 	defaultPort   = 8787
 	productFolder = "GTCT\\RestaurantPilot"
 	backupFolder  = "GTCT\\RestaurantPilot-Backups"
@@ -192,7 +192,7 @@ func hostCycle() bool {
 		hostFatal("Bundled Node.js runtime is missing for this PC architecture (" + runtime.GOARCH + ").")
 	}
 	if _, err := os.Stat(entry); err != nil {
-		hostFatal("Application files are missing. Please reinstall GTCT Restaurant Pilot.")
+		hostFatal("Application files are missing. Please reinstall GTCT Restaurant POS.")
 	}
 
 	data := dataDir()
@@ -667,7 +667,7 @@ func ensureLanCert(tlsDir, hostname, lanIP string) (certPath, keyPath string, er
 		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   hostname,
-			Organization: []string{"GTCT Restaurant TEST"},
+			Organization: []string{"GTCT Restaurant"},
 			OrganizationalUnit: []string{"Local Terminal LAN"},
 		},
 		NotBefore:             time.Now().Add(-time.Hour),

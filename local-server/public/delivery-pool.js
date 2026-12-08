@@ -312,7 +312,7 @@ async function updateDelivery(order,action,button) {
 function drawOrder(o, mine = false) {
   const card = el('article','order');
   const heading = el('header');
-  heading.append(el('strong','',o.orderNumber),el('span','token',o.tokenNumber ? `Token ${String(o.tokenNumber).padStart(3,'0')}` : 'TEST'));
+  heading.append(el('strong','',o.orderNumber),el('span','token',o.tokenNumber ? `Token ${String(o.tokenNumber).padStart(3,'0')}` : '—'));
   card.append(heading);
   card.append(el('div','route',[o.blockNumber && `Block ${o.blockNumber}`,o.roadNumber && `Road ${o.roadNumber}`,o.buildingNumber && `Building ${o.buildingNumber}`].filter(Boolean).join(' · ') || 'Address not entered'));
   const customer = [o.customerName,o.customerPhone].filter(Boolean).join(' · ');

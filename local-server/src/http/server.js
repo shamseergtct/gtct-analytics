@@ -1,3 +1,10 @@
+import {
+  canRemember,
+  createRememberedLogin,
+  forgetRememberedLogin,
+  rememberedCounts,
+  revokeRememberedForUser,
+} from "../services/rememberedLogins.js";
 import fs from "node:fs";
 import { getPaymentEditInfo, editOrderPayment } from "../services/paymentEdit.js";
 import { quickAddItems } from "../services/quickAdd.js";
@@ -30,6 +37,7 @@ import {
 import {
   loginWithToken,
   loginWithPassword,
+  loginWithRemembered,
   logoutRequest,
   readSessionId,
   isTrustedBrowserOrigin,
@@ -436,6 +444,15 @@ export function createServer(config) {
           sendJson(res, result.status, { error: result.error });
           return;
         }
+        // "Remember me on this PC" (cashier / staff only — never admin).
+        let remembered = null;
+        if (usingPassword && record.remember === true && result.userId) {
+          try {
+            remembered = canRemember(result.role) ? createRememberedLogin(config.testTenantId, result.userId) : null;
+          } catch {
+            remembered = null;
+          }
+        }
         sendJson(
           res,
           200,
@@ -445,9 +462,54 @@ export function createServer(config) {
             deviceId: result.deviceId,
             terminalId: result.terminalId || "",
             terminalName: result.terminalName || "",
+            ...(usingPassword && record.remember === true
+              ? {
+                  remembered,
+                  rememberRefused: remembered
+                    ? undefined
+                    : canRemember(result.role)
+                      ? "Signed in, but this PC could not be remembered. Try again next time."
+                      : "Admin accounts are not remembered. Sign in with the password each time.",
+                }
+              : {}),
           },
           { "Set-Cookie": result.cookie }
         );
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/session/remembered") {
+        const body = await readBody(req);
+        const result = loginWithRemembered(req, config, body?.token);
+        if (!result.ok) {
+          sendJson(res, result.status, { error: result.error, forget: Boolean(result.forget) });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            role: result.role,
+            deviceId: result.deviceId,
+            username: result.username,
+            fullName: result.fullName,
+            terminalId: result.terminalId || "",
+            terminalName: result.terminalName || "",
+          },
+          { "Set-Cookie": result.cookie }
+        );
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/session/remembered/forget") {
+        if (!isTrustedBrowserOrigin(req, config)) {
+          sendJson(res, 403, { error: "Open this from the restaurant's page." });
+          return;
+        }
+        const body = await readBody(req);
+        forgetRememberedLogin(config.testTenantId, body?.token);
+        sendJson(res, 200, { ok: true });
         return;
       }
 
@@ -607,7 +669,10 @@ export function createServer(config) {
         const actor = { role: auth.role, userId: auth.userId || "" };
         try {
           if (method === "GET" && path === "/v1/staff-users") {
-            sendJson(res, 200, { users: listStaffUsers(config.testTenantId) });
+            const remembered = rememberedCounts(config.testTenantId);
+            sendJson(res, 200, {
+              users: listStaffUsers(config.testTenantId).map((u) => ({ ...u, rememberedDevices: remembered[u.userId] || 0 })),
+            });
             return;
           }
           if (method === "GET" && path === "/v1/staff-users/stations") {
@@ -645,6 +710,11 @@ export function createServer(config) {
             const body = await readBody(req);
             const result = resetStaffPassword(config.testTenantId, userId, body, actor);
             sendJson(res, 200, result);
+            return;
+          }
+          if (method === "POST" && action === "remembered-signout") {
+            const count = revokeRememberedForUser(config.testTenantId, userId);
+            sendJson(res, 200, { ok: true, signedOut: count });
             return;
           }
           sendJson(res, 404, { error: "Staff member not found." });

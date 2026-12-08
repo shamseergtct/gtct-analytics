@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=sf1" />
+    <link rel="stylesheet" href="/styles.css?v=qs1" />
     <link rel="stylesheet" href="/riderAssign.css?v=2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
@@ -29,7 +29,6 @@
         <div class="login-card">
           <p class="brand">GTCT</p>
           <h1>GTCT Restaurant</h1>
-          <p class="banner">TEST MODE — NO REAL SALES OR PAYMENTS</p>
           <p class="hint helper">Sign in with your administrator username and password.</p>
           <div id="login-form" class="login-form">
             <div class="field">
@@ -74,7 +73,6 @@
 
       <!-- Main POS -->
       <section id="main-view" class="view main-view" hidden>
-        <div class="test-mode-banner" role="status">TEST MODE – not real sales</div>
         <header class="topbar">
           <div class="topbar-brand">
             <p class="brand-inline">GTCT</p>
@@ -122,7 +120,6 @@
             <nav id="app-nav" class="app-nav" aria-label="Main">
               <div class="nav-mobile-tools" aria-label="Quick tools">
                 <button type="button" id="nav-print-jobs-btn" class="nav-link nav-mobile-tool" aria-controls="print-jobs-drawer">Print jobs</button>
-                <span class="nav-dropdown-muted nav-mobile-test">TEST mode</span>
               </div>
               <div class="nav-primary" role="group" aria-label="Floor">
                 <a class="nav-link" href="/" aria-current="page">Sales</a>
@@ -227,6 +224,7 @@
                 <button type="button" id="cart-add-more-items" class="btn ghost cart-add-more-items">← Add more items</button>
                 <div class="cart-actions cart-actions-pinned">
                   <button type="button" id="clear-cart-btn" class="btn clear-cart-btn">Clear</button>
+                  <button type="button" id="quick-sale-btn" class="btn quick-sale-btn" title="Save the order now without printing">⚡ Quick sale</button>
                   <button type="button" id="review-btn" class="btn primary review-send-btn">Review &amp; Send</button>
                 </div>
               </div>
@@ -768,7 +766,6 @@
           <div class="review-dialog-title">
             <h3>Review order</h3>
             <span id="review-type-chip" class="rv2-type" hidden></span>
-            <span class="banner compact test-badge">TEST</span>
           </div>
           <p id="review-meta" class="review-meta"></p>
         </header>
@@ -796,12 +793,36 @@
       </div>
     </dialog>
 
+    <dialog id="print-update-dialog" class="review-dialog rv2" aria-labelledby="print-update-title">
+      <div class="review-dialog-inner">
+        <header class="review-dialog-head">
+          <div class="review-dialog-title">
+            <h3 id="print-update-title">Print the updated order?</h3>
+          </div>
+          <p id="print-update-meta" class="review-meta">The order was changed. Turn off anything you don't want to print.</p>
+        </header>
+        <div class="review-print-choices rv2-print">
+          <label id="print-update-kitchen-row" class="check-row review-print-choice rv2-switch">
+            <span>🧾 Print kitchen tickets</span>
+            <input id="print-update-kitchen" type="checkbox" role="switch" checked />
+          </label>
+          <label id="print-update-cashier-row" class="check-row review-print-choice rv2-switch">
+            <span>🧾 Print bill</span>
+            <input id="print-update-cashier" type="checkbox" role="switch" checked />
+          </label>
+        </div>
+        <div class="dialog-actions review-footer">
+          <button type="button" id="print-update-back" class="btn ghost">Back</button>
+          <button type="button" id="print-update-save" class="btn primary">Save &amp; print</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog id="payment-offer-dialog" class="review-dialog" aria-labelledby="payment-offer-title">
       <div class="review-dialog-inner">
         <header class="review-dialog-head">
           <div class="review-dialog-title">
             <h3 id="payment-offer-title">Order accepted</h3>
-            <span class="banner compact test-badge">TEST</span>
           </div>
           <p id="payment-offer-text" class="review-meta">Checking payment status…</p>
         </header>
@@ -818,7 +839,6 @@
           <div class="pay2-head-main">
             <div class="review-dialog-title pay2-title-row">
               <h3 id="payment-dialog-title" class="pay2-title"><span id="payment-token" class="pay2-token">Take payment</span><span id="payment-type" class="pay2-type" hidden></span></h3>
-              <span class="banner compact test-badge">TEST</span>
             </div>
             <p id="payment-order-number" class="payment-order-number pay2-sub"></p>
             <p id="payment-customer" class="review-meta pay2-sub" hidden></p>
@@ -905,7 +925,6 @@
         <header class="review-dialog-head">
           <div class="review-dialog-title">
             <h3 id="unpaid-bill-title">Bill details</h3>
-            <span class="banner compact test-badge">TEST</span>
           </div>
           <p id="unpaid-bill-meta" class="review-meta"></p>
         </header>
@@ -930,8 +949,9 @@
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=2"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/app.js?v=sf1"></script>
+    <script type="module" src="/app.js?v=qs1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
       <script defer src="/top-tools.js?v=25"></script>
+      <script src="/rememberLogin.js?v=1" defer></script>
   </body>
 </html>

@@ -8950,3 +8950,20 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
 .shift-reopen-pick { display: grid; gap: 0.25rem; margin: 0.5rem 0 0 1.6rem; font-size: 0.82rem; font-weight: 600; color: var(--muted, #64748b); }
 .shift-reopen-pick[hidden] { display: none; }
 .shift-reopen-pick select { min-height: 42px; border: 1px solid var(--line); border-radius: 10px; padding: 0 0.6rem; font: inherit; font-size: 0.9rem; color: inherit; background: #fff; }
+
+/* ⚡ Quick sale: save now, no printing (between Clear and Review & Send). */
+.quick-sale-btn {
+  flex: 0 0 auto;
+  min-height: 52px;
+  height: 52px;
+  padding: 0.45rem 0.9rem;
+  border: 1.5px solid var(--accent, #0b4f9c);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent, #0b4f9c);
+  font-weight: 700;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.quick-sale-btn[hidden] { display: none !important; }
+.quick-sale-btn:disabled { opacity: 0.55; }

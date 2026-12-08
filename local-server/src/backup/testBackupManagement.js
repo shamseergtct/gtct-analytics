@@ -54,7 +54,7 @@ export function getTestBackupHealth(env = process.env, { now = Date.now() } = {}
   const autoEnabled = String(env.GTCT_ENABLE_TEST_AUTO_BACKUP || '').toLowerCase() === 'true';
   if (!env.GTCT_TEST_BACKUP_DIR?.trim()) {
     return { state: autoEnabled ? 'CONFIG_ERROR' : 'DISABLED', autoEnabled, snapshotCount: 0,
-      message: autoEnabled ? 'Backup location not configured.' : 'Automatic TEST backups are disabled.' };
+      message: autoEnabled ? 'Backup location not configured.' : 'Automatic backups are disabled.' };
   }
   let backupDir;
   try { ({ backupDir } = getTestBackupPaths(env)); }
@@ -80,10 +80,10 @@ export function getTestBackupHealth(env = process.env, { now = Date.now() } = {}
     } catch { if (index === 0) invalidNewest = true; }
   }
   let state = 'OK';
-  let message = 'Latest TEST backup verified.';
-  if (!autoEnabled) { state = 'DISABLED'; message = 'Automatic TEST backups are off.'; }
-  else if (health?.lastResult === 'FAILURE') { state = 'ERROR'; message = 'Last scheduled TEST backup failed; inspect server logs.'; }
-  else if (!latest) { state = 'ERROR'; message = 'No verifiable recent TEST backup found.'; }
+  let message = 'Latest backup verified.';
+  if (!autoEnabled) { state = 'DISABLED'; message = 'Automatic backups are off.'; }
+  else if (health?.lastResult === 'FAILURE') { state = 'ERROR'; message = 'Last scheduled backup failed; inspect server logs.'; }
+  else if (!latest) { state = 'ERROR'; message = 'No verifiable recent backup found.'; }
   else if (invalidNewest) { state = 'ERROR'; message = 'Newest backup failed verification.'; }
   else if (latest.ageHours > MAX_AGE_HOURS) { state = 'STALE'; message = 'Last verified backup is older than 26 hours.'; }
   return { state, autoEnabled, snapshotCount: snapshots.length, latestBackup: latest,

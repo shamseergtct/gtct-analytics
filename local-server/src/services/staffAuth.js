@@ -265,6 +265,24 @@ function lookupStaffUser(shopId, normalized) {
     .get(ADMIN_ROLE_ID, CASHIER_ROLE_ID, KITCHEN_ROLE_ID, DELIVERY_ROLE_ID, shopId, normalized, ADMIN_ROLE_ID);
 }
 
+/** Same row as a password sign-in looks up, by user id (admin role wins). */
+export function staffUserById(shopId, userId) {
+  return getDb()
+    .prepare(
+      `SELECT u.user_id, u.password_hash, u.is_active, u.username, u.full_name, r.role_id
+       FROM staff_users u
+       LEFT JOIN staff_user_roles r
+         ON r.user_id = u.user_id
+        AND r.shop_id = u.shop_id
+        AND r.revoked_at IS NULL
+        AND r.role_id IN (?, ?, ?, ?)
+       WHERE u.shop_id = ? AND u.user_id = ?
+       ORDER BY CASE WHEN r.role_id = ? THEN 0 ELSE 1 END
+       LIMIT 1`
+    )
+    .get(ADMIN_ROLE_ID, CASHIER_ROLE_ID, KITCHEN_ROLE_ID, DELIVERY_ROLE_ID, shopId, userId, ADMIN_ROLE_ID);
+}
+
 export function loadStaffPermissions(shopId, userId, roleId) {
   if (!shopId || !userId || !roleId) return [];
   if (roleId === DELIVERY_ROLE_ID) {
@@ -379,6 +397,11 @@ export function authenticateStaffPassword(req, config, credentials) {
     sessionId: issued.sessionId,
     terminalId: issued.terminalId || "",
   };
+}
+
+/** Session role ("admin", "cashier", "kitchen", "delivery") for a staff role id. */
+export function staffSessionRoleOf(roleId) {
+  return SESSION_ROLE[roleId] || "";
 }
 
 export function issueStaffSession({ shopId, userId, terminalId = null }) {

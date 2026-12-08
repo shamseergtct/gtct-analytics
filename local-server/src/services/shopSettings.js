@@ -101,6 +101,7 @@ function mapRow(row) {
       showTaxNumber: flag(row, "receipt_show_tax_number", 1),
       showRegistration: flag(row, "receipt_show_registration", 0),
       showLogo: flag(row, "receipt_show_logo", 1),
+      compact: flag(row, "receipt_compact", 1),
       footer: row.receipt_footer ?? "Thank you! Visit again.",
     },
 
@@ -391,6 +392,7 @@ export function updateShopSettings(shopId, input = {}, { role = "admin" } = {}) 
       receiptIn.showLogo ?? input.receiptShowLogo,
       existing.receipt.showLogo
     ),
+    compact: boolInput(receiptIn.compact ?? input.receiptCompact, existing.receipt.compact),
     footer:
       receiptIn.footer != null || input.receiptFooter != null
         ? clampStr(
@@ -449,6 +451,7 @@ export function updateShopSettings(shopId, input = {}, { role = "admin" } = {}) 
        receipt_show_tax_number = ?,
        receipt_show_registration = ?,
        receipt_show_logo = ?,
+       receipt_compact = ?,
        receipt_footer = ?,
        instruction_modifiers_json = ?,
        instruction_targets_json = ?,
@@ -484,6 +487,7 @@ export function updateShopSettings(shopId, input = {}, { role = "admin" } = {}) 
     receipt.showTaxNumber ? 1 : 0,
     receipt.showRegistration ? 1 : 0,
     receipt.showLogo ? 1 : 0,
+    receipt.compact ? 1 : 0,
     receipt.footer,
     JSON.stringify(modifiers),
     JSON.stringify(targets),

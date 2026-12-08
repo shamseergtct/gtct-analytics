@@ -165,10 +165,29 @@ function renderUsers() {
     actions.append(
       actionButton("Edit", () => openDialog("edit", user)),
       ...(["kitchen", "delivery"].includes(user.role) ? [] : [actionButton("Permissions", () => openDialog("permissions", user))]),
-      actionButton("Reset password", () => openDialog("password", user))
+      actionButton("Reset password", () => openDialog("password", user)),
+      ...(user.rememberedDevices > 0
+        ? [actionButton(`Sign out remembered devices (${user.rememberedDevices})`, () => void signOutRemembered(user))]
+        : [])
     );
     body.appendChild(tr);
   }
+}
+
+/** "Remember me" sign-ins of this user end on every PC / tablet. */
+async function signOutRemembered(user) {
+  const n = user.rememberedDevices;
+  if (!window.confirm(`Sign out ${user.fullName || user.username} on ${n} remembered device(s)?\nThey will need the password next time.`)) return;
+  const res = await api(`/v1/staff-users/${encodeURIComponent(user.userId)}/remembered-signout`, {
+    method: "POST",
+    body: "{}",
+  });
+  if (!res?.ok) {
+    setStatus(res?.json?.error || "Could not sign out remembered devices.");
+    return;
+  }
+  setStatus(`${user.fullName || user.username}: remembered devices signed out.`);
+  await loadUsers();
 }
 
 function actionButton(label, onClick) {

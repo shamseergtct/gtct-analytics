@@ -1,7 +1,7 @@
 {
   "name": "GTCT Restaurant",
   "short_name": "GTCT",
-  "description": "GTCT Restaurant TEST terminal",
+  "description": "GTCT Restaurant POS terminal",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -116,6 +116,7 @@ function collectForm() {
       showTaxNumber: $("r-show-tax-number").checked,
       showRegistration: $("r-show-registration").checked,
       showLogo: $("r-show-logo").checked,
+      compact: $("r-compact") ? $("r-compact").checked : true,
       footer: $("f-receipt-footer").value,
     },
   };
@@ -164,6 +165,7 @@ function fillForm(shop) {
   $("r-show-legal").checked = Boolean(r.showLegalName);
   $("r-show-address").checked = r.showAddress !== false;
   $("r-show-phone").checked = r.showPhone !== false;
+  if ($("r-compact")) $("r-compact").checked = r.compact !== false;
   $("r-show-whatsapp").checked = r.showWhatsapp !== false;
   $("r-show-tax-name").checked = r.showTaxName !== false;
   $("r-show-tax-number").checked = r.showTaxNumber !== false;
@@ -751,7 +753,7 @@ async function importPortableBackupFile() {
   }
   if (
     !confirm(
-      "Import will replace the live TEST database with this backup. Continue?"
+      "Import will replace the live POS database with this backup. Continue?"
     )
   ) {
     return;

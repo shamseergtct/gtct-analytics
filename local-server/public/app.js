@@ -868,7 +868,7 @@ async function loadBusinessShift() {
     if (detail) {
       detail.textContent = res.json?.requiresManualStart
         ? "Open a shift to take orders. Reports use the shift business date."
-        : "No open shift yet. First sale can auto-open a TEST shift, or a cashier / admin can open one.";
+        : "No open shift yet. First sale can auto-open a shift, or a cashier / admin can open one.";
     }
   }
 
@@ -3971,6 +3971,9 @@ function renderCart() {
       ? `Review & Send · ${formatPrice(payable)}`
       : "Review & Send";
   }
+  const quickBtn = $("quick-sale-btn");
+  // Quick sale is for new orders only (editing saves through Review).
+  if (quickBtn) quickBtn.hidden = Boolean(state.editingOrderId) || !state.cart.length;
   const taxHost = $("cart-tax-summary");
   if (taxHost) {
     if (!state.cart.length) state.cartPriceBreakdownOpen = false;
@@ -7648,6 +7651,11 @@ function syncOrderPrintChoice() {
   const cashier = $("review-print-cashier");
   if (!wrap || !kitchen || !cashier) return;
   const editing = Boolean(state.editingOrderId);
+  // Updating an order: printing is asked in the next step ("Print the updated order?").
+  if (editing) {
+    wrap.hidden = true;
+    return;
+  }
   const allowKitchen = ps.kitchenAutoPrint !== false;
   const allowCashier =
     ps.cashierAutoPrint !== false && ps.cashierAutoPrintOnPayment !== false;
@@ -7720,7 +7728,17 @@ function wantCashierPrint() {
   return Boolean($("payment-print-cashier")?.checked);
 }
 
-async function openReview() {
+/** ⚡ Quick sale: same checks as Review & Send, then save at once — nothing is printed. */
+async function quickSale() {
+  if (state.sending) return;
+  if (state.editingOrderId) {
+    setStatus("Editing an order: use Review & Send to save the changes.", false);
+    return;
+  }
+  await openReview({ quick: true });
+}
+
+async function openReview(opts = {}) {
   state._reviewCustChanging = false;
   if (!state.cart.length) {
     setStatus("Add at least one item before sending.", false);
@@ -7766,6 +7784,12 @@ async function openReview() {
   }
   setStatus("");
   await syncDraftNumber();
+  if (opts.quick) {
+    state.printOverride = { kitchen: false, cashier: false };
+    state.quickSale = true;
+    await sendTestOrder();
+    return;
+  }
   paintReview();
   syncOrderPrintChoice();
   const dialog = $("review-dialog");
@@ -7809,8 +7833,8 @@ async function sendTestOrder() {
     orderTypeId: type.orderTypeId,
     orderType: type.code,
     ticketRevision: 1,
-    printKitchen: wantKitchenPrint(),
-    printCashier: wantCashierBillAtOrder(),
+    printKitchen: state.printOverride ? Boolean(state.printOverride.kitchen) : wantKitchenPrint(),
+    printCashier: state.printOverride ? Boolean(state.printOverride.cashier) : wantCashierBillAtOrder(),
     fulfillment: fulfillmentPayload(),
     orderNote: String(state.orderNote || "").trim().slice(0, 120),
     // Discount: sent when set; null removes one the order had; left out otherwise.
@@ -7883,27 +7907,76 @@ async function sendTestOrder() {
     state.lastOrderId = sentOrderId;
     const created = res.json.created;
     const edited = Boolean(res.json.edited);
+    const quick = Boolean(state.quickSale);
     if ($("review-dialog").open) $("review-dialog").close();
+    if ($("print-update-dialog")?.open) $("print-update-dialog").close();
 
     pushPrintNotice({
       tone: "ok",
-      text: edited
-        ? `Order ${sentOrderNumber} updated.`
-        : created
-          ? `Order ${sentOrderNumber} accepted.`
-          : `Order ${sentOrderNumber} was already accepted.`,
+      text: quick
+        ? `Quick sale ${sentOrderNumber} saved (not printed).`
+        : edited
+          ? `Order ${sentOrderNumber} updated.`
+          : created
+            ? `Order ${sentOrderNumber} accepted.`
+            : `Order ${sentOrderNumber} was already accepted.`,
     });
     await prepareNextOrderAfterDispatch(sentOrderNumber);
     watchSentOrderTickets(sentOrderId, sentOrderNumber);
-    void openPaymentOffer(sentOrderId);
+    // Quick sale: straight back to selling (take payment later from Orders / Unpaid).
+    if (!quick) void openPaymentOffer(sentOrderId);
   } catch (err) {
     setStatus(err.message || "Network error", false);
   } finally {
     state.sending = false;
+    state.printOverride = null;
+    state.quickSale = false;
     $("review-confirm").disabled = false;
     const rb2 = $("review-btn") || $("review-order-btn");
     if (rb2) rb2.disabled = false;
+    const qs = $("quick-sale-btn");
+    if (qs) qs.disabled = false;
   }
+}
+
+/**
+ * Updating an existing order: ask "Print the updated order?" with both switches ON
+ * (each can be turned off), then save with that choice.
+ */
+function confirmReviewSend() {
+  if (!state.editingOrderId) {
+    void sendTestOrder();
+    return;
+  }
+  const ps = printSettings();
+  const allowKitchen = ps.kitchenAutoPrint !== false;
+  const allowCashier = ps.cashierAutoPrint !== false && ps.cashierAutoPrintOnPayment !== false;
+  if (!allowKitchen && !allowCashier) {
+    state.printOverride = { kitchen: false, cashier: false };
+    void sendTestOrder();
+    return;
+  }
+  const dialog = $("print-update-dialog");
+  if (!dialog) {
+    void sendTestOrder();
+    return;
+  }
+  $("print-update-kitchen-row").hidden = !allowKitchen;
+  $("print-update-cashier-row").hidden = !allowCashier;
+  $("print-update-kitchen").checked = allowKitchen;
+  $("print-update-cashier").checked = allowCashier;
+  const num = state.orderNumber ? `Order ${state.orderNumber}` : "The order";
+  $("print-update-meta").textContent = `${num} was changed. Turn off anything you don't want to print.`;
+  syncPrintUpdateLabel();
+  dialog.showModal();
+  $("print-update-save")?.focus();
+}
+
+function syncPrintUpdateLabel() {
+  const k = !$("print-update-kitchen-row")?.hidden && $("print-update-kitchen")?.checked;
+  const c = !$("print-update-cashier-row")?.hidden && $("print-update-cashier")?.checked;
+  const btn = $("print-update-save");
+  if (btn) btn.textContent = k || c ? "Save & print" : "Save without printing";
 }
 
 function isJobDispatched(status) {
@@ -10063,7 +10136,27 @@ function bindUi() {
       /* not remembered */
     }
   });
-  $("review-confirm").addEventListener("click", sendTestOrder);
+  $("review-confirm").addEventListener("click", confirmReviewSend);
+  $("quick-sale-btn")?.addEventListener("click", () => {
+    $("quick-sale-btn").disabled = true;
+    void quickSale().finally(() => {
+      if (!state.sending && $("quick-sale-btn")) $("quick-sale-btn").disabled = false;
+    });
+  });
+  $("print-update-kitchen")?.addEventListener("change", syncPrintUpdateLabel);
+  $("print-update-cashier")?.addEventListener("change", syncPrintUpdateLabel);
+  $("print-update-back")?.addEventListener("click", () => $("print-update-dialog")?.close());
+  $("print-update-save")?.addEventListener("click", () => {
+    state.printOverride = {
+      kitchen: !$("print-update-kitchen-row").hidden && $("print-update-kitchen").checked,
+      cashier: !$("print-update-cashier-row").hidden && $("print-update-cashier").checked,
+    };
+    $("print-update-save").disabled = true;
+    void sendTestOrder().finally(() => {
+      $("print-update-save").disabled = false;
+      $("print-update-dialog")?.close();
+    });
+  });
   $("review-note-chips")?.addEventListener("click", (e) => {
     const chip = e.target.closest("[data-note-chip]");
     if (chip) toggleOrderNoteChip(chip.dataset.noteChip);

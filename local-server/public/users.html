@@ -40,7 +40,6 @@
             <p class="page-desc">Manage staff accounts and access.</p>
           </div>
           <div class="topbar-actions">
-            <span class="banner compact test-badge">TEST</span>
             <nav id="app-nav" class="app-nav" aria-label="Main">
               <div class="nav-primary" role="group" aria-label="Floor">
                 <a class="nav-link" href="/">Sales</a>
@@ -82,7 +81,7 @@
         </div>
 
         <section id="backup-health-box" class="settings-banner backup-health" data-health-tone="neutral" hidden aria-live="polite">
-          <strong>TEST Backup Health:</strong> <span id="backup-health-message">Checking…</span>
+          <strong>Backup Health:</strong> <span id="backup-health-message">Checking…</span>
           <button type="button" class="btn ghost small" id="backup-health-refresh">Refresh status</button>
         </section>
 
@@ -137,7 +136,7 @@
             <option value="cashier" selected>Cashier</option>
             <option value="admin">Admin</option>
             <option value="kitchen">Kitchen Staff</option>
-            <option value="delivery">Delivery Boy (TEST)</option>
+            <option value="delivery">Delivery Boy</option>
           </select>
         </label>
         <div id="rider-commission-field" class="field" hidden>
@@ -216,9 +215,10 @@
       .staff-commission-panel textarea{width:100%;min-height:80px;font:inherit;
         padding:9px;border:1px solid #c6d8eb;border-radius:9px}
     </style>
-    <script src="/users.js"></script>
+    <script src="/users.js?v=rm1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
     <script defer src="/top-tools.js?v=25"></script>
+      <script src="/rememberLogin.js?v=1" defer></script>
   </body>
 </html>

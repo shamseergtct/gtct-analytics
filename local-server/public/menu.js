@@ -2666,10 +2666,10 @@ async function runDataCleaningScope(scope) {
 }
 
 function bindDataCleaningSecret() {
-  const badge = document.querySelector(".test-badge");
+  const badge = document.querySelector("[data-clean-trigger], .test-badge");
   if (!badge || badge.dataset.cleanBound === "1") return;
   badge.dataset.cleanBound = "1";
-  badge.title = badge.title || "TEST";
+  
   let timer = null;
   let armed = false;
   const clear = () => {

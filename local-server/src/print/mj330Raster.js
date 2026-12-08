@@ -56,11 +56,20 @@ export function renderMj330Raster(rawText) {
   let inAddress = false;
   for (const [index, rawSource] of text.replace(/\r\n/g, '\n').split('\n').entries()) {
     // "Bill# 000407": barcode first, then "Bill 000407" centred under it.
-    const billBar = /^Bill# (\d{1,12})$/.exec(rawSource.trim());
+    const billBar = /^Bill#(c?) (\d{1,12})$/.exec(rawSource.trim());
     // ~10 mm tall so handheld scanners read it at a glance.
-    if (billBar) bands.push(referenceBarcode(billBar[1], 80));
+    // Compact bill ("Bill#c n"): ~6 mm barcode, no number under it (it is at the top).
+    // Compact bill: a small gap above the barcode and a ~8 mm clean margin under it
+    // before the cut, so the bill ends like a standard receipt.
+    const blank = (rows) => Buffer.concat([Buffer.from([0x1d, 0x76, 0x30, 0, bytesPerRow, 0, rows, 0]), Buffer.alloc(bytesPerRow * rows)]);
+    if (billBar && billBar[1]) bands.push(blank(12));
+    if (billBar) bands.push(referenceBarcode(billBar[2], billBar[1] ? 48 : 80));
+    if (billBar && billBar[1]) {
+      bands.push(blank(64));
+      continue;
+    }
     const source = billBar
-      ? `${' '.repeat(Math.max(0, Math.floor((columns - billBar[1].length - 5) / 2)))}Bill ${billBar[1]}`
+      ? `${' '.repeat(Math.max(0, Math.floor((columns - billBar[2].length - 5) / 2)))}Bill ${billBar[2]}`
       : rawSource;
     // The invoice metadata row pairs its order number with the order type.
     // Embolden only the right-hand label, preserving the existing body size.
@@ -71,7 +80,8 @@ export function renderMj330Raster(rawText) {
     const reference = /^Reference#\d+$/.test(source);
     // TOKEN 005 and the order-type line under it print large + bold.
     const trimmed = source.trim();
-    const tokenBanner = /^TOKEN\s+\S+$/i.test(trimmed);
+    // Compact bills put the order type on the same line: "TOKEN 011 - TAKEAWAY".
+    const tokenBanner = /^TOKEN\s+\S+(\s+-\s+.+)?$/i.test(trimmed);
     const orderTypeNearToken =
       previousWasToken &&
       /^[A-Z][A-Z0-9 /_-]{0,24}$/.test(trimmed) &&
@@ -89,7 +99,9 @@ export function renderMj330Raster(rawText) {
     if (/^[-=]{6,}$/.test(trimmed)) inAddress = false;
     const addressLine = inAddress && trimmed !== '';
     if (trimmed === 'DELIVERY ADDRESS') inAddress = true;
-    const item = addressLine || /^\d+\s+(?:×\s|.*\s\d+\.\d{3}$)/.test(line);
+    // Compact delivery bills: the address line(s) start with Block / Road / Bldg / Flat.
+    const compactAddress = /^(Block|Road|Bldg|Flat) \S+( -|$)/.test(trimmed);
+    const item = addressLine || compactAddress || /^\d+\s+(?:×\s|.*\s\d+\.\d{3}$)/.test(line);
     const pitch = prominent ? 18 : 13;
     const stride = prominent ? 3 : 2;
     const capacity = prominent ? Math.floor(printableDots / pitch) : columns;
@@ -110,7 +122,7 @@ export function renderMj330Raster(rawText) {
             if (masks[offset + y * stride + (x >> 3)] & (0x80 >> (x & 7))) {
               const dot = left + col * pitch + x;
               pixels[y * bytesPerRow + (dot >> 3)] |= 0x80 >> (dot & 7);
-              if (((orderTypeStart >= 0 && start + col >= orderTypeStart) || addressLine || trimmed === 'DELIVERY ADDRESS') && dot + 1 < printableDots) {
+              if (((orderTypeStart >= 0 && start + col >= orderTypeStart) || addressLine || compactAddress || trimmed === 'DELIVERY ADDRESS') && dot + 1 < printableDots) {
                 pixels[y * bytesPerRow + ((dot + 1) >> 3)] |= 0x80 >> ((dot + 1) & 7);
               }
             }

@@ -20,7 +20,7 @@ export function buildNetworkTcpPayload(renderedText, format = "TEXT", options = 
   if (format === "MJ330_RASTER") {
     body = renderMj330Raster(renderedText);
   } else if (format === "TEXT") {
-    const text = String(renderedText || "").replace(/\r\n/g, "\n");
+    const text = String(renderedText || "").replace(/\r\n/g, "\n").replace(/^Bill#c? (\d+)$/gm, "Bill $1");
     // LF feed only — no ESC/POS binary commands in the body
     body = Buffer.from(`${text}\n\n\n`, "utf8");
   } else {

@@ -1,4 +1,4 @@
-; GTCT Restaurant Pilot (TEST) — multi-architecture Windows installer
+; GTCT Restaurant POS — multi-architecture Windows installer
 ; Bundled Node runtimes for win-x64 and win-arm64. Selects matching launcher EXE.
 ; Registers always-on Host Scheduled Task (LAN HTTPS) at user logon.
 ; Does NOT enable PRODUCTION mode.
@@ -8,10 +8,10 @@ Unicode true
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
-!define PRODUCT_NAME "GTCT Restaurant Pilot"
-!define PRODUCT_NAME_FULL "GTCT Restaurant Pilot (TEST)"
+!define PRODUCT_NAME "GTCT Restaurant POS"
+!define PRODUCT_NAME_FULL "GTCT Restaurant POS"
 !define PRODUCT_PUBLISHER "GTCT"
-!define PRODUCT_VERSION "0.1.38"
+!define PRODUCT_VERSION "0.1.39"
 !define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\GTCTRestaurantPilot.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\GTCTRestaurantPilot"
 !define HOST_TASK_NAME "GTCT Restaurant Host"
@@ -32,7 +32,7 @@ Var RoleMain
 Var RoleTerminal
 
 Name "${PRODUCT_NAME_FULL}"
-OutFile "..\dist\GTCT-Restaurant-Pilot-Setup-${PRODUCT_VERSION}.exe"
+OutFile "..\dist\GTCT-Restaurant-POS-Setup-${PRODUCT_VERSION}.exe"
 InstallDir "$PROGRAMFILES64\GTCT\Restaurant Pilot"
 InstallDirRegKey HKLM "${PRODUCT_DIR_REGKEY}" ""
 ShowInstDetails show
@@ -62,7 +62,7 @@ Function .onInit
   ${ElseIf} ${IsNativeAMD64}
     StrCpy $R9 "x64"
   ${Else}
-    MessageBox MB_ICONSTOP "GTCT Restaurant Pilot requires 64-bit Windows (x64 or ARM64)."
+    MessageBox MB_ICONSTOP "GTCT Restaurant POS requires 64-bit Windows (x64 or ARM64)."
     Abort
   ${EndIf}
   ; Upgrade keeps the role chosen last time.
@@ -129,7 +129,7 @@ Section "Install" SecInstall
 
   ; Stop a running host/app before overwriting native modules (better-sqlite3 .node).
   ; The always-on host keeps node.exe + win32-*.node locked during upgrade.
-  DetailPrint "Stopping any running GTCT Restaurant Pilot host..."
+  DetailPrint "Stopping any running GTCT Restaurant POS host..."
   nsExec::ExecToLog 'schtasks /End /TN "${HOST_TASK_NAME}"'
   nsExec::ExecToLog 'taskkill /IM GTCTRestaurantPilot.exe /F'
   nsExec::ExecToLog 'taskkill /IM node.exe /F'
@@ -177,8 +177,11 @@ Section "Install" SecInstall
   CreateShortCut "$SMPROGRAMS\GTCT\Prepare LAN Access.lnk" "$INSTDIR\Prepare-LAN-Access.cmd" "" "$INSTDIR\gtct-restaurant.ico" 0
   Delete "$SMPROGRAMS\GTCT\Start Caller ID Modem.lnk"
   CreateShortCut "$SMPROGRAMS\GTCT\Caller ID Status.lnk" "$INSTDIR\Start-Caller-ID-Modem.cmd" "" "$INSTDIR\gtct-restaurant.ico" 0
-  CreateShortCut "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant Pilot.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
-  CreateShortCut "$DESKTOP\GTCT Restaurant Pilot.lnk" "$INSTDIR\GTCTRestaurantPilot.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
+  ; Renamed from "GTCT Restaurant Pilot": remove the old shortcuts on upgrade.
+  Delete "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant Pilot.lnk"
+  Delete "$DESKTOP\GTCT Restaurant Pilot.lnk"
+  CreateShortCut "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant POS.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
+  CreateShortCut "$DESKTOP\GTCT Restaurant POS.lnk" "$INSTDIR\GTCTRestaurantPilot.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
 
   ; Plug & play LAN: firewall rules + GPO fallback (may turn Firewall OFF for TEST).
   DetailPrint "Preparing LAN access for phones/tablets (no manual CMD)..."
@@ -262,6 +265,8 @@ Function InstallTerminal
 
   ; Old main-PC shortcuts would start a server here: replace them.
   Delete "$DESKTOP\GTCT Restaurant Pilot.lnk"
+  Delete "$DESKTOP\GTCT Restaurant POS.lnk"
+  Delete "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant POS.lnk"
   Delete "$SMPROGRAMS\GTCT\Open GTCT Restaurant.lnk"
   Delete "$SMPROGRAMS\GTCT\Prepare LAN Access.lnk"
   Delete "$SMPROGRAMS\GTCT\Trust LAN Certificate.lnk"
@@ -270,7 +275,8 @@ Function InstallTerminal
   CreateDirectory "$SMPROGRAMS\GTCT"
   CreateShortCut "$DESKTOP\GTCT POS.lnk" "$INSTDIR\GTCTRestaurantPilot.exe" "--terminal" "$INSTDIR\gtct-restaurant.ico" 0
   CreateShortCut "$SMPROGRAMS\GTCT\GTCT POS.lnk" "$INSTDIR\GTCTRestaurantPilot.exe" "--terminal" "$INSTDIR\gtct-restaurant.ico" 0
-  CreateShortCut "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant Pilot.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
+  Delete "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant Pilot.lnk"
+  CreateShortCut "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant POS.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\gtct-restaurant.ico" 0
 
   ; Start the finder at every Windows logon (no window; the icon opens the browser).
   nsExec::ExecToLog 'schtasks /Delete /TN "${TERMINAL_TASK_NAME}" /F'
@@ -300,6 +306,8 @@ Section "Uninstall"
   ClearErrors
 
   Delete "$DESKTOP\GTCT Restaurant Pilot.lnk"
+  Delete "$DESKTOP\GTCT Restaurant POS.lnk"
+  Delete "$SMPROGRAMS\GTCT\Uninstall GTCT Restaurant POS.lnk"
   Delete "$SMPROGRAMS\GTCT\Open GTCT Restaurant.lnk"
   Delete "$SMPROGRAMS\GTCT\GTCT Restaurant Pilot.lnk"
   Delete "$SMPROGRAMS\GTCT\Reset Staff Password.lnk"
@@ -316,5 +324,5 @@ Section "Uninstall"
   DeleteRegKey HKLM "${PRODUCT_DIR_REGKEY}"
 
   MessageBox MB_ICONINFORMATION \
-    "GTCT Restaurant Pilot was removed.$\r$\n$\r$\nYour restaurant database and backups were preserved under:$\r$\n$LOCALAPPDATA\GTCT\RestaurantPilot$\r$\n$LOCALAPPDATA\GTCT\RestaurantPilot-Backups"
+    "GTCT Restaurant POS was removed.$\r$\n$\r$\nYour restaurant database and backups were preserved under:$\r$\n$LOCALAPPDATA\GTCT\RestaurantPilot$\r$\n$LOCALAPPDATA\GTCT\RestaurantPilot-Backups"
 SectionEnd

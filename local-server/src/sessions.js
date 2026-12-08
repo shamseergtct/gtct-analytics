@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isLoopbackHost } from "./config.js";
 import { isApprovedLanClient } from "./netPolicy.js";
+import { signInRemembered } from "./services/rememberedLogins.js";
 import {
   authenticateStaffPassword,
   revokeStaffSessionToken,
@@ -157,6 +158,37 @@ export function loginWithPassword(req, config, credentials) {
     terminalName: paired?.displayName || "",
     staff: true,
     cookie: sessionCookieHeader(token, { secure: Boolean(req.socket?.encrypted) }),
+  };
+}
+
+/** One-tap "Remember me" sign-in (cashier / staff only; see rememberedLogins.js). */
+export function loginWithRemembered(req, config, token) {
+  if (!isTrustedBrowserOrigin(req, config)) {
+    return { ok: false, status: 403, error: "Sign-in must come from this computer’s restaurant page." };
+  }
+  const lanClient = isApprovedLanClient(req, config);
+  const remote = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+  const loopbackClient = remote === "127.0.0.1" || remote === "::1" || remote === "localhost";
+  if ((!config.loopback && !lanClient) || (!lanClient && !loopbackClient)) {
+    return { ok: false, status: 403, error: "Browser sessions are only available on this restaurant's network." };
+  }
+  const paired = resolvePairedTerminal(config.testTenantId, req);
+  const result = signInRemembered(config.testTenantId, token, { terminalId: paired?.terminalId || null });
+  if (!result.ok) return result;
+  if (paired?.terminalId && result.sessionId) {
+    attachTerminalToSession(config.testTenantId, result.sessionId, paired.terminalId);
+  }
+  return {
+    ok: true,
+    role: result.role,
+    deviceId: result.deviceId,
+    userId: result.userId,
+    username: result.username,
+    fullName: result.fullName,
+    terminalId: paired?.terminalId || result.terminalId || "",
+    terminalName: paired?.displayName || "",
+    staff: true,
+    cookie: sessionCookieHeader(result.token, { secure: Boolean(req.socket?.encrypted) }),
   };
 }
 

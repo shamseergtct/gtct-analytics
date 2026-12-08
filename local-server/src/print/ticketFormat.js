@@ -367,6 +367,10 @@ function renderCreditReceipt(payload, options = {}) {
 
 export function renderCashierReceipt(payload, options = {}) {
   if (payload && payload.creditReceipt) return renderCreditReceipt(payload, options);
+  // Compact bill is the default; Shop settings → Receipt can switch back to the full layout.
+  if (payload && payload.receipt && payload.receipt.compact !== false && options.layout !== "full") {
+    return renderCompactCashierReceipt(payload, options);
+  }
   const width = wrapWidth(options.paperWidthMm || 80);
   const shop = moneyShop(payload);
   const hasMoney =
@@ -645,6 +649,48 @@ export function renderTicketText(jobType, payload, options = {}) {
  */
 export function renderShopReceiptPreview(shop, taxBreakdown, options = {}) {
   const width = wrapWidth(options.paperWidthMm || 80);
+  if ((shop.receipt || {}).compact !== false) {
+    // Compact bill preview: a sample takeaway bill in the real compact layout.
+    const goods = Number(taxBreakdown.goodsCents || 0);
+    const unit = Math.floor(goods / 4);
+    const sample = {
+      shopDisplayName: shop.displayName || "Shop",
+      shopLegalName: shop.legalName || "",
+      receipt: shop.receipt || {},
+      addressText: (shop.receipt || {}).showAddress !== false ? shop.addressText || "" : "",
+      phone: (shop.receipt || {}).showPhone !== false ? shop.phone || "" : "",
+      whatsapp: shop.whatsapp || "",
+      registrationNumber: shop.registrationNumber || "",
+      taxEnabled: Boolean(taxBreakdown.taxEnabled),
+      taxMode: taxBreakdown.taxMode || "",
+      taxRateBps: taxBreakdown.taxRateBps || 0,
+      taxName: taxBreakdown.taxName || shop.taxName || "Tax",
+      taxRegistrationNumber: (shop.receipt || {}).showTaxNumber !== false ? shop.taxRegistrationNumber || "" : "",
+      currencyCode: shop.currencyCode,
+      currencyLabel: shop.currencyLabel,
+      currencyDecimals: shop.currencyDecimals,
+      orderNumber: "PREVIEW",
+      invoiceSeq: 1234,
+      tokenNumber: 11,
+      orderTypeName: "Takeaway",
+      createdAt: new Date().toISOString(),
+      customerName: "Sample Customer",
+      customerCode: "C-00001",
+      customerPhone: "33000000",
+      items: [
+        { name: "Sample Sandwich", quantity: 1, category: "Sandwiches", categorySort: 1, variantName: "With Cheese", unitBasePriceCents: goods - unit * 2, lineTotalCents: goods - unit * 2, instructions: [] },
+        { name: "Sample Tea", quantity: 2, category: "Drinks", categorySort: 2, unitBasePriceCents: unit, lineTotalCents: unit * 2, instructions: [] },
+      ],
+      goodsCents: goods,
+      taxableGoodsCents: goods,
+      totalCents: Number(taxBreakdown.totalCents || 0),
+      netCents: Number(taxBreakdown.netCents || 0),
+      taxCents: Number(taxBreakdown.taxCents || 0),
+      receiptFooter: (shop.receipt || {}).footer || "",
+    };
+    const body = renderCompactCashierReceipt(sample, options).replace(/^Bill#c (\d+)$/m, "||||||||||||||| (barcode)");
+    return [center("RECEIPT PREVIEW · COMPACT", width), center("(not a real order)", width), line("=", width), body, "", center("PREVIEW ONLY — NOT DISPATCHED", width)].join("\n");
+  }
   const money = {
     currency_code: shop.currencyCode,
     currency_label: shop.currencyLabel,
@@ -714,5 +760,293 @@ export function renderShopReceiptPreview(shop, taxBreakdown, options = {}) {
   }
   lines.push(center("PREVIEW ONLY — NOT DISPATCHED", width));
   lines.push("");
+  return lines.join("\n");
+}
+
+/* ---------- Compact customer bill (Shop settings → Receipt → "Compact bill") ----------
+ * Same facts as the full bill with less paper: one-line token banner, no repeated
+ * customer / total lines, unit price only when quantity > 1 (on the item line), no
+ * note that repeats the item name, a shorter barcode. Category headings and
+ * split-order headings stay. Long text wraps (never cut); prices stay on the
+ * first line at the right.
+ */
+
+/** Words of `text` in lines of at most `first` chars, then `rest` chars. */
+function wrapWords(text, first, rest = first) {
+  const words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const out = [];
+  let cur = "";
+  let max = first;
+  for (let w of words) {
+    while (w.length > max) {
+      // A single word longer than a whole line: break it.
+      if (cur) {
+        out.push(cur);
+        cur = "";
+        max = rest;
+      }
+      out.push(w.slice(0, max));
+      w = w.slice(max);
+      max = rest;
+    }
+    if (!cur) cur = w;
+    else if (cur.length + 1 + w.length <= max) cur += " " + w;
+    else {
+      out.push(cur);
+      cur = w;
+      max = rest;
+    }
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [""];
+}
+
+/** "A · B · C" parts wrapped at the separators (a part longer than a line wraps by words). */
+function wrapParts(parts, width, indent = "") {
+  const out = [];
+  let cur = "";
+  for (const part of parts.filter(Boolean)) {
+    const next = cur ? `${cur} · ${part}` : part;
+    if (next.length <= width) {
+      cur = next;
+      continue;
+    }
+    if (cur) out.push(cur + " ·");
+    const pieces = wrapWords(part, width - (out.length ? indent.length : 0), width - indent.length);
+    for (let i = 0; i < pieces.length - 1; i++) out.push((out.length ? indent : "") + pieces[i]);
+    cur = (out.length ? indent : "") + pieces[pieces.length - 1];
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** Item / text with a right-hand amount on its first line; the rest wraps below, indented. */
+function pushPriced(lines, text, amount, width, indent = "    ") {
+  const right = String(amount || "");
+  const room = right ? width - right.length - 1 : width;
+  const parts = wrapWords(text, room, width - indent.length);
+  lines.push(right ? receiptColumns(parts[0], right, width) : parts[0]);
+  for (const p of parts.slice(1)) lines.push(indent + p);
+}
+
+function pushIndented(lines, text, width, indent = "    ") {
+  for (const p of wrapWords(text, width - indent.length)) lines.push(indent + p);
+}
+
+function sameWords(a, b) {
+  return String(a || "").trim().toLowerCase().replace(/\s+/g, " ") === String(b || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+export function renderCompactCashierReceipt(payload, options = {}) {
+  const width = wrapWidth(options.paperWidthMm || 80);
+  const shop = moneyShop(payload);
+  const hasMoney = payload.currencyLabel != null || payload.currencyCode != null || payload.totalCents != null;
+  const fmt = (minor) => (hasMoney ? formatMoneyMinor(minor, shop) : String(minor ?? ""));
+  const itemFmt = (minor) => formatMoneyMinor(minor, { currency_decimals: shop.currency_decimals });
+  const receipt = payload.receipt || {};
+  const lines = [];
+  const supplierLine = (value) => {
+    for (const part of String(value).split(/\r?\n/)) {
+      for (const p of wrapWords(part, width)) lines.push(center(p, width));
+    }
+  };
+
+  // Header: shop, legal name, invoice title, address, contact, registrations.
+  const shopName = headerName(payload);
+  if (receipt.showDisplayName !== false) lines.push(center(shopName, width));
+  if ((payload.taxEnabled || receipt.showLegalName) && payload.shopLegalName && !sameWords(payload.shopLegalName, shopName)) {
+    supplierLine(payload.shopLegalName);
+  }
+  lines.push(center(payload.taxEnabled ? "VAT INVOICE" : "CASHIER RECEIPT", width));
+  const riderSlip = payload.riderSlip && typeof payload.riderSlip === "object" ? payload.riderSlip : null;
+  if (riderSlip) lines.push(center("*** RIDER COPY ***", width));
+  if (payload.addressText) supplierLine(payload.addressText);
+  const contact = [payload.phone ? `Tel ${payload.phone}` : "", receipt.showWhatsapp !== false && payload.whatsapp ? `WhatsApp ${payload.whatsapp}` : ""].filter(Boolean);
+  if (contact.length) for (const p of wrapParts(contact, width)) lines.push(center(p, width));
+  const regs = [
+    receipt.showRegistration && payload.registrationNumber ? `CR: ${payload.registrationNumber}` : "",
+    payload.taxEnabled && payload.taxRegistrationNumber ? `VAT No: ${payload.taxRegistrationNumber}` : "",
+  ].filter(Boolean);
+  if (regs.length) for (const p of wrapParts(regs, width)) lines.push(center(p, width));
+
+  // One-line token banner: "TOKEN 011 · TAKEAWAY" (· TABLE 4 for dine-in).
+  const token = formatTokenLabel(payload.tokenNumber);
+  const banner = [token ? `TOKEN ${token}` : "", typeLabel(payload), payload.tableNumber ? `TABLE ${String(payload.tableNumber).trim().toUpperCase()}` : ""].filter(Boolean);
+  lines.push(line("-", width));
+  if (banner.length) {
+    lines.push(center(banner.join(" · "), width));
+    lines.push(line("-", width));
+  }
+
+  // Bill number + date/time, then who it is for.
+  const billNo = Number(payload.invoiceSeq) > 0 ? String(Number(payload.invoiceSeq)).padStart(6, "0") : String(payload.orderNumber || "");
+  lines.push(receiptColumns(`Bill ${billNo}`, formatTicketTime(payload.createdAt), width));
+  const stampDate = formatTicketTime(payload.createdAt).split(" ")[0];
+  if (payload.businessDate && payload.businessDate !== stampDate) lines.push(`Business date: ${payload.businessDate}`);
+  if (payload.terminalName) lines.push(String(payload.terminalName));
+  if (riderSlip?.riderName) lines.push(`RIDER: ${String(riderSlip.riderName).toUpperCase()}`);
+
+  const name = String(payload.customerName || "").trim().toUpperCase();
+  const idParts = [String(payload.customerCode || "").trim(), String(payload.customerPhone || "").trim()].filter(Boolean);
+  const whole = [name, ...idParts].filter(Boolean).join(" · ");
+  if (whole && whole.length <= width) lines.push(whole);
+  else if (whole) {
+    for (const p of wrapWords(name, width)) lines.push(p);
+    if (idParts.length) lines.push(idParts.join(" · "));
+  }
+
+  const isDelivery = String(payload.fulfillmentBehavior || payload.orderType || "").toUpperCase() === "DELIVERY";
+  if (isDelivery) {
+    const addr = [
+      payload.blockNumber ? `Block ${String(payload.blockNumber).trim()}` : "",
+      payload.roadNumber ? `Road ${String(payload.roadNumber).trim()}` : "",
+      payload.buildingNumber ? `Bldg ${String(payload.buildingNumber).trim()}` : "",
+      payload.flatNumber ? `Flat ${String(payload.flatNumber).trim()}` : "",
+      String(payload.addressNote || "").trim(),
+      payload.addressPhone && !idParts.includes(String(payload.addressPhone).trim()) ? `Tel ${String(payload.addressPhone).trim()}` : "",
+    ].filter(Boolean);
+    if (addr.length) for (const p of wrapParts(addr, width)) lines.push(p);
+    else if (payload.destination?.trim() && !name) for (const p of wrapWords(payload.destination, width)) lines.push(p);
+    else if (!payload.destination?.trim()) lines.push("Delivery address not recorded");
+  } else {
+    // Destination usually repeats the customer; print it only when there is no customer.
+    if (payload.destination && !name) for (const p of wrapWords(`Destination: ${payload.destination}`, width)) lines.push(p);
+    const svc = [
+      payload.vehicleNumber ? `Car ${String(payload.vehicleNumber).trim()}` : "",
+      payload.parkingLocation ? `Parking ${String(payload.parkingLocation).trim()}` : "",
+    ].filter(Boolean);
+    if (svc.length) for (const p of wrapParts(svc, width)) lines.push(p);
+  }
+  const note = String(payload.orderNote || "").trim();
+  if (note) {
+    const parts = wrapWords(note, width - 6);
+    lines.push(`Note: ${parts[0]}`);
+    for (const p of parts.slice(1)) lines.push(`      ${p}`);
+  }
+  const marks = [
+    payload.orderEdited ? "ORDER UPDATED" : "",
+    payload.ticketRevision > 1 || payload.orderEdited ? `REV ${payload.ticketRevision || 1}` : "",
+    payload.paymentCorrected ? "PAYMENT CORRECTED" : "",
+    payload.isReprint ? "DUPLICATE" : "",
+  ].filter(Boolean);
+  if (marks.length) lines.push(center(`*** ${marks.join(" · ")} ***`, width));
+  lines.push(line("-", width));
+
+  // Items: split heading (with its subtotal) → category heading → item lines.
+  const sortedItems = sortBillItems(payload.items || []);
+  const grouped = new Set(sortedItems.map(billSplitNo).filter(Boolean)).size > 1;
+  const splitTotals = new Map();
+  if (grouped && hasMoney) {
+    let taxableCents = 0;
+    let nontaxableCents = 0;
+    let previousTax = 0;
+    for (const split of new Set(sortedItems.map(billSplitNo))) {
+      let goods = 0;
+      for (const item of sortedItems.filter((it) => billSplitNo(it) === split)) {
+        const amount = Number(item.lineTotalCents || 0);
+        goods += amount;
+        const buckets = item.unitBasePriceCents != null
+          ? splitUnitTaxBuckets(item.unitBasePriceCents, item.taxApplicable !== false, item.addons || [])
+          : { taxableUnitCents: item.taxApplicable !== false ? amount : 0 };
+        const taxable = item.unitBasePriceCents != null ? buckets.taxableUnitCents * Number(item.quantity || 0) : buckets.taxableUnitCents;
+        taxableCents += taxable;
+        nontaxableCents += amount - taxable;
+      }
+      const cumulative = computeOrderTaxFromBuckets({ taxableCents, nontaxableCents }, payload);
+      const tax = cumulative.taxCents - previousTax;
+      previousTax = cumulative.taxCents;
+      splitTotals.set(split, { payable: goods + (payload.taxEnabled && payload.taxMode === "exclusive" ? tax : 0) });
+    }
+  }
+  let lastCategory = null;
+  let lastSplit = null;
+  for (const item of sortedItems) {
+    const split = billSplitNo(item);
+    if (split !== lastSplit) {
+      lastCategory = null;
+      lastSplit = split;
+      if (grouped && split) {
+        const totals = splitTotals.get(split);
+        lines.push(receiptColumns(`Order ${split}`, totals ? fmt(totals.payable) : "", width));
+      }
+    }
+    const category = String(item.category || "").trim();
+    if (category && category !== lastCategory) {
+      lines.push(category.toUpperCase());
+      lastCategory = category;
+    }
+    const qty = Number(item.quantity || 0);
+    const unit = item.unitBasePriceCents != null && hasMoney && qty > 1 ? ` @${itemFmt(item.unitBasePriceCents)}` : "";
+    const lineTotal = item.lineTotalCents != null && hasMoney ? itemFmt(item.lineTotalCents) : "";
+    pushPriced(lines, `${item.quantity} × ${item.name}${unit}`, lineTotal, width);
+    if (item.variantName && !sameWords(item.variantName, item.name)) pushIndented(lines, item.variantName, width);
+    const notes = item.instructions || [];
+    for (const n of grouped && split ? notes.slice(1) : notes) {
+      if (!String(n || "").trim() || sameWords(n, item.name) || sameWords(n, item.variantName)) continue;
+      pushIndented(lines, n, width);
+    }
+    for (const addon of item.addons || []) {
+      const price = Number(addon.linePriceCents || 0);
+      const aq = Number(addon.quantity || 1);
+      const label = `${price < 0 ? "-" : "+"} ${aq > 1 ? `${aq}× ` : ""}${addon.name}${price ? ` ${itemFmt(Math.abs(price))}` : ""}`;
+      pushIndented(lines, label, width);
+    }
+  }
+  if (hasMoney && showDelivery(payload)) lines.push(receiptColumns("Delivery charge", itemFmt(deliveryAmount(payload)), width));
+  lines.push(line("-", width));
+
+  // Totals: discount, one tax line, then the big TOTAL.
+  if (hasMoney) {
+    const goods = payload.goodsCents != null ? payload.goodsCents : payload.totalCents;
+    const taxEnabled = Boolean(payload.taxEnabled);
+    const mode = String(payload.taxMode || "");
+    const taxName = payload.taxName || "Tax";
+    const rateLabel = formatTaxPercentFromBps(payload.taxRateBps || 0);
+    const taxable = payload.taxableGoodsCents != null ? Number(payload.taxableGoodsCents) : goods;
+    const nontaxable = Number(payload.nontaxableGoodsCents || 0);
+    const discountCents = Number(payload.discountCents || 0);
+    if (discountCents > 0) {
+      const pct = payload.discountType === "PERCENT"
+        ? ` ${(Number(payload.discountValue || 0) / 100).toFixed(2).replace(/\.?0+$/, "")}%`
+        : "";
+      lines.push(receiptColumns("Items", fmt(goods + discountCents), width));
+      pushPriced(lines, `Discount${pct}${payload.discountReason ? ` (${payload.discountReason})` : ""}`, `-${fmt(discountCents)}`, width);
+    }
+    if (taxEnabled && (nontaxable > 0 || taxable !== goods)) {
+      lines.push(receiptColumns(`Taxable ${fmt(taxable)}`, `Non-taxable ${fmt(nontaxable)}`, width));
+    }
+    if (taxEnabled && mode === "inclusive") {
+      const net = `Net ${fmt(payload.netCents || 0)}`;
+      lines.push(receipt.showTaxName !== false ? receiptColumns(net, `${taxName} ${rateLabel}% ${fmt(payload.taxCents || 0)}`, width) : net);
+    } else if (taxEnabled && mode === "exclusive") {
+      const sub = `Subtotal ${fmt(goods)}`;
+      lines.push(receipt.showTaxName !== false ? receiptColumns(sub, `${taxName} ${rateLabel}% ${fmt(payload.taxCents || 0)}`, width) : sub);
+    }
+    lines.push(receiptColumns("TOTAL", payload.totalFormatted || fmt(payload.totalCents), width));
+  }
+
+  if (payload.paymentConfirmed && payload.paymentSummary && hasMoney) {
+    const pay = payload.paymentSummary;
+    const parts = [
+      Number(pay.cashCents) > 0 ? `Cash ${fmt(pay.cashCents)}` : "",
+      Number(pay.bankCents) > 0 ? `Bank ${fmt(pay.bankCents)}` : "",
+      Number(pay.creditCents) > 0 ? `Credit ${fmt(pay.creditCents)}` : "",
+    ].filter(Boolean);
+    for (const p of wrapParts([String(pay.paymentStatus || "PAID"), ...parts], width)) lines.push(p);
+  }
+  if (riderSlip && hasMoney) {
+    const collect = Math.max(0, Number(riderSlip.collectCents || 0));
+    lines.push(line("*", width));
+    lines.push(collect > 0 ? receiptColumns("COLLECT FROM CUSTOMER", fmt(collect), width) : center("PAID - DO NOT COLLECT", width));
+    lines.push(line("*", width));
+  } else {
+    lines.push(line("-", width));
+  }
+  if (payload.receiptFooter) supplierLine(payload.receiptFooter);
+  const billCode = Number(payload.invoiceSeq) > 0
+    ? String(Number(payload.invoiceSeq)).padStart(6, "0")
+    : billBarcodeValue(payload.orderNumber);
+  // Short barcode, no number under it (the bill number is at the top).
+  if (billCode) lines.push(`Bill#c ${billCode}`);
   return lines.join("\n");
 }

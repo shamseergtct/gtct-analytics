@@ -1315,7 +1315,7 @@ async function loadShift() {
 $('shift-close').addEventListener('click', async () => {
   const active = state.activeShift;
   if (!active || state.role !== 'admin') return;
-  const approved = confirm(`Close TEST shift ${active.businessDate}? New orders will be blocked until you open the next shift. This does NOT settle payments or delivery cash.`);
+  const approved = confirm(`Close shift ${active.businessDate}? New orders will be blocked until you open the next shift. This does NOT settle payments or delivery cash.`);
   if (!approved) return;
   const result = await api('/v1/business-shift/close', {
     method: 'POST', body: JSON.stringify({ shiftId: active.shiftId, confirm: true }),
