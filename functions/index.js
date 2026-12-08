@@ -1657,3 +1657,382 @@ exports.revokeRestaurantPos = onCall({ region: "asia-south1" }, async (request) 
   await ref.set({ revokedAt: Date.now(), revokedBy: uid }, { merge: true });
   return { ok: true };
 });
+
+/* ---------- POS licences: plans, prices per currency, payments, signed licence ----------
+ * Super admin keeps one licence per shop (clientId): plan, monthly/yearly, billing
+ * currency and a paid-until date (inclusive, shop calendar day). Each payment moves
+ * the date forward. The POS fetches its licence every few hours from
+ * restaurantPosLicense, signed with POS_LICENSE_PRIVATE_KEY (functions/.env); the POS
+ * only holds the public key, so it can check a licence but never make one.
+ */
+const POS_LICENSES = "restaurant_pos_licenses";
+// Top-level (not a sub-collection) so range / per-shop queries need no custom index.
+const POS_PAYMENTS = "restaurant_pos_payments";
+const POS_PLAN_IDS = ["starter", "standard", "pro"];
+const POS_DEFAULT_PLANS = {
+  starter: { name: "Starter", secondPcs: 0, riders: false, callerId: false },
+  standard: { name: "Standard", secondPcs: 1, riders: true, callerId: true },
+  pro: { name: "Pro", secondPcs: 5, riders: true, callerId: true },
+};
+const POS_GRACE_DAYS = 7;
+const POS_DUE_DAYS = 7;
+const posLicensePrivateKey = defineString("POS_LICENSE_PRIVATE_KEY", { default: "" });
+const posPlansRef = () => db.collection("restaurant_pos_config").doc("plans");
+
+function posDateOk(v) {
+  const s = String(v || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+function posTodayUtc() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** YYYY-MM-DD + n months (day clamped: 31 Jan + 1 month = 28/29 Feb). */
+function posAddMonths(day, months) {
+  const [y, m, d] = day.split("-").map(Number);
+  const target = new Date(Date.UTC(y, m - 1 + months, 1));
+  const last = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  target.setUTCDate(Math.min(d, last));
+  return target.toISOString().slice(0, 10);
+}
+
+function posDaysBetween(a, b) {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+}
+
+/** Active | due | grace | readonly | stopped | none — by the UTC calendar (admin view only). */
+function posLicenseState(lic, today = posTodayUtc()) {
+  if (!lic || !lic.plan) return "none";
+  if (lic.status === "stopped") return "stopped";
+  if (!posDateOk(lic.paidUntil)) return "readonly";
+  const left = posDaysBetween(today, lic.paidUntil);
+  if (left >= 0) return left <= POS_DUE_DAYS ? "due" : "active";
+  return -left <= POS_GRACE_DAYS ? "grace" : "readonly";
+}
+
+function posCleanPlans(raw) {
+  const plans = {};
+  for (const id of POS_PLAN_IDS) {
+    const src = { ...POS_DEFAULT_PLANS[id], ...((raw && raw[id]) || {}) };
+    plans[id] = {
+      name: String(src.name || POS_DEFAULT_PLANS[id].name).slice(0, 30),
+      secondPcs: Math.max(0, Math.min(50, Math.trunc(Number(src.secondPcs) || 0))),
+      riders: Boolean(src.riders),
+      callerId: Boolean(src.callerId),
+    };
+  }
+  return plans;
+}
+
+function posCleanCurrencies(raw) {
+  const out = {};
+  for (const [code0, cur] of Object.entries(raw || {}).slice(0, 30)) {
+    const code = String(code0 || "").toUpperCase();
+    if (!/^[A-Z]{3}$/.test(code)) continue;
+    const decimals = Math.max(0, Math.min(3, Math.trunc(Number(cur?.decimals ?? 2))));
+    const prices = {};
+    for (const id of POS_PLAN_IDS) {
+      const p = cur?.prices?.[id] || {};
+      const num = (v) => (v === "" || v == null || !Number.isFinite(Number(v)) ? null : Math.max(0, Number(v)));
+      prices[id] = { monthly: num(p.monthly), yearly: num(p.yearly) };
+    }
+    out[code] = {
+      decimals,
+      taxPercent: Math.max(0, Math.min(50, Number(cur?.taxPercent) || 0)),
+      prices,
+    };
+  }
+  return out;
+}
+
+async function posReadPlans() {
+  const snap = await posPlansRef().get();
+  const data = snap.exists ? snap.data() || {} : {};
+  return { plans: posCleanPlans(data.plans), currencies: posCleanCurrencies(data.currencies) };
+}
+
+/** Super admin: plans, prices, every shop with its licence and main PC. */
+exports.getPosLicensing = onCall({ region: "asia-south1" }, async (request) => {
+  await assertSuperAdmin(request);
+  const [cfg, clients, licences, devices] = await Promise.all([
+    posReadPlans(),
+    db.collection("clients").limit(500).get(),
+    db.collection(POS_LICENSES).limit(500).get(),
+    db.collection(RESTAURANT_POS_DEVICES).limit(1000).get(),
+  ]);
+  const licById = new Map(licences.docs.map((d) => [d.id, d.data() || {}]));
+  const devByClient = new Map();
+  for (const d of devices.docs) {
+    const x = d.data() || {};
+    if (x.revokedAt || !x.clientId) continue;
+    const prev = devByClient.get(x.clientId);
+    if (!prev || Number(x.activatedAt || 0) > Number(prev.activatedAt || 0)) {
+      devByClient.set(x.clientId, { deviceId: d.id, label: x.label || "", activatedAt: x.activatedAt || null, lastSeenAt: x.lastSeenAt || null });
+    }
+  }
+  const today = posTodayUtc();
+  const shops = clients.docs.map((d) => {
+    const c = d.data() || {};
+    const lic = licById.get(d.id) || null;
+    return {
+      clientId: d.id,
+      name: String(c.name || c.shopName || d.id),
+      shopCurrency: String(c.currency || c.currencyCode || "").toUpperCase(),
+      licence: lic
+        ? {
+            plan: lic.plan || "",
+            billing: lic.billing || "",
+            currency: lic.currency || "",
+            paidUntil: lic.paidUntil || "",
+            status: lic.status || "active",
+            lastCheckAt: lic.lastCheckAt || null,
+            updatedAt: lic.updatedAt || null,
+          }
+        : null,
+      state: posLicenseState(lic, today),
+      device: devByClient.get(d.id) || null,
+    };
+  });
+  shops.sort((a, b) => a.name.localeCompare(b.name));
+  return { ...cfg, shops, today, graceDays: POS_GRACE_DAYS, dueDays: POS_DUE_DAYS };
+});
+
+/** Super admin: plan names/limits and prices per currency. */
+exports.savePosPlans = onCall({ region: "asia-south1" }, async (request) => {
+  const { uid } = await assertSuperAdmin(request);
+  const plans = posCleanPlans(request.data?.plans);
+  const currencies = posCleanCurrencies(request.data?.currencies);
+  await posPlansRef().set({ plans, currencies, updatedAt: Date.now(), updatedBy: uid });
+  return { ok: true, plans, currencies };
+});
+
+function posCheckClientId(v) {
+  const clientId = String(v || "").trim();
+  if (!clientId || clientId.length > 120 || clientId.includes("/")) {
+    throw new HttpsError("invalid-argument", "Choose a shop.");
+  }
+  return clientId;
+}
+
+async function posLicenceEvent(clientId, event) {
+  await db.collection(POS_LICENSES).doc(clientId).collection("history").add({ ...event, at: Date.now() });
+}
+
+/** Super admin: set plan / billing / currency / paid-until by hand, or stop / restart. */
+exports.savePosLicense = onCall({ region: "asia-south1" }, async (request) => {
+  const { uid } = await assertSuperAdmin(request);
+  const clientId = posCheckClientId(request.data?.clientId);
+  const plan = String(request.data?.plan || "");
+  const billing = String(request.data?.billing || "");
+  const currency = String(request.data?.currency || "").toUpperCase();
+  const paidUntil = String(request.data?.paidUntil || "");
+  const status = request.data?.status === "stopped" ? "stopped" : "active";
+  if (!POS_PLAN_IDS.includes(plan)) throw new HttpsError("invalid-argument", "Choose a plan.");
+  if (!["monthly", "yearly"].includes(billing)) throw new HttpsError("invalid-argument", "Choose monthly or yearly.");
+  if (!/^[A-Z]{3}$/.test(currency)) throw new HttpsError("invalid-argument", "Choose the billing currency.");
+  if (!posDateOk(paidUntil)) throw new HttpsError("invalid-argument", "Enter the paid-until date.");
+  const client = await db.collection("clients").doc(clientId).get();
+  if (!client.exists) throw new HttpsError("not-found", "Shop not found.");
+  const now = Date.now();
+  await db.collection(POS_LICENSES).doc(clientId).set(
+    { clientId, plan, billing, currency, paidUntil, status, updatedAt: now, updatedBy: uid },
+    { merge: true }
+  );
+  await posLicenceEvent(clientId, { kind: status === "stopped" ? "STOPPED" : "SET", plan, billing, currency, paidUntil, by: uid, note: String(request.data?.note || "").slice(0, 200) });
+  return { ok: true };
+});
+
+/** Super admin: a payment moves paid-until forward by 1 month or 1 year. */
+exports.recordPosPayment = onCall({ region: "asia-south1" }, async (request) => {
+  const { uid } = await assertSuperAdmin(request);
+  const clientId = posCheckClientId(request.data?.clientId);
+  const plan = String(request.data?.plan || "");
+  const period = request.data?.period === "year" ? "year" : request.data?.period === "month" ? "month" : "";
+  const currency = String(request.data?.currency || "").toUpperCase();
+  const amount = Number(request.data?.amount);
+  const inrRaw = request.data?.inrReceived;
+  const inrReceived = inrRaw === "" || inrRaw == null ? null : Number(inrRaw);
+  if (!POS_PLAN_IDS.includes(plan)) throw new HttpsError("invalid-argument", "Choose a plan.");
+  if (!period) throw new HttpsError("invalid-argument", "Choose 1 month or 1 year.");
+  if (!/^[A-Z]{3}$/.test(currency)) throw new HttpsError("invalid-argument", "Choose the currency.");
+  if (!Number.isFinite(amount) || amount < 0) throw new HttpsError("invalid-argument", "Enter the amount received.");
+  if (inrReceived != null && (!Number.isFinite(inrReceived) || inrReceived < 0)) {
+    throw new HttpsError("invalid-argument", "INR received must be a number.");
+  }
+  const client = await db.collection("clients").doc(clientId).get();
+  if (!client.exists) throw new HttpsError("not-found", "Shop not found.");
+  const ref = db.collection(POS_LICENSES).doc(clientId);
+  const payRef = db.collection(POS_PAYMENTS).doc();
+  const now = Date.now();
+  const today = posTodayUtc();
+  let result = null;
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const lic = snap.exists ? snap.data() || {} : {};
+    // Renewing early adds to the current date; after expiry the new period starts today.
+    const from = posDateOk(lic.paidUntil) && lic.paidUntil >= today ? lic.paidUntil : today;
+    const paidUntil = posAddMonths(from, period === "year" ? 12 : 1);
+    tx.set(
+      ref,
+      {
+        clientId,
+        plan,
+        billing: period === "year" ? "yearly" : "monthly",
+        currency,
+        paidUntil,
+        status: "active",
+        updatedAt: now,
+        updatedBy: uid,
+      },
+      { merge: true }
+    );
+    tx.set(payRef, {
+      clientId,
+      plan,
+      period,
+      currency,
+      amount,
+      inrReceived,
+      reference: String(request.data?.reference || "").slice(0, 120),
+      fromDate: from,
+      paidUntil,
+      recordedAt: now,
+      recordedBy: uid,
+    });
+    result = { paidUntil, from };
+  });
+  await posLicenceEvent(clientId, { kind: "PAYMENT", plan, period, currency, amount, paidUntil: result.paidUntil, by: uid });
+  return { ok: true, ...result };
+});
+
+/** Super admin: payments of one shop (newest first). */
+exports.listPosPayments = onCall({ region: "asia-south1" }, async (request) => {
+  await assertSuperAdmin(request);
+  const clientId = posCheckClientId(request.data?.clientId);
+  const snap = await db.collection(POS_PAYMENTS).where("clientId", "==", clientId).limit(300).get();
+  const payments = snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+    .sort((a, b) => Number(b.recordedAt || 0) - Number(a.recordedAt || 0))
+    .slice(0, 50);
+  return { payments };
+});
+
+/** Super admin: payments of all shops in a date range (for the income summary). */
+exports.posPaymentSummary = onCall({ region: "asia-south1" }, async (request) => {
+  await assertSuperAdmin(request);
+  const from = Number(request.data?.fromMs) || Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1);
+  const to = Number(request.data?.toMs) || Date.now() + 1;
+  const snap = await db.collection(POS_PAYMENTS).where("recordedAt", ">=", from).where("recordedAt", "<", to).limit(2000).get();
+  const byCurrency = {};
+  let inr = 0;
+  let count = 0;
+  for (const d of snap.docs) {
+    const p = d.data() || {};
+    byCurrency[p.currency] = (byCurrency[p.currency] || 0) + Number(p.amount || 0);
+    if (Number.isFinite(Number(p.inrReceived))) inr += Number(p.inrReceived || 0);
+    count += 1;
+  }
+  return { from, to, count, byCurrency, inrReceived: inr };
+});
+
+/** Super admin: the shop moves to a new PC — old POS keys stop, a new one-time code is made. */
+exports.movePosLicense = onCall({ region: "asia-south1" }, async (request) => {
+  const { uid } = await assertSuperAdmin(request);
+  const clientId = posCheckClientId(request.data?.clientId);
+  const client = await db.collection("clients").doc(clientId).get();
+  if (!client.exists) throw new HttpsError("not-found", "Shop not found.");
+  const devices = await db.collection(RESTAURANT_POS_DEVICES).where("clientId", "==", clientId).limit(50).get();
+  const now = Date.now();
+  let revoked = 0;
+  for (const d of devices.docs) {
+    if ((d.data() || {}).revokedAt) continue;
+    await d.ref.set({ revokedAt: now, revokedBy: uid, revokedReason: "moved" }, { merge: true });
+    revoked += 1;
+  }
+  const code = newPosActivationCode();
+  const expiresAt = now + 72 * 60 * 60 * 1000;
+  await db.collection(RESTAURANT_POS_CODES).doc(sha256Hex(code)).set({
+    clientId,
+    label: "Moved to new PC",
+    createdBy: uid,
+    createdAt: now,
+    expiresAt,
+    usedAt: null,
+    usedByDeviceId: "",
+  });
+  await posLicenceEvent(clientId, { kind: "MOVED", revokedDevices: revoked, by: uid });
+  return { ok: true, revoked, code: formatPosCode(code), expiresAt };
+});
+
+/**
+ * POS: fetch this shop's signed licence (every few hours, and right after activation).
+ * Auth: the POS's own key (X-GTCT-DEVICE-ID / -KEY), or the shared bridge key + clientId.
+ */
+exports.restaurantPosLicense = onRequest({ region: "asia-south1" }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "POST only" });
+    return;
+  }
+  let clientId = "";
+  let deviceId = "";
+  if (req.get("X-GTCT-DEVICE-ID")) {
+    const device = await verifyRestaurantPosDevice(req.get("X-GTCT-DEVICE-ID"), req.get("X-GTCT-DEVICE-KEY"));
+    if (!device) {
+      res.status(401).json({ error: "Unauthorized POS. Activate it again with a new code." });
+      return;
+    }
+    clientId = device.clientId;
+    deviceId = String(req.get("X-GTCT-DEVICE-ID"));
+  } else {
+    const expected = String(restaurantBridgeSecret.value() || "").trim();
+    const provided = String(req.get("X-GTCT-BRIDGE-SECRET") || "").trim();
+    if (!expected || provided !== expected) {
+      res.status(401).json({ error: "Unauthorized." });
+      return;
+    }
+    clientId = String(req.body?.clientId || "").trim();
+    if (!clientId || clientId.includes("/")) {
+      res.status(400).json({ error: "clientId is required." });
+      return;
+    }
+  }
+  const ref = db.collection(POS_LICENSES).doc(clientId);
+  const [snap, cfg, client] = await Promise.all([ref.get(), posReadPlans(), db.collection("clients").doc(clientId).get()]);
+  const now = Date.now();
+  if (!snap.exists || !snap.data()?.plan) {
+    res.status(200).json({ ok: true, licensed: false, serverTime: now });
+    return;
+  }
+  const lic = snap.data() || {};
+  const keyB64 = String(posLicensePrivateKey.value() || "").trim();
+  if (!keyB64) {
+    res.status(503).json({ error: "Licensing is not configured." });
+    return;
+  }
+  const plan = cfg.plans[lic.plan] || POS_DEFAULT_PLANS.starter;
+  const payload = {
+    v: 1,
+    clientId,
+    shopName: String(client.data()?.name || client.data()?.shopName || clientId).slice(0, 80),
+    deviceId,
+    plan: lic.plan,
+    planName: plan.name,
+    features: { secondPcs: plan.secondPcs, riders: plan.riders, callerId: plan.callerId },
+    billing: lic.billing || "",
+    paidUntil: lic.paidUntil || "",
+    status: lic.status === "stopped" ? "stopped" : "active",
+    graceDays: POS_GRACE_DAYS,
+    dueDays: POS_DUE_DAYS,
+    issuedAt: now,
+  };
+  const body = JSON.stringify(payload);
+  const key = crypto.createPrivateKey({ key: Buffer.from(keyB64, "base64"), format: "der", type: "pkcs8" });
+  const signature = crypto.sign(null, Buffer.from(body, "utf8"), key).toString("base64");
+  if (!lic.lastCheckAt || now - Number(lic.lastCheckAt) > 60 * 60 * 1000) {
+    await ref.set({ lastCheckAt: now, lastCheckDeviceId: deviceId }, { merge: true });
+  }
+  res.status(200).json({ ok: true, licensed: true, license: body, signature, serverTime: now });
+});

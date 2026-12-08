@@ -39,6 +39,7 @@ import {
   shopResetConfirmPhrase,
 } from "../utils/shopDataReset.js";
 import DateInput from "../components/DateInput.jsx";
+import PosLicences from "../components/superAdmin/PosLicences.jsx";
 
 // ✅ Secondary auth (does not affect current session)
 function getSecondaryAuth() {
@@ -743,6 +744,16 @@ export default function SuperAdmin() {
         >
           User Management
         </button>
+        <button
+          className={`px-4 py-2 rounded border ${
+            tab === "licences"
+              ? "bg-slate-800 border-slate-700"
+              : "border-slate-800 hover:bg-slate-900"
+          }`}
+          onClick={() => setTab("licences")}
+        >
+          POS Licences
+        </button>
       </div>
 
       {err && (
@@ -755,6 +766,8 @@ export default function SuperAdmin() {
           {msg}
         </div>
       )}
+
+      {tab === "licences" && <PosLicences />}
 
       {/* SHOPS TAB */}
       {tab === "shops" && (
