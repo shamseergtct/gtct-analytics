@@ -120,6 +120,18 @@ export default function PosLicences() {
         </div>
       )}
 
+      <div className="grid lg:grid-cols-2 gap-5">
+        <div className="space-y-3">
+          <ShopPicker shops={data?.shops || []} selectedId={selectedId} onPick={setSelectedId} />
+          {selected ? (
+            <ShopLicence key={selected.clientId} shop={selected} cfg={data} version={version} onSaved={async (text) => { flash(text); await load(); }} onError={setErr} />
+          ) : (
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 text-sm opacity-70">Search and pick a shop above (or tap one in the list below) to record a payment or change its licence.</div>
+          )}
+        </div>
+        {data && <PlanSettings cfg={data} onSaved={async () => { flash("Plans saved."); await load(); }} onError={setErr} />}
+      </div>
+
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
         <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
           <div className="font-semibold">Shops</div>
@@ -147,7 +159,10 @@ export default function PosLicences() {
                 <tr
                   key={s.clientId}
                   className={`border-t border-slate-800 cursor-pointer hover:bg-slate-800/50 ${selectedId === s.clientId ? "bg-slate-800/60" : ""}`}
-                  onClick={() => setSelectedId(s.clientId)}
+                  onClick={() => {
+                    setSelectedId(s.clientId);
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
                 >
                   <td className="py-2 pr-3">
                     <div className="font-medium">{s.name}</div>
@@ -177,14 +192,67 @@ export default function PosLicences() {
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-5">
-        {selected ? (
-          <ShopLicence key={selected.clientId} shop={selected} cfg={data} version={version} onSaved={async (text) => { flash(text); await load(); }} onError={setErr} />
-        ) : (
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 text-sm opacity-70">Tap a shop above to record a payment or change its licence.</div>
-        )}
-        {data && <PlanSettings cfg={data} onSaved={async () => { flash("Plans saved."); await load(); }} onError={setErr} />}
-      </div>
+    </div>
+  );
+}
+
+/** Type to find a shop by name or id; pick it to open its licence card. */
+function ShopPicker({ shops, selectedId, onPick }) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const selected = shops.find((s) => s.clientId === selectedId);
+  const matches = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    return shops.filter((s) => !t || s.name.toLowerCase().includes(t) || s.clientId.toLowerCase().includes(t)).slice(0, 12);
+  }, [shops, q]);
+  return (
+    <div className="relative">
+      <input
+        className={`${input} w-full`}
+        placeholder={selected ? `${selected.name} — type to pick another shop` : "Select shop: type a name or ID"}
+        value={q}
+        onChange={(e) => {
+          setQ(e.target.value);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && matches[0]) {
+            onPick(matches[0].clientId);
+            setQ("");
+            setOpen(false);
+          }
+          if (e.key === "Escape") setOpen(false);
+        }}
+      />
+      {open && (
+        <div className="absolute z-20 mt-1 w-full max-h-80 overflow-auto rounded-xl border border-slate-700 bg-slate-950 shadow-xl">
+          {matches.length ? (
+            matches.map((s) => (
+              <button
+                key={s.clientId}
+                type="button"
+                className={`w-full text-left px-3 py-2 hover:bg-slate-800 flex items-center justify-between gap-3 ${s.clientId === selectedId ? "bg-slate-800/70" : ""}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onPick(s.clientId);
+                  setQ("");
+                  setOpen(false);
+                }}
+              >
+                <span>
+                  <span className="font-medium">{s.name}</span>
+                  <span className="block text-xs opacity-60">{s.clientId}{s.device ? " · main PC activated" : ""}</span>
+                </span>
+                <span className={`px-2 py-0.5 rounded border text-xs whitespace-nowrap ${STATE_CLASS[s.state] || ""}`}>{STATE_LABEL[s.state] || s.state}</span>
+              </button>
+            ))
+          ) : (
+            <div className="px-3 py-2 text-sm opacity-70">No shop matches “{q}”.</div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
