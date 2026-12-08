@@ -7,12 +7,13 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-Pilot-Setup-0.1.38.exe` after build (from `6661e25`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.39.exe` after build (from `4d58111`).
 
 Includes:
-- Installer choice: Main PC or Second PC (terminal) that finds the main POS on the LAN
-- Shop timezone from this PC on empty installs + shop-settings / reports warnings
-- Leaner cloud publish for rider day totals and POS take-back hold
+- Remember me (staff) logins
+- TEST labels removed; product renamed to GTCT Restaurant POS
+- Quick sale, print prompt on order update, compact bill
+- Installer choice: Main PC or Second PC (terminal)
 - Prior rider-request alerts, delivered payment, reports PIN, call-back tools
 
 ## First-run
