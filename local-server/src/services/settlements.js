@@ -10,6 +10,7 @@ import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { recordAudit } from "./audit.js";
 import { readAllocationSummary } from "./paymentAllocations.js";
+import { advanceBalance } from "./customerAdvances.js";
 import { enqueueCashierReceiptAfterPayment } from "./printQueue.js";
 import { log } from "../util/logger.js";
 import { customerCodeFor, formatCustomerCode } from "./customers.js";
@@ -465,9 +466,17 @@ export function settleCashPayment(input, config, actor = {}) {
   }
 }
 
+function safeAdvance(shopId, customerId) {
+  try {
+    return advanceBalance(getDb(), shopId, customerId);
+  } catch {
+    return 0;
+  }
+}
+
 function paymentView(order, balance, settlement) {
   const db = getDb();
-  const allocations = readAllocationSummary(db,order.tenant_id,order.order_id,order.total_cents);
+  const allocations = readAllocationSummary(db,order.tenant_id,order.order_id,order.total_cents,{lenient:true});
   const creditOwner = db.prepare(`SELECT c.customer_id, c.name, c.phone, c.customer_no
     FROM order_payment_allocations a
     JOIN shop_customers c ON c.customer_id=a.credit_customer_id AND c.shop_id=a.shop_id
@@ -500,6 +509,10 @@ function paymentView(order, balance, settlement) {
     cashCents: allocations.cashCents,
     bankCents: allocations.bankCents,
     creditCents: allocations.creditCents,
+    advanceCents: allocations.advanceCents || 0,
+    overAllocatedCents: allocations.overAllocatedCents || 0,
+    // Advance the order's customer can use now (for "Pay from advance").
+    customerAdvanceCents: order.customer_id ? safeAdvance(order.tenant_id, order.customer_id) : 0,
     unallocatedCents: allocations.unallocatedCents,
     hasAllocations: allocations.hasAllocations,
     paymentStatus: allocations.paymentStatus,
@@ -560,7 +573,7 @@ export function listPendingPayments(shopId) {
     )
     .all(shopId);
   return rows.filter(row => {
-    return readAllocationSummary(db,shopId,row.order_id,row.total_cents).unallocatedCents > 0;
+    return readAllocationSummary(db,shopId,row.order_id,row.total_cents,{lenient:true}).unallocatedCents > 0;
   }).map((row) => ({
     orderId: row.order_id,
     orderNumber: row.order_number,

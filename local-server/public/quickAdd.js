@@ -1,3 +1,4 @@
+import { askPrint } from "./printAsk.js?v=2";
 /**
  * "＋ Add item" in order Details: search the menu, tap to add, save.
  * No customize window, no kitchen notes. Sizes show as buttons.
@@ -86,12 +87,6 @@ export async function openQuickAdd(opts) {
   const results = el("div", "qa-results");
   const pickedTitle = el("p", "pe-label", "Adding");
   const picked = el("div", "qa-picked");
-  const printRow = el("label", "pe-print");
-  printRow.append(el("span", "", "Print updated bill"));
-  const printSw = el("input", "");
-  printSw.type = "checkbox";
-  printSw.setAttribute("role", "switch");
-  printRow.append(printSw);
   const error = el("p", "pe-error", "");
   error.hidden = true;
   error.setAttribute("role", "alert");
@@ -104,7 +99,7 @@ export async function openQuickAdd(opts) {
   const go = el("button", "btn primary", "Add items");
   go.type = "button";
   actions.append(cancel, go);
-  panel.append(head, search, results, pickedTitle, picked, printRow, error, actions);
+  panel.append(head, search, results, pickedTitle, picked, error, actions);
 
   /** key -> { item, variant, quantity, priceCents, name } */
   const cart = new Map();
@@ -228,7 +223,7 @@ export async function openQuickAdd(opts) {
     go.textContent = "Saving…";
     const res = await api(`/v1/orders/${encodeURIComponent(order.orderId)}/quick-add`, "POST", {
       submissionId: newSubmissionId(),
-      printCashier: printSw.checked,
+      deferPrint: true, // saved first, "Print now?" asked after
       items: [...cart.values()].map((l) => ({
         itemId: l.item.item_id,
         ...(l.variant?.variantId ? { variantId: l.variant.variantId } : {}),
@@ -262,7 +257,12 @@ export async function openQuickAdd(opts) {
     ok.type = "button";
     ok.addEventListener("click", () => dlg.close());
     panel.append(ok);
-    ok.focus();
+    const answer = await askPrint({ title: "Items added", sub: `New total ${fmt(r.totalCents)}`, question: "Print now?",
+      choices: [{ key: "kitchen", label: "Kitchen (new items)" }, { key: "bill", label: "Bill" }] });
+    if (answer) {
+      const pr = await api(`/v1/orders/${encodeURIComponent(order.orderId)}/print-now`, "POST", { kitchen: answer.kitchen, bill: answer.bill });
+      if (!pr.ok) panel.insertBefore(el("p", "pe-error", `Not printed: ${pr.json?.error || "printer problem"}`), ok);
+    }
     if (typeof opts.onDone === "function") await opts.onDone();
     // Nothing to pay: go straight back to the (refreshed) order Details.
     if (!(partly && balance > 0)) dlg.close();

@@ -713,7 +713,9 @@ function insertCashierJob(db, ctx) {
   }
 
   const cashierPayload = buildCashierPayload(ctx);
-  const paidSuffix = ctx.correctionId
+  const paidSuffix = ctx.manualKey
+    ? `::print-now::${ctx.manualKey}`
+    : ctx.correctionId
     ? `::payment-corrected::${ctx.correctionId}`
     : riderSlip
     ? `::rider-slip::${Date.now()}::${Math.random().toString(36).slice(2, 8)}`
@@ -822,6 +824,7 @@ export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, confi
       paymentSummary,
       riderSlip: options.riderSlip || null,
       correctionId: options.correctionId || "",
+      manualKey: options.manualKey || "",
     })
   )();
 }

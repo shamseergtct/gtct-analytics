@@ -1,4 +1,5 @@
-import { openCreditReceipt } from "./creditReceipt.js?v=3";
+import { askPrint } from "./printAsk.js?v=2";
+import { openCreditReceipt } from "./creditReceipt.js?v=pr1";
 const state = {
   role: null,
   permissions: [],
@@ -115,6 +116,89 @@ function creditMoney(cents) {
   return `${state.currencyLabel || "BD"} ${(Number(cents || 0) / 10 ** d).toFixed(d)}`;
 }
 
+/** Advance balance + history; Admin can give it back in cash. */
+async function openAdvance(customerId) {
+  let dlg = document.getElementById("advance-dialog");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "advance-dialog";
+    dlg.className = "pe-dialog";
+    document.body.append(dlg);
+  }
+  dlg.innerHTML = `<div class="pe-panel"><p class="pe-loading">Loading…</p></div>`;
+  if (!dlg.open) dlg.showModal();
+  const [res, bankRes] = await Promise.all([
+    api(`/v1/customers/${encodeURIComponent(customerId)}/advance`),
+    api("/v1/bank-accounts"),
+  ]);
+  const d = res.json || {};
+  const accounts = (bankRes.ok ? bankRes.json?.accounts || [] : []).filter((a) => a.accountType === "OPERATIONAL" && a.isActive);
+  if (!res.ok) {
+    dlg.innerHTML = `<div class="pe-panel"><p class="pe-error">${escapeHtml(d.error || "Could not load the advance.")}</p>
+      <button type="button" class="btn ghost pe-full" data-x>Close</button></div>`;
+    dlg.querySelector("[data-x]").addEventListener("click", () => dlg.close());
+    return;
+  }
+  const c = d.customer || {};
+  const rows = (d.history || []).map((h) => `<li><span>${escapeHtml(h.businessDate)} · ${escapeHtml(h.label)}${h.ref ? ` · ${escapeHtml(h.ref)}` : ""}${h.by ? ` · ${escapeHtml(h.by)}` : ""}</span>
+      <strong class="${h.amountCents < 0 ? "adv-minus" : "adv-plus"}">${h.amountCents < 0 ? "−" : "+"}${escapeHtml(creditMoney(Math.abs(h.amountCents)))}</strong></li>`).join("");
+  const admin = state.role === "admin";
+  dlg.innerHTML = `<div class="pe-panel">
+      <header class="pe-head"><div><h2 class="pe-title">Customer advance</h2>
+        <p class="pe-sub">${escapeHtml([c.customerCode, c.name, c.phone].filter(Boolean).join(" · "))}</p></div>
+        <button type="button" class="btn ghost pe-x" data-x aria-label="Close">✕</button></header>
+      <div class="pc-due"><span>Advance available</span><strong>${escapeHtml(creditMoney(d.balanceCents))}</strong></div>
+      ${admin && d.balanceCents > 0 ? `<p class="pe-label">Give advance back to the customer</p>
+        <div class="pc-methods" role="radiogroup" aria-label="Give back by">
+          <label><input type="radio" name="adv-ret-how" value="CASH" checked /><span>Cash</span></label>
+          <label><input type="radio" name="adv-ret-how" value="BANK" ${accounts.length ? "" : "disabled"} /><span>Bank</span></label>
+        </div>
+        <label class="pe-bank" data-bankrow hidden><span>Bank account</span>
+          <select data-bank><option value="">Select account</option>${accounts.map((a) =>
+            `<option value="${escapeHtml(a.accountId)}">${escapeHtml(`${a.displayName} · ${a.bankName}`)}</option>`).join("")}</select></label>
+        <label class="pe-row"><span class="pe-row-name">Amount</span>
+        <input class="pe-amount" data-ret inputmode="decimal" autocomplete="off" placeholder="${escapeHtml((d.balanceCents / 10 ** Number(state.currencyDecimals ?? 3)).toFixed(Number(state.currencyDecimals ?? 3)))}" /></label>
+        <input class="pe-reason-input" data-note maxlength="200" placeholder="Note (optional)" />
+        <p class="pe-error" data-err hidden></p>
+        <button type="button" class="btn primary pe-full" data-give>Give back</button>` : ""}
+      <p class="pe-label">History</p>
+      <ul class="cr-bill-items adv-history">${rows || `<li><span class="muted">No advance yet.</span></li>`}</ul>
+      <button type="button" class="btn ghost pe-full" data-x>Close</button>
+    </div>`;
+  dlg.querySelectorAll("[data-x]").forEach((b) => b.addEventListener("click", () => dlg.close()));
+  const how = () => dlg.querySelector('input[name="adv-ret-how"]:checked')?.value || "CASH";
+  const bankSel = dlg.querySelector("[data-bank]");
+  if (bankSel && accounts.length === 1) bankSel.value = accounts[0].accountId;
+  dlg.querySelectorAll('input[name="adv-ret-how"]').forEach((r) => r.addEventListener("change", () => {
+    dlg.querySelector("[data-bankrow]").hidden = how() !== "BANK";
+  }));
+  dlg.querySelector("[data-give]")?.addEventListener("click", async (ev) => {
+    const dec = Number(state.currencyDecimals ?? 3);
+    const raw = String(dlg.querySelector("[data-ret]").value || "").trim();
+    const cents = Math.round(Number(raw) * 10 ** dec);
+    const err = dlg.querySelector("[data-err]");
+    if (!raw || !Number.isFinite(cents) || cents <= 0) { err.hidden = false; err.textContent = "Enter the amount to give back."; return; }
+    const byBank = how() === "BANK";
+    if (byBank && !bankSel?.value) { err.hidden = false; err.textContent = "Select the bank account."; return; }
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    const r = await api(`/v1/customers/${encodeURIComponent(customerId)}/advance/return`, {
+      method: "POST",
+      body: JSON.stringify({ cashCents: byBank ? 0 : cents, bankCents: byBank ? cents : 0,
+        bankAccountId: byBank ? bankSel.value : undefined, note: dlg.querySelector("[data-note]").value.trim(),
+        submissionId: `advret_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}` }),
+    });
+    if (!r.ok) { btn.disabled = false; err.hidden = false; err.textContent = r.json?.error || "Could not save."; return; }
+    const pay = r.json?.payment;
+    if (pay?.paymentId) {
+      const answer = await askPrint({ title: `Payment ${pay.paymentNo} saved`, question: "Print the voucher?" });
+      if (answer) await api(`/v1/advance-payments/${encodeURIComponent(pay.paymentId)}/print`, { method: "POST", body: "{}" });
+    }
+    await loadCustomers?.();
+    void openAdvance(customerId);
+  });
+}
+
 function renderRows() {
   const host = $("customer-rows");
   if (!host) return;
@@ -132,6 +216,9 @@ function renderRows() {
           <td>${count}</td>
           <td class="customers-actions">
             <button type="button" class="btn ghost small" data-edit="${escapeHtml(row.customerId)}">Edit</button>
+            ${Number(row.advanceCents) > 0 && canReceivePayment()
+              ? `<button type="button" class="btn ghost small" data-advance="${escapeHtml(row.customerId)}" title="Advance balance">💵 Advance ${escapeHtml(creditMoney(row.advanceCents))}</button>`
+              : ""}
             ${Number(row.creditOpenCents) > 0 && canReceivePayment()
               ? `<button type="button" class="btn primary small" data-receive="${escapeHtml(row.customerId)}" title="Credit due">💰 ${escapeHtml(creditMoney(row.creditOpenCents))}</button>`
               : ""}
@@ -142,6 +229,9 @@ function renderRows() {
   }
   host.querySelectorAll("[data-edit]").forEach((btn) => {
     btn.addEventListener("click", () => openEdit(btn.getAttribute("data-edit")));
+  });
+  host.querySelectorAll("[data-advance]").forEach((btn) => {
+    btn.addEventListener("click", () => void openAdvance(btn.getAttribute("data-advance")));
   });
   host.querySelectorAll("[data-receive]").forEach((btn) => {
     btn.addEventListener("click", () => {

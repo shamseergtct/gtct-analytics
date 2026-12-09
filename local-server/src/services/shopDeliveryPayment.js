@@ -70,7 +70,7 @@ function paymentState(db, shopId, o) {
     `SELECT report_type, amount_cents, cash_cents, shop_paid_cents, credit_cents, version, entered_by_role
      FROM delivery_order_payment_reports WHERE shop_id = ? AND order_id = ?`
   ).get(shopId, o.order_id) || null;
-  const summary = readAllocationSummary(db, shopId, o.order_id, total);
+  const summary = readAllocationSummary(db, shopId, o.order_id, total, { lenient: true });
   const legacyCredit =
     has(db, `SELECT 1 FROM delivery_shop_credit_authorizations WHERE shop_id = ? AND order_id = ? AND state = 'APPROVED'`, shopId, o.order_id) ||
     has(db, `SELECT 1 FROM delivery_credit_reviews WHERE shop_id = ? AND order_id = ? AND decision = 'CREDIT_APPROVED'`, shopId, o.order_id);

@@ -90,6 +90,8 @@ function describe(live) {
     if (a.bank_cents) parts.push({ method: "BANK", cents: Number(a.bank_cents), bank: a.bank_name || "" });
     if (a.credit_cents)
       parts.push({ method: "CREDIT", cents: Number(a.credit_cents), customer: a.credit_customer_name || "" });
+    // Paid from the customer's advance. Editing gives it back to the advance.
+    if (a.advance_cents) parts.push({ method: "ADVANCE", cents: Number(a.advance_cents) });
   }
   if (live.settlement) {
     parts.push({ method: String(live.settlement.tender || "CASH").toUpperCase(), cents: Number(live.settlement.amount_cents || 0) });
@@ -119,7 +121,7 @@ export function getPaymentEditInfo(shopId, orderId) {
   const order = db.prepare(`SELECT * FROM orders WHERE order_id = ? AND tenant_id = ?`).get(orderId, shopId);
   if (!order) fail(404, "Order not found.", "ORDER_NOT_FOUND");
   const live = livePayment(db, shopId, orderId);
-  const summary = readAllocationSummary(db, shopId, orderId, order.total_cents);
+  const summary = readAllocationSummary(db, shopId, orderId, order.total_cents, { lenient: true });
   const lastAt = [
     ...live.allocations.map((a) => ({ at: a.created_at, by: a.created_by_user_id })),
     ...(live.settlement ? [{ at: live.settlement.created_at, by: live.settlement.created_by_user_id }] : []),
@@ -186,11 +188,16 @@ export function editOrderPayment(shopId, orderId, input, actor) {
     const version = live.allocations.map((a) => a.allocation_id).concat(live.settlement ? [live.settlement.settlement_id] : []).join(",");
     if (String(input?.version || "") !== version)
       fail(409, "This payment was changed on another screen. Close and open Edit payment again.", "PAYMENT_CHANGED");
-    const before = readAllocationSummary(db, shopId, orderId, order.total_cents);
+    const before = readAllocationSummary(db, shopId, orderId, order.total_cents, { lenient: true });
     const oldTotal = before.paidCents + before.creditCents;
-    const newTotal = Number(input?.cashCents || 0) + Number(input?.bankCents || 0) + Number(input?.creditCents || 0);
-    if (newTotal !== oldTotal)
-      fail(400, "The new payment must add up to the same amount as before.", "AMOUNT_MISMATCH");
+    const newTotal = Number(input?.cashCents || 0) + Number(input?.bankCents || 0) + Number(input?.creditCents || 0) + Number(input?.advanceCents || 0);
+    // A bill paid for more than its total (edited down after payment) may be
+    // corrected down to the bill total; otherwise the amount must stay the same.
+    const fixingOverpay = Number(before.overAllocatedCents || 0) > 0 && newTotal === Number(order.total_cents);
+    if (newTotal !== oldTotal && !fixingOverpay)
+      fail(400, before.overAllocatedCents
+        ? `Payments are more than the bill. Enter a payment that adds up to the bill total.`
+        : "The new payment must add up to the same amount as before.", "AMOUNT_MISMATCH");
     oldParts = describe(live);
     correctionId = newId("pcorr");
     db.prepare(
@@ -223,6 +230,8 @@ export function editOrderPayment(shopId, orderId, input, actor) {
         cashCents: Number(input?.cashCents || 0),
         bankCents: Number(input?.bankCents || 0),
         creditCents: Number(input?.creditCents || 0),
+        advanceCents: Number(input?.advanceCents || 0),
+        advanceCustomerId: input?.advanceCustomerId || undefined,
         bankAccountId: input?.bankAccountId || undefined,
         creditCustomerId: input?.creditCustomerId || undefined,
         currencyCode: input?.currencyCode,
@@ -257,6 +266,7 @@ export function editOrderPayment(shopId, orderId, input, actor) {
         creditCents: s.creditCents,
         cashCents: s.cashCents,
         bankCents: s.bankCents,
+        advanceCents: s.advanceCents || 0,
       }, { testTenantId: shopId }, { correctionId });
       cashierPrint = { ok: true, jobId: job.job_id };
     } catch (err) {
@@ -265,4 +275,73 @@ export function editOrderPayment(shopId, orderId, input, actor) {
     }
   }
   return { ok: true, correctionId, oldParts, newParts: out.newParts, summary: out.result?.summary, cashierPrint };
+}
+
+/** Bills whose payments are more than the bill total (should never happen; shown to Admin). */
+export function findOverpaidBills(shopId) {
+  const db = getDb();
+  return db.prepare(`
+    SELECT o.order_id, o.order_number, o.token_number, o.business_date, o.total_cents,
+      COALESCE((SELECT SUM(a.cash_cents + a.bank_cents + a.credit_cents + a.advance_cents)
+        FROM order_payment_allocations a WHERE a.shop_id = o.tenant_id AND a.order_id = o.order_id), 0)
+      + COALESCE((SELECT s.amount_cents FROM order_settlements s WHERE s.shop_id = o.tenant_id AND s.order_id = o.order_id), 0) AS taken
+    FROM orders o WHERE o.tenant_id = ? AND o.status = 'OPEN'
+      AND o.order_id IN (SELECT order_id FROM order_payment_allocations WHERE shop_id = ?
+                         UNION SELECT order_id FROM order_settlements WHERE shop_id = ?)
+  `).all(shopId, shopId, shopId)
+    .filter((r) => Number(r.taken) > Number(r.total_cents))
+    .map((r) => ({ orderId: r.order_id, orderNumber: r.order_number,
+      tokenNumber: r.token_number == null ? null : Number(r.token_number),
+      businessDate: r.business_date || "", totalCents: Number(r.total_cents), recordedCents: Number(r.taken),
+      extraCents: Number(r.taken) - Number(r.total_cents) }));
+}
+
+/**
+ * Admin one-tap fix: bring the payment down to the bill total (credit first,
+ * then advance, then bank, then cash). Kept in the bill's payment history.
+ */
+export function fixOverpaidBill(shopId, orderId, actor) {
+  if (actor?.role !== "admin") fail(403, "Only Admin can fix a bill.", "FORBIDDEN");
+  const db = getDb();
+  const order = db.prepare(`SELECT * FROM orders WHERE order_id = ? AND tenant_id = ?`).get(orderId, shopId);
+  if (!order) fail(404, "Order not found.", "ORDER_NOT_FOUND");
+  const info = getPaymentEditInfo(shopId, orderId);
+  if (!info.editable) fail(409, info.blockReason, "PAYMENT_EDIT_BLOCKED");
+  const live = livePayment(db, shopId, orderId);
+  let cash = 0, bank = 0, credit = 0, advance = 0;
+  let bankAccountId = "", creditCustomerId = "", advanceCustomerId = "";
+  for (const a of live.allocations) {
+    cash += Number(a.cash_cents || 0); bank += Number(a.bank_cents || 0);
+    credit += Number(a.credit_cents || 0); advance += Number(a.advance_cents || 0);
+    if (a.bank_cents && !bankAccountId) bankAccountId = a.bank_account_id || "";
+    if (a.credit_cents && !creditCustomerId) creditCustomerId = a.credit_customer_id || "";
+    if (a.advance_cents && !advanceCustomerId) advanceCustomerId = a.advance_customer_id || "";
+  }
+  if (live.settlement) {
+    if (String(live.settlement.tender).toUpperCase() === "BANK") {
+      bank += Number(live.settlement.amount_cents || 0);
+      bankAccountId ||= live.settlement.bank_account_id || "";
+    } else cash += Number(live.settlement.amount_cents || 0);
+  }
+  let over = cash + bank + credit + advance - Number(order.total_cents);
+  if (over <= 0) fail(409, "This bill is not over-paid.", "NOT_OVERPAID");
+  for (const take of ["credit", "advance", "bank", "cash"]) {
+    const part = { credit, advance, bank, cash }[take];
+    const cut = Math.min(part, over);
+    over -= cut;
+    if (take === "credit") credit -= cut;
+    if (take === "advance") advance -= cut;
+    if (take === "bank") bank -= cut;
+    if (take === "cash") cash -= cut;
+  }
+  return editOrderPayment(shopId, orderId, {
+    version: info.version,
+    reason: "Fix: payment was more than the bill total",
+    cashCents: cash, bankCents: bank, creditCents: credit, advanceCents: advance,
+    bankAccountId: bank ? bankAccountId : undefined,
+    creditCustomerId: credit ? creditCustomerId : undefined,
+    advanceCustomerId: advance ? advanceCustomerId : undefined,
+    currencyCode: order.currency_code,
+    printCashier: false,
+  }, actor);
 }

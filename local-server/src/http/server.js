@@ -6,7 +6,8 @@ import {
   revokeRememberedForUser,
 } from "../services/rememberedLogins.js";
 import fs from "node:fs";
-import { getPaymentEditInfo, editOrderPayment } from "../services/paymentEdit.js";
+import { printOrderNow } from "../services/printNow.js";
+import { getPaymentEditInfo, editOrderPayment, findOverpaidBills, fixOverpaidBill } from "../services/paymentEdit.js";
 import { quickAddItems } from "../services/quickAdd.js";
 import { setOrderDiscount } from "../services/orderDiscount.js";
 import { callBackDelivery } from "../services/deliveryCallback.js";
@@ -222,6 +223,7 @@ import {
   listPendingPayments,
   toPublicSettlementError,
 } from "../services/settlements.js";
+import { advanceBalances, getCustomerAdvance, returnAdvance, listAdvanceCustomers, listAdvancePayments, cancelAdvancePayment, printAdvancePayment } from "../services/customerAdvances.js";
 import {
   listSalesBankAccounts,
   listManagedBankAccounts,
@@ -1202,6 +1204,10 @@ export function createServer(config) {
           });
           const open = creditOpenByCustomer(config.testTenantId, (result.customers || []).map((c) => c.customerId));
           for (const c of result.customers || []) c.creditOpenCents = open.get(c.customerId) || 0;
+          try {
+            const adv = advanceBalances(getDb(), config.testTenantId, (result.customers || []).map((c) => c.customerId));
+            for (const c of result.customers || []) c.advanceCents = Math.max(0, adv.get(c.customerId) || 0);
+          } catch { /* older DB */ }
           sendJson(res, 200, result);
           return;
         }
@@ -1370,6 +1376,50 @@ export function createServer(config) {
           if (receiptPrintRoute) sendJson(res, 200, printCreditReceipt(config.testTenantId, decodeURIComponent(receiptPrintRoute[1])));
           else if (path === "/v1/credit-customers") sendJson(res, 200, { customers: listCreditCustomers(config.testTenantId, url.searchParams.get("q") || "") });
           else sendJson(res, 200, { receipts: listRecentReceipts(config.testTenantId, url.searchParams.get("limit") || 50) });
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
+      // Payments tab (Admin): customers with advance, payments made, print, cancel.
+      const advPayRoute = path.match(/^\/v1\/advance-payments\/([^/]+)\/(print|cancel)$/);
+      if ((method === "GET" && (path === "/v1/advance-customers" || path === "/v1/advance-payments")) || (method === "POST" && advPayRoute)) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || auth.role !== "admin") {
+          sendJson(res, 403, { error: "Only Admin can manage payments." }); return;
+        }
+        try {
+          if (path === "/v1/advance-customers") sendJson(res, 200, { customers: listAdvanceCustomers(config.testTenantId, url.searchParams.get("q") || "") });
+          else if (path === "/v1/advance-payments") sendJson(res, 200, { payments: listAdvancePayments(config.testTenantId, url.searchParams.get("limit") || 50) });
+          else if (advPayRoute[2] === "print") sendJson(res, 200, printAdvancePayment(config.testTenantId, decodeURIComponent(advPayRoute[1])));
+          else {
+            const body = await readBody(req);
+            sendJson(res, 200, cancelAdvancePayment(config.testTenantId, decodeURIComponent(advPayRoute[1]), body, auth));
+          }
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
+      // Customer advance: balance + history (admin + cashier); give back (admin only).
+      const advanceRoute = path.match(/^\/v1\/customers\/([^/]+)\/advance(\/return)?$/);
+      if (advanceRoute && ((method === "GET" && !advanceRoute[2]) || (method === "POST" && advanceRoute[2]))) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !authAllows(auth, "sales.payment.receive") || !["admin", "cashier"].includes(auth.role)) {
+          sendJson(res, 403, { error: "Cashier/Admin payment permission required." }); return;
+        }
+        try {
+          const cid = decodeURIComponent(advanceRoute[1]);
+          if (!advanceRoute[2]) sendJson(res, 200, getCustomerAdvance(config.testTenantId, cid));
+          else {
+            if (auth.role !== "admin") { sendJson(res, 403, { error: "Only Admin can give advance back." }); return; }
+            const body = await readBody(req);
+            sendJson(res, 200, returnAdvance(config.testTenantId, cid, body, auth));
+          }
         } catch (err) {
           sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
         }
@@ -3574,7 +3624,7 @@ export function createServer(config) {
                     o.total_cents, o.currency_code, o.currency_decimals, o.customer_name, o.block_number,
                     o.created_at, c.driver_user_id, c.accepted_at, COALESCE(l.status,'PENDING') AS life_status,
                     COALESCE(l.version,0) AS life_version,
-                    COALESCE((SELECT SUM(a.cash_cents + a.bank_cents) FROM order_payment_allocations a
+                    COALESCE((SELECT SUM(a.cash_cents + a.bank_cents + a.advance_cents) FROM order_payment_allocations a
                               WHERE a.shop_id = o.tenant_id AND a.order_id = o.order_id), 0)
                       + COALESCE((SELECT s.amount_cents FROM order_settlements s
                                   WHERE s.shop_id = o.tenant_id AND s.order_id = o.order_id), 0) AS paid_cents,
@@ -3649,6 +3699,44 @@ export function createServer(config) {
       }
 
       // Edit payment: change how a paid order was paid (admin + cashier, reason required).
+      // "Print?" answered after saving: kitchen changes and/or the bill.
+      const printNowRoute = path.match(/^\/v1\/orders\/([^/]+)\/print-now$/);
+      if (printNowRoute && method === 'POST') {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || auth.role === 'delivery') {
+          sendJson(res, 403, { error: 'Staff sign-in required.' }); return;
+        }
+        try {
+          const body = await readBody(req);
+          sendJson(res, 200, printOrderNow(config.testTenantId, decodeURIComponent(printNowRoute[1]), body, config));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
+      // Health check: bills with more payment than their total (Admin sees + fixes).
+      const ledgerFixRoute = path.match(/^\/v1\/ledger-health\/([^/]+)\/fix$/);
+      if ((method === 'GET' && path === '/v1/ledger-health') || (method === 'POST' && ledgerFixRoute)) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !['admin', 'cashier'].includes(auth.role)) {
+          sendJson(res, 403, { error: 'Cashier/Admin required.' }); return;
+        }
+        try {
+          if (!ledgerFixRoute) {
+            const shop = getShopSettings(config.testTenantId);
+            sendJson(res, 200, { bills: findOverpaidBills(config.testTenantId), canFix: auth.role === 'admin',
+              currencyDecimals: shop.currencyDecimals, currencyLabel: shop.currencyLabel || shop.currencyCode });
+          }
+          else sendJson(res, 200, fixOverpaidBill(config.testTenantId, decodeURIComponent(ledgerFixRoute[1]), auth));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       const payEditRoute = path.match(/^\/v1\/orders\/([^/]+)\/payment-edit$/);
       if (payEditRoute && (method === 'GET' || method === 'POST')) {
         const auth = requireAuth(req, res, config);

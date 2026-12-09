@@ -325,6 +325,10 @@ function cleanTransactions(shopId) {
       shopId
     );
     const sideSummary = wipeShopDaySideTables(db, shopId);
+    // Customer advances belong to the wiped sales (received / used / returned).
+    if (tableExists(db, "customer_advances")) {
+      sideSummary.customer_advances = deleteWhere(db, "customer_advances", "shop_id = ?", shopId);
+    }
 
     // Non-test leftovers (should be rare in pilot)
     const remaining = countTable(

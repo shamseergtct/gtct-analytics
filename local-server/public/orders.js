@@ -1,8 +1,9 @@
+import { askPrint } from "./printAsk.js?v=2";
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=ra1";
-import { openPaymentEdit } from "./paymentEdit.js?v=2";
-import { openQuickAdd } from "./quickAdd.js?v=2";
+import { renderBoard } from "./orderBoard.js?v=pr1";
+import { openPaymentEdit } from "./paymentEdit.js?v=pr1";
+import { openQuickAdd } from "./quickAdd.js?v=pr1";
 import { openDiscount } from "./discount.js?v=2";
 registerPwa();
 
@@ -770,10 +771,12 @@ async function openOrder(orderId) {
       sub: [order.orderNumber, order.customerName].filter(Boolean).join(' · '),
       onApply: async (d) => {
         const sid = globalThis.crypto?.randomUUID ? `dc_${crypto.randomUUID()}` : `dc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-        const res = await boardApi(`/v1/orders/${encodeURIComponent(order.orderId)}/discount`, 'POST', { submissionId: sid, ...(d || { type: '' }) });
+        const res = await boardApi(`/v1/orders/${encodeURIComponent(order.orderId)}/discount`, 'POST', { submissionId: sid, deferPrint: true, ...(d || { type: '' }) });
         if (!res.ok) return { ok: false, error: res.status === 404 && !res.json?.code ? 'Restart the POS server, then try again.' : res.json?.error || 'Could not save the discount.' };
         await openOrder(order.orderId);
         await loadOrders();
+        const answer = await askPrint({ title: d ? 'Discount saved' : 'Discount removed', question: 'Print the bill?' });
+        if (answer) await boardApi(`/v1/orders/${encodeURIComponent(order.orderId)}/print-now`, 'POST', { bill: true });
         return { ok: true };
       },
     });

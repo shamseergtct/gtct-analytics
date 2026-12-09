@@ -7,7 +7,7 @@
  */
 (() => {
   "use strict";
-  const SHOW_FOR_MS = 3 * 60 * 1000; // hide by itself 3 minutes after the call
+  // The bar stays until a new call comes in or the cashier closes it (✕ / uses it).
   const POLL_MS = 1000;
   let bar = null;
   let payload = null; // { call, customer }
@@ -16,11 +16,13 @@
   let hiddenFor = ""; // receivedAt hidden on this screen only (while applying)
   let stopped = false;
   let busy = false;
+  let busySince = 0;
   let shownKey = ""; // what the bar currently shows (redraw only when it changes)
 
   const css = `
 .gtct-caller-bar{position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  padding:8px 14px;border-bottom:1px solid #b7dfc5;background:#e7f6ec;color:#14532d;font:inherit}
+  padding:8px 62px 8px 14px;border-bottom:1px solid #b7dfc5;background:#e7f6ec;color:#14532d;font:inherit;
+  box-sizing:border-box;max-width:100vw;overflow-wrap:anywhere}
 .gtct-caller-bar[data-tone="new"]{background:#fff4d6;border-bottom-color:#f1d48a;color:#713f12}
 .gtct-caller-bar[hidden]{display:none}
 .gtct-caller-bar .gcb-icon{font-size:20px;line-height:1}
@@ -32,7 +34,7 @@
 .gtct-caller-bar button{min-height:40px;padding:6px 14px;border-radius:10px;border:1px solid rgba(0,0,0,.2);
   background:#fff;color:inherit;font:inherit;font-weight:700;cursor:pointer}
 .gtct-caller-bar button.gcb-primary{background:#1e3a8a;border-color:#1e3a8a;color:#fff}
-.gtct-caller-bar button.gcb-x{min-width:40px;padding:6px 10px}
+.gtct-caller-bar button.gcb-x{min-width:40px;padding:6px 10px;position:absolute;right:12px;top:8px}
 .gtct-caller-bar input{min-height:40px;padding:6px 10px;border-radius:10px;border:1px solid rgba(0,0,0,.25);font:inherit;width:180px}
 .gtct-caller-bar .gcb-err{color:#b91c1c;font-size:.85rem}
 .gtct-caller-bar .gcb-second{background:#dbeafe;color:#1e3a8a}
@@ -158,14 +160,13 @@
   function currentCall() {
     const call = payload?.call;
     if (!call?.receivedAt) return null;
-    const age = Date.now() - Date.parse(call.receivedAt);
-    if (!(age < SHOW_FOR_MS)) return null;
     if (hiddenFor && hiddenFor === call.receivedAt) return null;
     return call;
   }
 
   async function poll() {
-    if (stopped || busy || mode === "manual" || document.hidden) return;
+    if (busy && Date.now() - busySince > 30000) busy = false; // never stay stuck
+    if (stopped || busy || document.hidden) return;
     const res = await api("/v1/caller-id/latest");
     if (res.status === 401 || res.status === 403) {
       payload = null;
@@ -175,6 +176,8 @@
     if (!res.ok) return;
     const next = { call: res.json?.call || null, customer: res.json?.customer || null };
     const changed = next.call?.receivedAt !== payload?.call?.receivedAt;
+    // Manual lookup box open: leave it alone unless a new call comes in.
+    if (mode === "manual" && !(changed && next.call?.receivedAt)) return;
     payload = next;
     if (changed) {
       mode = "call";
@@ -209,6 +212,7 @@
     const h = host();
     if (!h || !payload?.call?.phone) return;
     busy = true;
+    busySince = Date.now();
     try {
       const ok = await h.apply(behavior, payload, cartMode);
       if (ok === false) return;

@@ -11,9 +11,18 @@ import { getBusinessShift } from "./businessShifts.js";
 import { getShopSettings } from "./shopSettings.js";
 import { formatCustomerCode } from "./customers.js";
 import { log } from "../util/logger.js";
+import { advanceBalance, advanceBalances, requireAdvance } from "./customerAdvances.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
+}
+
+function safeAdvance(db, shopId, customerId) {
+  try {
+    return advanceBalance(db, shopId, customerId);
+  } catch {
+    return 0;
+  }
 }
 
 export function formatReceiptNo(n) {
@@ -115,9 +124,12 @@ function mapReceipt(db, r) {
     businessDate: r.business_date,
     cashCents: Number(r.cash_cents || 0),
     bankCents: Number(r.bank_cents || 0),
+    advanceCents: Number(r.advance_cents || 0),
     bankAccountId: r.bank_account_id || "",
     bankShort: String(r.bank_name || r.bank_display || "").trim(),
-    totalCents: Number(r.total_cents || 0),
+    // total_cents in the table is money received (cash + bank); the receipt also
+    // covers the part paid from the customer's advance.
+    totalCents: Number(r.total_cents || 0) + Number(r.advance_cents || 0),
     note: r.note || "",
     status: r.status,
     createdAt: r.created_at,
@@ -154,6 +166,7 @@ export function getCustomerCredit(shopId, customerId) {
     totalCreditCents: bills.reduce((n, b) => n + b.creditCents, 0),
     totalReceivedCents: bills.reduce((n, b) => n + b.receivedCents, 0),
     totalOpenCents: bills.reduce((n, b) => n + b.openCents, 0),
+    advanceCents: safeAdvance(db, shopId, customerId),
     receipts: receiptRows(db, shopId, "AND r.customer_id = ?", [customerId], 30),
   };
 }
@@ -167,8 +180,9 @@ export function createCreditReceipt(shopId, customerId, input, actor) {
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(submissionId)) fail(400, "A unique submission ID is required.", "SUBMISSION_REQUIRED");
   const cash = Number(input?.cashCents || 0);
   const bank = Number(input?.bankCents || 0);
-  if (![cash, bank].every((n) => Number.isSafeInteger(n) && n >= 0)) fail(400, "Amounts must be whole minor units.", "INVALID_AMOUNT");
-  const total = cash + bank;
+  const advance = Number(input?.advanceCents || 0);
+  if (![cash, bank, advance].every((n) => Number.isSafeInteger(n) && n >= 0)) fail(400, "Amounts must be whole minor units.", "INVALID_AMOUNT");
+  const total = cash + bank + advance;
   if (total <= 0) fail(400, "Enter the amount received.", "EMPTY_RECEIPT");
   const bankAccountId = bank ? String(input?.bankAccountId || "").trim() : "";
   if (bank && !bankAccountId) fail(400, "Select a bank account.", "BANK_REQUIRED");
@@ -196,6 +210,7 @@ export function createCreditReceipt(shopId, customerId, input, actor) {
       if (chosen.length !== picked.length) fail(409, "A chosen bill is no longer open on credit. Refresh.", "BILL_NOT_OPEN");
       open = chosen;
     }
+    if (advance) requireAdvance(db, shopId, customerId, advance);
     const due = open.reduce((n, b) => n + b.openCents, 0);
     if (!due) fail(409, "This customer has no open credit.", "NO_OPEN_CREDIT");
     if (total > due) fail(400, `Amount is more than the credit due (${due}).`, "OVER_DUE");
@@ -208,10 +223,10 @@ export function createCreditReceipt(shopId, customerId, input, actor) {
     db.prepare(
       `INSERT INTO credit_receipts (receipt_id, shop_id, receipt_no, customer_id, business_date, business_shift_id,
          currency_code, cash_cents, bank_cents, bank_account_id, total_cents, note, submission_id, status,
-         created_by_user_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
+         created_by_user_id, created_at, advance_cents)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)`
     ).run(receiptId, shopId, no, customerId, businessDate, shift?.shiftId || null, currency,
-      cash, bank, bankAccountId || null, total, note, submissionId, actor.userId || "", nowIso());
+      cash, bank, bankAccountId || null, cash + bank, note, submissionId, actor.userId || "", nowIso(), advance);
     let left = total;
     const ins = db.prepare(`INSERT INTO credit_receipt_lines (receipt_id, order_id, amount_cents) VALUES (?, ?, ?)`);
     const applied = [];
@@ -228,7 +243,7 @@ export function createCreditReceipt(shopId, customerId, input, actor) {
       action: "credit.receipt.create",
       entityType: "credit_receipt",
       entityId: receiptId,
-      detail: { shopId, customerId, receiptNo: formatReceiptNo(no), cash, bank, bankAccountId: bankAccountId || null, applied, note },
+      detail: { shopId, customerId, receiptNo: formatReceiptNo(no), cash, bank, advance, bankAccountId: bankAccountId || null, applied, note },
     });
     return { replayed: false };
   });
@@ -294,7 +309,7 @@ function enqueueReceiptPrint(db, shopId, receipt, balanceCents) {
   if (!printer) throw new Error("No active printer for receipts.");
   const shop = getShopSettings(shopId);
   const payload = {
-    creditReceipt: { ...receipt, balanceCents },
+    creditReceipt: { ...receipt, balanceCents, advanceLeftCents: safeAdvance(db, shopId, receipt.customerId) },
     shopDisplayName: shop.displayName,
     restaurantDisplayName: shop.displayName,
     shopLegalName: shop.legalName || "",
@@ -375,6 +390,8 @@ export function listCreditCustomers(shopId, q = "") {
     db.prepare(`SELECT customer_id, MAX(created_at) AS at FROM credit_receipts WHERE shop_id = ? AND status = 'ACTIVE' GROUP BY customer_id`)
       .all(shopId).map((r) => [r.customer_id, r.at])
   );
+  let advances = new Map();
+  try { advances = advanceBalances(db, shopId, ids); } catch { /* older DB */ }
   const term = String(q || "").trim().toLowerCase();
   const digits = term.replace(/\D/g, "");
   return rows
@@ -390,6 +407,7 @@ export function listCreditCustomers(shopId, q = "") {
         billCount: Number(r.bills || 0),
         oldestBillDate: r.oldest || "",
         lastReceiptAt: lastReceipt.get(r.cid) || null,
+        advanceCents: Math.max(0, advances.get(r.cid) || 0),
       };
     })
     .filter((r) => {

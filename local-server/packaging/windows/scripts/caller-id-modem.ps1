@@ -647,6 +647,11 @@ $script:RingsWithoutNmbr = 0
 $script:GciConfirmed = $false
 $script:PostedThisCall = $false
 $script:Stash = ""
+# Modem health: every few minutes while no call is ringing, check that the modem
+# still answers "AT". A modem that went quiet (USB sleep, stuck) is reopened and
+# set up again here - no PC restart needed.
+$script:LastHealthAt = Get-Date
+$HealthEveryMin = 5
 
 while ($true) {
   try {
@@ -699,6 +704,20 @@ while ($true) {
       Rotate-ModemCidProfile $port
     }
 
+    if (
+      ((Get-Date) - $script:LastHealthAt).TotalMinutes -ge $HealthEveryMin -and
+      ($script:LastRingAt -eq [datetime]::MinValue -or ((Get-Date) - $script:LastRingAt).TotalSeconds -ge 60) -and
+      $port.BytesToRead -eq 0
+    ) {
+      $script:LastHealthAt = Get-Date
+      $hc = Send-AtWait $port "AT" 2500
+      if ($hc -notmatch '(?i)OK') {
+        Write-AgentLog "Modem did not answer the health check - reconnecting it"
+        Write-Status ("RECONNECTING modem on " + $cfg.comPort)
+        throw "Modem not answering"
+      }
+    }
+
     if ($script:Stash) {
       $buffer += $script:Stash
       $script:Stash = ""
@@ -711,6 +730,9 @@ while ($true) {
         $line = $parts[0]
         $buffer = if ($parts.Count -gt 1) { $parts[1] } else { "" }
         if (-not $line) { continue }
+        # Empty caller-ID frames ("MESG = 0000") come in floods on some lines: ignore them.
+        if ($line -match '(?i)^\s*MESG\s*=\s*[0\s]*$') { continue }
+        if ($line -match '(?i)^\s*OK\s*$') { continue }
         Write-AgentLog ("MODEM " + $line)
 
         if ($line -match '(?i)^RING$') {

@@ -48,6 +48,7 @@ export function setOrderDiscount(shopId, orderId, input, config, actor) {
     ticketRevision: 1,
     printKitchen: false,
     printCashier: Boolean(input?.printCashier),
+    deferPrint: Boolean(input?.deferPrint),
     fulfillment: draft.fulfillment,
     orderNote: draft.orderNote || "",
     discount,
@@ -64,7 +65,7 @@ export function setOrderDiscount(shopId, orderId, input, config, actor) {
   const order = db
     .prepare(`SELECT total_cents, discount_cents, discount_type, discount_value, discount_reason FROM orders WHERE order_id = ? AND tenant_id = ?`)
     .get(orderId, shopId);
-  const pay = readAllocationSummary(db, shopId, orderId, Number(order?.total_cents || 0));
+  const pay = readAllocationSummary(db, shopId, orderId, Number(order?.total_cents || 0), { lenient: true });
   return {
     ok: true,
     orderId,

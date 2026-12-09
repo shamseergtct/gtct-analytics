@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=qs1" />
+    <link rel="stylesheet" href="/styles.css?v=adv1" />
     <link rel="stylesheet" href="/riderAssign.css?v=2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
@@ -852,6 +852,10 @@
             <span id="payment-status" class="pay-status">—</span>
             <p id="payment-already" class="pay2-already" hidden>Order total <span id="payment-total">—</span> · Received <span id="payment-paid">—</span> · Credit <span id="payment-credit-total">—</span></p>
           </div>
+          <label id="payment-advance-row" class="pay2-switch pay2-advance" hidden>
+            <span>💰 Use advance <small>available <b id="payment-advance-avail">—</b></small></span>
+            <input id="payment-use-advance" type="checkbox" role="switch" />
+          </label>
           <div id="payment-choice" class="payment-choice">
             <div id="payment-mode-picker" class="payment-entry-modes" role="radiogroup" aria-label="Payment mode">
               <label class="payment-entry-mode"><input type="radio" name="pay-entry-mode" value="CASH" checked /><i aria-hidden="true">💵</i>Cash</label>
@@ -876,7 +880,7 @@
               <div id="payment-change" class="pay2-change" hidden><span id="payment-change-label">Change to give</span><strong id="payment-change-amount"></strong></div>
             </div>
             <div id="payment-credit-customer-wrap" class="payment-credit-customer" hidden>
-              <label class="payment-credit-label" for="payment-credit-search">Credit customer</label>
+              <label id="payment-credit-label" class="payment-credit-label" for="payment-credit-search">Credit customer</label>
               <div id="payment-credit-selected" class="payment-credit-selected" hidden>
                 <span id="payment-credit-selected-name"></span>
                 <button type="button" id="payment-credit-change" class="btn ghost payment-credit-small">Change</button>
@@ -947,11 +951,11 @@
     </dialog>
 
     <script defer src="/delivery-navigation.js"></script>
-    <script defer src="/caller-bar.js?v=2"></script>
+    <script defer src="/caller-bar.js?v=4"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/app.js?v=qs1"></script>
+    <script type="module" src="/app.js?v=pr1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
-      <script defer src="/top-tools.js?v=25"></script>
+      <script defer src="/top-tools.js?v=pr1"></script>
       <script src="/rememberLogin.js?v=1" defer></script>
   </body>
 </html>

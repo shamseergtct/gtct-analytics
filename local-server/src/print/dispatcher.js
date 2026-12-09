@@ -333,11 +333,21 @@ export function settlePrintJob(
 /**
  * Authorized reprint: creates a new job with is_reprint=1 and new idempotency key.
  */
+/** Extra paid on this bill and kept as the customer's advance. */
+function advanceKeptOnOrder(db, shopId, orderId) {
+  try {
+    return Number(db.prepare(`SELECT COALESCE(SUM(amount_cents),0) AS n FROM customer_advances
+      WHERE shop_id = ? AND source_order_id = ? AND kind = 'IN'`).get(shopId, orderId).n || 0);
+  } catch {
+    return 0;
+  }
+}
+
 function freshCashierPayload(db, job, oldPayload) {
   const order = db
     .prepare(`SELECT tenant_id, total_cents FROM orders WHERE order_id = ? AND tenant_id = ?`)
     .get(job.order_id, job.tenant_id);
-  const pay = readAllocationSummary(db, order.tenant_id, job.order_id, order.total_cents);
+  const pay = readAllocationSummary(db, order.tenant_id, job.order_id, order.total_cents, { lenient: true });
   let paymentSummary = null;
   if (pay.paymentStatus === "PAID" || pay.paymentStatus === "CREDIT") {
     paymentSummary = {
@@ -346,6 +356,8 @@ function freshCashierPayload(db, job, oldPayload) {
       creditCents: pay.creditCents,
       cashCents: pay.cashCents,
       bankCents: pay.bankCents,
+      advanceCents: pay.advanceCents || 0,
+      advanceInCents: advanceKeptOnOrder(db, order.tenant_id, job.order_id),
     };
   } else if (oldPayload?.paymentConfirmed && oldPayload.paymentSummary) {
     paymentSummary = oldPayload.paymentSummary;
@@ -391,7 +403,7 @@ export function requestReprint(jobId) {
   let payload = JSON.parse(job.payload_snapshot);
   if (job.job_type === "CASHIER") {
     // Credit payment receipts are not rebuildable from the order — keep the saved copy.
-    if (!payload?.creditReceipt) {
+    if (!payload?.creditReceipt && !payload?.advancePayment) {
       // Bill / receipt: print the order as it is now (latest items, note,
       // customer, address, payment), not the copy saved at the first print.
       try {

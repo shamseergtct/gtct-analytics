@@ -8967,3 +8967,20 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
 }
 .quick-sale-btn[hidden] { display: none !important; }
 .quick-sale-btn:disabled { opacity: 0.55; }
+
+/* Customer advance (pay from advance / extra kept as advance) */
+#payment-dialog .pay2-advance { margin: 0.4rem 0 0.2rem; padding: 0.6rem 0.9rem; border: 1px solid #c0dd97; border-top: 1px solid #c0dd97; border-radius: 0.7rem; background: #f3f9ea; }
+#payment-dialog .pay2-advance small { font-weight: 500; color: #3b6d11; margin-left: 4px; }
+#payment-dialog .pay2-change.is-extra { background: #e6f1fb; color: #0c447c; }
+.adv-ask { border: 0; border-radius: 16px; padding: 0; max-width: 440px; width: calc(100vw - 32px); box-shadow: 0 18px 50px rgba(0,0,0,.25); }
+.adv-ask::backdrop { background: rgba(15, 23, 42, .45); }
+.adv-ask .adv-ask-body { padding: 1.25rem 1.25rem 1rem; }
+.adv-ask h3 { margin: 0 0 .4rem; font-size: 1.2rem; }
+.adv-ask p { margin: 0 0 1rem; color: #334155; line-height: 1.45; }
+.adv-ask .adv-ask-amt { font-size: 1.6rem; font-weight: 800; color: #0c447c; margin: .2rem 0 .8rem; }
+.adv-ask .adv-ask-actions { display: flex; flex-direction: column; gap: .5rem; }
+.adv-ask .adv-ask-actions .btn { width: 100%; min-height: 48px; font-size: 1.02rem; }
+.adv-history li strong { white-space: nowrap; }
+.adv-history .adv-plus { color: #27500a; }
+.adv-history .adv-minus { color: #a32d2d; }
+.cr-adv { border: 1px solid #c0dd97; background: #f3f9ea; border-radius: 0.6rem; padding: 0.5rem 0.75rem; }

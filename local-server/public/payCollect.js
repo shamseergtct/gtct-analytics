@@ -1,3 +1,4 @@
+import { askPrint } from "./printAsk.js?v=2";
 /**
  * "💰 Pay + Collected": take the full payment and mark a takeaway / counter /
  * car-hop order collected in one step. Payment first; only when it is recorded
@@ -14,6 +15,40 @@ function el(tag, className, text) {
 function newSubmissionId() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
   return `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** Extra cash: keep as the customer's advance? "advance" | "change" | "pick" | "cancel". */
+function askExtra(extraText, customerName) {
+  let d = document.getElementById("adv-ask-dialog");
+  if (!d) {
+    d = el("dialog", "adv-ask");
+    d.id = "adv-ask-dialog";
+    document.body.append(d);
+  }
+  const body = el("div", "adv-ask-body");
+  body.append(el("h3", "", "Extra amount received"), el("div", "adv-ask-amt", extraText));
+  body.append(el("p", "", customerName
+    ? `Save it as advance for ${customerName}? He can use it later for a bill or a credit payment.`
+    : "To keep it as advance, select a customer first."));
+  const acts = el("div", "adv-ask-actions");
+  const opts = customerName
+    ? [["advance", "btn primary", `Yes, save as advance for ${customerName}`], ["change", "btn ghost", `No, give change ${extraText}`], ["cancel", "btn ghost", "Back"]]
+    : [["pick", "btn primary", "Select customer (opens payment screen)"], ["change", "btn ghost", `No, give change ${extraText}`], ["cancel", "btn ghost", "Back"]];
+  for (const [v, c, t] of opts) {
+    const b = el("button", c, t);
+    b.type = "button";
+    b.dataset.v = v;
+    acts.append(b);
+  }
+  body.append(acts);
+  d.replaceChildren(body);
+  return new Promise((resolve) => {
+    const done = (v) => { if (d.open) d.close(); resolve(v); };
+    acts.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)));
+    d.addEventListener("cancel", (e) => { e.preventDefault(); done("cancel"); }, { once: true });
+    d.showModal();
+    acts.querySelector("button")?.focus();
+  });
 }
 
 function ensureDialog() {
@@ -132,14 +167,6 @@ export async function openPayCollect(opts) {
   const creditNote = el("p", "pe-hint", `Goes on ${order.customerName || "the customer"}'s credit.`);
   panel.append(cashRow, change, bankRow, creditNote);
 
-  const printRow = el("label", "pe-print");
-  printRow.append(el("span", "", "Print receipt"));
-  const printSw = el("input", "");
-  printSw.type = "checkbox";
-  printSw.setAttribute("role", "switch");
-  printSw.checked = false; // off every time; tap to print this one receipt
-  printRow.append(printSw);
-  panel.append(printRow);
 
   const error = el("p", "pe-error", "");
   error.setAttribute("role", "alert");
@@ -193,6 +220,20 @@ export async function openPayCollect(opts) {
 
   go.addEventListener("click", async () => {
     if (busy) return;
+    // More cash than the bill: keep the extra as advance, or give change.
+    let advanceIn = 0;
+    const g0 = givenCents();
+    if (method() === "CASH" && g0 != null && !Number.isNaN(g0) && g0 > due) {
+      const who = customerId ? (order.customerName || "this customer") : "";
+      const answer = await askExtra(fmt(g0 - due), who);
+      if (answer === "cancel") return;
+      if (answer === "pick") {
+        dlg.close();
+        location.assign(`/?payOrder=${encodeURIComponent(order.orderId)}`);
+        return;
+      }
+      if (answer === "advance") advanceIn = g0 - due;
+    }
     busy = true;
     error.hidden = true;
     paint();
@@ -213,8 +254,10 @@ export async function openPayCollect(opts) {
       creditCents: m === "CREDIT" ? due : 0,
       bankAccountId: m === "BANK" ? select.value : undefined,
       creditCustomerId: m === "CREDIT" ? customerId : undefined,
+      advanceInCashCents: advanceIn || undefined,
+      advanceInCustomerId: advanceIn ? customerId : undefined,
       currencyCode: view.currencyCode,
-      printCashier: printSw.checked,
+      printCashier: false, // asked after saving
     });
     if (!pay.ok) {
       busy = false;
@@ -237,7 +280,8 @@ export async function openPayCollect(opts) {
     }
     busy = false;
     const g = givenCents();
-    const changeText = m === "CASH" && g != null && !Number.isNaN(g) && g > due ? ` · Change ${fmt(g - due)}` : "";
+    const changeText = advanceIn ? ` · ${fmt(advanceIn)} kept as advance`
+      : m === "CASH" && g != null && !Number.isNaN(g) && g > due ? ` · Change ${fmt(g - due)}` : "";
     const printWarn = pay.json?.cashierPrint && pay.json.cashierPrint.ok === false
       ? `Receipt not printed: ${pay.json.cashierPrint.error || "printer problem"}.`
       : "";
@@ -251,7 +295,12 @@ export async function openPayCollect(opts) {
     ok.type = "button";
     ok.addEventListener("click", () => dlg.close());
     panel.append(ok);
-    ok.focus();
+    // Saved: now ask about the bill (nothing pre-selected).
+    const answer = await askPrint({ title: `${order.orderNumber || "Order"} paid`, question: "Print the bill?" });
+    if (answer) {
+      const pr = await api(`/v1/orders/${encodeURIComponent(order.orderId)}/print-now`, "POST", { bill: true });
+      if (!pr.ok) panel.insertBefore(el("p", "pe-error", `Bill not printed: ${pr.json?.error || "printer problem"}`), ok);
+    }
     if (typeof opts.onDone === "function") await opts.onDone();
   });
 }

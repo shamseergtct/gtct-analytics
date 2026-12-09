@@ -1,3 +1,4 @@
+import { askPrint } from "./printAsk.js?v=2";
 import {
   createMoneyFormatter,
   estimateDeliveryFeeTax,
@@ -7688,7 +7689,9 @@ function syncPaymentPrintChoice() {
   const allow =
     ps.cashierAutoPrint !== false && ps.cashierAutoPrintOnPayment !== false;
   const ask = ps.askBeforePrint !== false;
-  wrap.hidden = !allow;
+  // The bill is now asked about after the payment is saved.
+  wrap.hidden = true;
+  if (wrap.hidden) return;
   if (!ask) {
     box.checked = allow;
     box.disabled = true;
@@ -7721,11 +7724,16 @@ function wantCashierBillAtOrder() {
   return Boolean($("review-print-cashier")?.checked);
 }
 
-function wantCashierPrint() {
+/** Bill after a payment: "off" (never), "auto" (always, no question) or "ask" (after saving). */
+function paymentPrintMode() {
   const ps = printSettings();
-  if (ps.cashierAutoPrint === false) return false;
-  if (ps.askBeforePrint === false) return true;
-  return Boolean($("payment-print-cashier")?.checked);
+  if (ps.cashierAutoPrint === false || ps.cashierAutoPrintOnPayment === false) return "off";
+  return ps.askBeforePrint === false ? "auto" : "ask";
+}
+
+function wantCashierPrint() {
+  // Asked after the payment is saved (askPrintAfterSave), never before.
+  return paymentPrintMode() === "auto";
 }
 
 /** ⚡ Quick sale: same checks as Review & Send, then save at once — nothing is printed. */
@@ -7835,6 +7843,8 @@ async function sendTestOrder() {
     ticketRevision: 1,
     printKitchen: state.printOverride ? Boolean(state.printOverride.kitchen) : wantKitchenPrint(),
     printCashier: state.printOverride ? Boolean(state.printOverride.cashier) : wantCashierBillAtOrder(),
+    // Edited order: save first, then ask "Print now?" (kitchen changes / bill).
+    ...(state.editingOrderId && !state.quickSale && printSettings().askBeforePrint !== false ? { deferPrint: true } : {}),
     fulfillment: fulfillmentPayload(),
     orderNote: String(state.orderNote || "").trim().slice(0, 120),
     // Discount: sent when set; null removes one the order had; left out otherwise.
@@ -7923,6 +7933,7 @@ async function sendTestOrder() {
     });
     await prepareNextOrderAfterDispatch(sentOrderNumber);
     watchSentOrderTickets(sentOrderId, sentOrderNumber);
+    if (edited && !quick && printSettings().askBeforePrint !== false) await askPrintAfterSave(sentOrderId, `Order ${sentOrderNumber} updated`, { kitchen: true, bill: true });
     // Quick sale: straight back to selling (take payment later from Orders / Unpaid).
     if (!quick) void openPaymentOffer(sentOrderId);
   } catch (err) {
@@ -7939,37 +7950,40 @@ async function sendTestOrder() {
   }
 }
 
-/**
- * Updating an existing order: ask "Print the updated order?" with both switches ON
- * (each can be turned off), then save with that choice.
- */
+/** New order and edits both save straight away; an edit asks "Print now?" after saving. */
 function confirmReviewSend() {
-  if (!state.editingOrderId) {
-    void sendTestOrder();
-    return;
-  }
+  void sendTestOrder();
+}
+
+/**
+ * After saving: "Print now?" with Kitchen (changes) / Bill switches (both ON).
+ * Nothing is pre-selected; Yes prints what is left on, No prints nothing.
+ */
+async function askPrintAfterSave(orderId, title, { kitchen = false, bill = true, sub = "" } = {}) {
   const ps = printSettings();
-  const allowKitchen = ps.kitchenAutoPrint !== false;
-  const allowCashier = ps.cashierAutoPrint !== false && ps.cashierAutoPrintOnPayment !== false;
-  if (!allowKitchen && !allowCashier) {
-    state.printOverride = { kitchen: false, cashier: false };
-    void sendTestOrder();
-    return;
+  const choices = [];
+  if (kitchen && ps.kitchenAutoPrint !== false) choices.push({ key: "kitchen", label: "Kitchen (changes)" });
+  if (bill) choices.push({ key: "bill", label: "Bill" });
+  if (!choices.length) return;
+  const answer = await askPrint({
+    title,
+    sub,
+    question: choices.length > 1 ? "Print now?" : "Print the bill?",
+    choices: choices.length > 1 ? choices : [],
+  });
+  if (!answer) return;
+  const want = choices.length > 1 ? answer : { bill: true };
+  try {
+    const res = await api(`/v1/orders/${encodeURIComponent(orderId)}/print-now`, {
+      method: "POST",
+      body: JSON.stringify({ kitchen: Boolean(want.kitchen), bill: Boolean(want.bill) }),
+    });
+    if (!res.ok) setStatus(res.json?.error || "Could not print.", false);
+    else if (res.json?.kitchenNote && want.kitchen && !want.bill) setStatus(res.json.kitchenNote, false);
+    else setStatus("Sent to printer.", true);
+  } catch {
+    setStatus("Could not print.", false);
   }
-  const dialog = $("print-update-dialog");
-  if (!dialog) {
-    void sendTestOrder();
-    return;
-  }
-  $("print-update-kitchen-row").hidden = !allowKitchen;
-  $("print-update-cashier-row").hidden = !allowCashier;
-  $("print-update-kitchen").checked = allowKitchen;
-  $("print-update-cashier").checked = allowCashier;
-  const num = state.orderNumber ? `Order ${state.orderNumber}` : "The order";
-  $("print-update-meta").textContent = `${num} was changed. Turn off anything you don't want to print.`;
-  syncPrintUpdateLabel();
-  dialog.showModal();
-  $("print-update-save")?.focus();
 }
 
 function syncPrintUpdateLabel() {
@@ -8808,6 +8822,17 @@ function selectedEntryMode() {
   return document.querySelector('input[name="pay-entry-mode"]:checked')?.value || "CASH";
 }
 
+/** Advance the order's customer can use now. */
+function advanceAvailable(view) {
+  return view?.customerId ? Math.max(0, Number(view.customerAdvanceCents || 0)) : 0;
+}
+/** Part of this payment taken from the advance ("Use advance" switch). */
+function advanceToUse(view) {
+  if (!state.payment.useAdvance) return 0;
+  const remaining = Number(view?.unallocatedCents ?? view?.balanceCents ?? 0);
+  return Math.max(0, Math.min(advanceAvailable(view), remaining));
+}
+
 function paymentEntryAmounts(view) {
   const decimals = Number(view?.currencyDecimals ?? 2);
   const mode = selectedEntryMode();
@@ -8818,9 +8843,10 @@ function paymentEntryAmounts(view) {
   if (mode === "CASH" && (bankCents || creditCents)) return null;
   if (mode === "BANK" && (cashCents || creditCents)) return null;
   if (mode === "CREDIT" && (cashCents || bankCents)) return null;
-  const total = cashCents + bankCents + creditCents;
+  const advanceCents = advanceToUse(view);
+  const total = cashCents + bankCents + creditCents + advanceCents;
   if (!Number.isSafeInteger(total)) return null;
-  return { cashCents, bankCents, creditCents, total };
+  return { cashCents, bankCents, creditCents, advanceCents, total };
 }
 
 function renderPaymentAccounts() {
@@ -8844,7 +8870,9 @@ function resetEntryMode(mode = "CASH") {
   });
   const fields = { CASH: "payment-cash-input", BANK: "payment-bank-input", CREDIT: "payment-credit-input" };
   for (const id of Object.values(fields)) $(id).value = paymentInputText(0, decimals);
-  if (fields[mode]) $(fields[mode]).value = paymentInputText(remaining, decimals);
+  // With "Use advance" on, the chosen mode pays only what the advance does not cover.
+  const rest = Math.max(0, remaining - advanceToUse(view));
+  if (fields[mode]) $(fields[mode]).value = paymentInputText(rest, decimals);
   if ($("payment-cash-given")) $("payment-cash-given").value = "";
   renderPaymentEntry();
 }
@@ -8852,7 +8880,7 @@ function resetEntryMode(mode = "CASH") {
 // Credit is never anonymous: the server also validates this customer/shop binding.
 function creditSelectionNeeded() {
   const parts = state.payment.view ? paymentEntryAmounts(state.payment.view) : null;
-  return selectedEntryMode() === "CREDIT" || Number(parts?.creditCents || 0) > 0;
+  return selectedEntryMode() === "CREDIT" || Number(parts?.creditCents || 0) > 0 || Boolean(state.payment.pickForAdvance);
 }
 function creditCustomerError(message) {
   const node = $("payment-credit-customer-error");
@@ -8864,6 +8892,11 @@ function renderCreditCustomer() {
   const needed = creditSelectionNeeded();
   wrap.hidden = !needed;
   if (!needed) return;
+  const lbl = $("payment-credit-label");
+  if (lbl) {
+    const forCredit = selectedEntryMode() === "CREDIT" || Number(paymentEntryAmounts(state.payment.view)?.creditCents || 0) > 0;
+    lbl.textContent = forCredit ? "Credit customer" : "Customer for the advance";
+  }
   const customer = state.payment.creditCustomer;
   $("payment-credit-selected").hidden = !customer;
   $("payment-credit-lookup").hidden = Boolean(customer);
@@ -8971,20 +9004,44 @@ function renderPaymentEntry() {
   renderCreditCustomer();
   // Cash change calculator: display only, the recorded amount is unchanged.
   const given = paymentGivenState(view, mode, amounts);
-  const valid = Boolean(amounts && amounts.total > 0 && amounts.total <= remaining &&
+  renderAdvanceRow(view, remaining, money, blocked);
+  // Split may be more than the bill: the extra (cash / bank only) is asked about on Pay.
+  const extra = amounts ? Math.max(0, amounts.total - remaining) : 0;
+  const extraOk = extra === 0 || (extra <= amounts.cashCents + amounts.bankCents &&
+    amounts.creditCents + amounts.advanceCents <= remaining);
+  const valid = Boolean(amounts && amounts.total > 0 && extraOk &&
     (!creditRequired || state.payment.creditCustomer?.customerId) &&
     (!bankRequired || (hasAccounts && $("payment-bank-account").value)) && !given.short);
-  $("payment-remaining").textContent = amounts && amounts.total <= remaining
-    ? money.format(remaining - amounts.total) : "—";
-  $("payment-remaining").classList.toggle("payment-invalid", !amounts || amounts.total > remaining);
+  $("payment-remaining").textContent = !amounts ? "—"
+    : extra > 0 ? `Extra ${money.format(extra)}` : money.format(remaining - amounts.total);
+  $("payment-remaining").classList.toggle("payment-invalid", !amounts || !extraOk);
   const confirm = $("payment-confirm");
   confirm.disabled = blocked || !valid;
   confirm.hidden = remaining <= 0;
+  const payNow = amounts ? Math.min(amounts.total, remaining) : 0;
+  const adv = amounts ? Number(amounts.advanceCents || 0) : 0;
   confirm.textContent = state.payment.confirming
     ? "Recording…"
-    : amounts && amounts.total > 0 && amounts.total <= remaining
-      ? `Pay ${money.format(amounts.total)}`
+    : amounts && amounts.total > 0 && extraOk
+      ? adv > 0
+        ? payNow - adv > 0
+          ? `Pay ${money.format(payNow - adv)} + ${money.format(adv)} advance`
+          : `Pay ${money.format(adv)} from advance`
+        : `Pay ${money.format(payNow)}`
       : "Pay";
+}
+
+/** "Use advance" switch: shown only when the order's customer has advance. */
+function renderAdvanceRow(view, remaining, money, blocked) {
+  const row = $("payment-advance-row");
+  if (!row) return;
+  const avail = advanceAvailable(view);
+  row.hidden = !(avail > 0 && remaining > 0);
+  if (row.hidden) { state.payment.useAdvance = false; return; }
+  $("payment-advance-avail").textContent = money.format(avail);
+  const sw = $("payment-use-advance");
+  sw.checked = Boolean(state.payment.useAdvance);
+  sw.disabled = blocked;
 }
 
 /** "Customer gave" box (Cash only): shows change or how much is short. */
@@ -8993,10 +9050,13 @@ function paymentGivenState(view, mode, amounts) {
   const box = $("payment-change");
   const out = { short: false };
   if (!wrap || !box) return out;
-  wrap.hidden = mode !== "CASH";
+  const tender = mode === "BANK" ? "BANK" : "CASH";
+  wrap.hidden = mode !== "CASH" && mode !== "BANK";
+  const lbl = wrap.querySelector('label[for="payment-cash-given"]');
+  if (lbl) lbl.textContent = tender === "BANK" ? "Customer sent" : "Customer gave";
   box.hidden = true;
-  box.classList.remove("is-short");
-  if (mode !== "CASH" || !amounts) return out;
+  box.classList.remove("is-short", "is-extra");
+  if ((mode !== "CASH" && mode !== "BANK") || !amounts) return out;
   const raw = String($("payment-cash-given").value || "").trim();
   if (!raw) return out;
   const decimals = Number(view?.currencyDecimals ?? 2);
@@ -9010,11 +9070,12 @@ function paymentGivenState(view, mode, amounts) {
     out.short = true;
     return out;
   }
-  const diff = given - amounts.cashCents;
+  const diff = given - (tender === "BANK" ? amounts.bankCents : amounts.cashCents);
   if (diff === 0) return out;
   box.hidden = false;
   if (diff > 0) {
-    $("payment-change-label").textContent = "Change to give";
+    box.classList.toggle("is-extra", tender === "BANK");
+    $("payment-change-label").textContent = tender === "BANK" ? "Extra received" : "Change to give";
     $("payment-change-amount").textContent = money.format(diff);
   } else {
     box.classList.add("is-short");
@@ -9113,6 +9174,8 @@ async function openTakePayment(orderId, { fromPending = false, returnTo = "" } =
   state.payment.view = null;
   state.payment.accounts = [];
   state.payment.creditCustomer = null;
+  state.payment.useAdvance = false;
+  state.payment.pickForAdvance = false;
   ++paymentCreditSearchSeq;
   clearTimeout(paymentCreditSearchTimer);
   delete $("payment-print-cashier")?.dataset.userTouched;
@@ -9186,15 +9249,97 @@ function showPaidPayment(view) {
   leavePaymentDialog({ toast: `${orderLabel} paid.` });
 }
 
+/**
+ * More money than the bill: ask to keep the extra as the customer's advance.
+ * Returns "advance" | "change" | "pick" (select a customer first) | "cancel".
+ */
+function askExtraAsAdvance(view, extraCash, extraBank) {
+  const money = paymentMoney(view);
+  const extra = extraCash + extraBank;
+  const customer = state.payment.creditCustomer?.customerId ? state.payment.creditCustomer : null;
+  const name = customer ? [customer.customerCode, customer.name].filter(Boolean).join(" ") || "this customer" : "";
+  const canChange = extraBank === 0;
+  let dlg = $("adv-ask-dialog");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "adv-ask-dialog";
+    dlg.className = "adv-ask";
+    document.body.append(dlg);
+  }
+  const buttons = customer
+    ? [["advance", "btn primary", `Yes, save as advance for ${name}`],
+       ...(canChange ? [["change", "btn ghost", `No, give change ${money.format(extraCash)}`]] : []),
+       ["cancel", "btn ghost", canChange ? "Back" : "No, fix the amount"]]
+    : [["pick", "btn primary", "Select customer"],
+       ...(canChange ? [["change", "btn ghost", `No, give change ${money.format(extraCash)}`]] : []),
+       ["cancel", "btn ghost", "Back"]];
+  dlg.innerHTML = `<div class="adv-ask-body">
+      <h3>Extra amount received</h3>
+      <div class="adv-ask-amt">${escapeHtml(money.format(extra))}</div>
+      <p>${customer
+        ? `Save it as advance for <strong>${escapeHtml(name)}</strong>? He can use it later for a bill or a credit payment.`
+        : "To keep it as advance, select a customer first."}</p>
+      <div class="adv-ask-actions">${buttons.map(([v, c, t]) =>
+        `<button type="button" class="${c}" data-v="${v}">${escapeHtml(t)}</button>`).join("")}</div>
+    </div>`;
+  return new Promise((resolve) => {
+    const done = (v) => { if (dlg.open) dlg.close(); resolve(v); };
+    dlg.querySelectorAll("button[data-v]").forEach((b) => b.addEventListener("click", () => done(b.dataset.v)));
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done("cancel"); }, { once: true });
+    dlg.showModal();
+    dlg.querySelector("button[data-v]")?.focus();
+  });
+}
+
 async function confirmUnifiedPayment() {
   const orderId = state.payment.orderId;
   const view = state.payment.view;
   if (!orderId || !view || state.payment.confirming || state.payment.uncertain) return;
-  const parts = paymentEntryAmounts(view);
+  const entered = paymentEntryAmounts(view);
   const remaining = Number(view.unallocatedCents ?? view.balanceCents ?? 0);
-  if (!parts || parts.total <= 0 || parts.total > remaining) {
+  if (!entered || entered.total <= 0) {
     showPaymentError("Enter a valid amount within the available balance.");
     return;
+  }
+  // Extra money: more than the bill (Split amounts, or "Customer gave / sent").
+  const mode = selectedEntryMode();
+  const decimals = Number(view.currencyDecimals ?? 2);
+  const givenRaw = exactPaymentUnits(String($("payment-cash-given")?.value || "").trim(), decimals);
+  let extraCash = 0;
+  let extraBank = 0;
+  const parts = { ...entered };
+  if (parts.total > remaining) {
+    let over = parts.total - remaining;
+    extraCash = Math.min(over, parts.cashCents); over -= extraCash;
+    extraBank = Math.min(over, parts.bankCents); over -= extraBank;
+    if (over > 0) { showPaymentError("Only cash or bank can be more than the bill."); return; }
+    parts.cashCents -= extraCash; parts.bankCents -= extraBank; parts.total = remaining;
+  }
+  if (givenRaw && (mode === "CASH" || mode === "BANK")) {
+    const base = mode === "CASH" ? parts.cashCents : parts.bankCents;
+    if (givenRaw > base) {
+      if (mode === "CASH") extraCash += givenRaw - base;
+      else extraBank += givenRaw - base;
+    }
+  }
+  let advanceIn = { cash: 0, bank: 0, customerId: "" };
+  let changeCents = 0;
+  if (extraCash + extraBank > 0) {
+    const answer = await askExtraAsAdvance(view, extraCash, extraBank);
+    if (answer === "pick") {
+      state.payment.pickForAdvance = true;
+      renderPaymentEntry();
+      $("payment-credit-search")?.focus();
+      showPaymentError("Select the customer, then press Pay again.");
+      return;
+    }
+    if (answer === "cancel") return;
+    if (answer === "advance") {
+      advanceIn = { cash: extraCash, bank: extraBank, customerId: state.payment.creditCustomer?.customerId || "" };
+    } else {
+      // "No": extra cash is given back as change (bank extra cannot be).
+      changeCents = extraCash;
+    }
   }
   const creditCustomerId = parts.creditCents ? state.payment.creditCustomer?.customerId || "" : "";
   if (parts.creditCents && !creditCustomerId) {
@@ -9228,7 +9373,8 @@ async function confirmUnifiedPayment() {
       return;
     }
     // Keep one submission ID for retries. Never silently resubmit with another ID.
-    const signature = JSON.stringify([parts.cashCents, parts.bankCents, parts.creditCents, bankAccountId, creditCustomerId, view.currencyCode]);
+    const signature = JSON.stringify([parts.cashCents, parts.bankCents, parts.creditCents, parts.advanceCents,
+      advanceIn.cash, advanceIn.bank, advanceIn.customerId, bankAccountId, creditCustomerId, view.currencyCode]);
     const previous = state.payment.unifiedSubmission;
     if (previous && previous.signature !== signature) {
       showPaymentError("Reopen this order before changing a pending payment.");
@@ -9245,6 +9391,11 @@ async function confirmUnifiedPayment() {
           cashCents: parts.cashCents, bankCents: parts.bankCents,
           creditCents: parts.creditCents, bankAccountId: bankAccountId || undefined,
           creditCustomerId: creditCustomerId || undefined,
+          advanceCents: parts.advanceCents || undefined,
+          advanceCustomerId: parts.advanceCents ? view.customerId : undefined,
+          advanceInCashCents: advanceIn.cash || undefined,
+          advanceInBankCents: advanceIn.bank || undefined,
+          advanceInCustomerId: advanceIn.cash + advanceIn.bank ? advanceIn.customerId : undefined,
           currencyCode: view.currencyCode,
           printCashier: wantCashierPrint() })
       });
@@ -9276,15 +9427,23 @@ async function confirmUnifiedPayment() {
     clearPaymentAttempt(orderId);
     void refreshPendingCount();
     const due = Number(updated.json.unallocatedCents ?? updated.json.balanceCents ?? 0);
+    const m = paymentMoney(updated.json);
+    const extraNote = advanceIn.cash + advanceIn.bank > 0
+      ? ` ${m.format(advanceIn.cash + advanceIn.bank)} kept as advance.`
+      : changeCents > 0 ? ` Give change ${m.format(changeCents)}.` : "";
+    state.payment.pickForAdvance = false;
     if (due <= 0 || updated.json.paymentStatus === "PAID") {
       const orderLabel = updated.json.orderNumber
         ? `Order ${updated.json.orderNumber}`
         : "Order";
+      if (paymentPrintMode() === "ask") {
+        await askPrintAfterSave(orderId, `${orderLabel} paid`, { bill: true, sub: extraNote.trim() });
+      }
       if (printWarn) {
         leavePaymentDialog();
-        setStatus(printWarn, false);
+        setStatus(`${printWarn}${extraNote}`, false);
       } else {
-        leavePaymentDialog({ toast: `${orderLabel} paid.` });
+        leavePaymentDialog({ toast: `${orderLabel} paid.${extraNote}` });
       }
       return;
     }
@@ -9690,7 +9849,7 @@ async function openBulkPay() {
       </select>
     </label>
     <p class="bulk-pay-credit-note muted" hidden>Each order goes on its own customer's credit.${noCustomer ? ` ${noCustomer} order${noCustomer === 1 ? " has" : "s have"} no customer and will be skipped.` : ""}</p>
-    <label class="bulk-pay-print"><span>Print receipts</span><input type="checkbox" id="bp-print" role="switch" /></label>
+
     <p class="bulk-pay-error" role="alert" hidden></p>
     <div class="bulk-pay-result" hidden></div>
     <div class="bulk-pay-actions">
@@ -9742,7 +9901,7 @@ async function openBulkPay() {
     }
     errEl.hidden = true;
     running = true;
-    const print = dlg.querySelector("#bp-print").checked;
+    const print = paymentPrintMode() === "auto"; // otherwise asked after paying
     dlg.querySelectorAll("input, select, [data-bp='close']").forEach((el) => (el.disabled = true));
     goBtn.disabled = true;
     const paid = [];
@@ -9808,6 +9967,17 @@ async function openBulkPay() {
     dlg.querySelectorAll("[data-bp='close']").forEach((el) => (el.disabled = false));
     goBtn.disabled = false;
     goBtn.textContent = "Done";
+    if (paid.length && paymentPrintMode() === "ask") {
+      const answer = await askPrint({ title: `${paid.length} paid`, question: paid.length === 1 ? "Print the bill?" : `Print ${paid.length} bills?` });
+      if (answer) {
+        for (const o of paid) {
+          try {
+            await api(`/v1/orders/${encodeURIComponent(o.orderId)}/print-now`, { method: "POST", body: JSON.stringify({ bill: true }) });
+          } catch { /* shown in Print jobs */ }
+        }
+        setStatus(`Sent ${paid.length} bill${paid.length === 1 ? "" : "s"} to the printer.`, true);
+      }
+    }
   });
   if (!dlg.open) dlg.showModal();
 }
@@ -10288,6 +10458,11 @@ function bindUi() {
   });
   $("payment-cash-given")?.addEventListener("input", () => {
     if (!state.payment.confirming && !state.payment.uncertain) renderPaymentEntry();
+  });
+  $("payment-use-advance")?.addEventListener("change", (event) => {
+    if (state.payment.confirming || state.payment.uncertain) return;
+    state.payment.useAdvance = event.target.checked;
+    resetEntryMode(selectedEntryMode());
   });
   $("payment-confirm")?.addEventListener("click", () => {
     void confirmUnifiedPayment();

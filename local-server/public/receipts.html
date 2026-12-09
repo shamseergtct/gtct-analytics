@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>GTCT Receipts</title>
-    <link rel="stylesheet" href="/styles.css?v=dc1" />
+    <link rel="stylesheet" href="/styles.css?v=adv1" />
     <link rel="stylesheet" href="/paymentEdit.css?v=8" />
     <link rel="stylesheet" href="/receipts.css?v=2" />
   </head>
@@ -36,7 +36,12 @@
         </header>
 
         <main class="rc-main">
-                    <section class="settings-card reports-panel rc-panel">
+          <nav class="reports-tabs rc-tabs" id="rc-tabs" role="tablist" aria-label="Receipts and payments" hidden>
+            <button type="button" class="reports-tab active" data-rc-tab="receipts" role="tab" aria-selected="true">💰 Receipts</button>
+            <button type="button" class="reports-tab" data-rc-tab="payments" role="tab" aria-selected="false">💵 Payments</button>
+          </nav>
+          <div id="rc-tab-receipts">
+          <section class="settings-card reports-panel rc-panel">
             <div class="rc-panel-head">
               <h2>Credit customers</h2>
               <input id="rc-search" class="rc-search" type="search" placeholder="🔍 Search name, phone or C-no." autocomplete="off" enterkeyhint="search" />
@@ -51,13 +56,30 @@
             </div>
             <div id="rc-receipts"></div>
           </section>
+          </div>
+          <div id="rc-tab-payments" hidden>
+            <section class="settings-card reports-panel rc-panel">
+              <div class="rc-panel-head">
+                <h2>Customers with advance</h2>
+                <input id="ap-search" class="rc-search" type="search" placeholder="🔍 Search name, phone or C-no." autocomplete="off" enterkeyhint="search" />
+              </div>
+              <div id="ap-customers"></div>
+            </section>
+            <section class="settings-card reports-panel rc-panel">
+              <div class="rc-panel-head">
+                <h2>Recent payments</h2>
+                <button type="button" id="ap-refresh" class="btn ghost">↻ Refresh</button>
+              </div>
+              <div id="ap-payments"></div>
+            </section>
+          </div>
         </main>
       </section>
     </div>
 
-    <script type="module" src="/receipts.js?v=2"></script>
+    <script type="module" src="/receipts.js?v=pr1"></script>
     <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=25"></script>
+    <script defer src="/top-tools.js?v=pr1"></script>
   </body>
 </html>

@@ -2,7 +2,8 @@
  * Receipts page: customers who owe credit, search, receive payment (receipt),
  * and recent receipts with print / cancel.
  */
-import { openCreditReceipt } from "./creditReceipt.js?v=3";
+import { openCreditReceipt } from "./creditReceipt.js?v=pr1";
+import { startAdvancePayments } from "./advancePayments.js?v=2";
 
 const $ = (id) => document.getElementById(id);
 const state = { role: "", permissions: [], money: { label: "BD", decimals: 3 }, customers: [], receipts: [], timer: 0 };
@@ -105,7 +106,7 @@ function paintReceipts() {
     return;
   }
   host.innerHTML = `<div class="reports-table-wrap"><table class="reports-table rc-table">
-    <thead><tr><th>Receipt</th><th>When</th><th>Customer</th><th>Bills</th><th class="num">Cash</th><th class="num">Bank</th><th class="num">Total</th><th>By</th><th class="act"></th></tr></thead>
+    <thead><tr><th>Receipt</th><th>When</th><th>Customer</th><th>Bills</th><th class="num">Cash</th><th class="num">Bank</th><th class="num">Advance</th><th class="num">Total</th><th>By</th><th class="act"></th></tr></thead>
     <tbody>${state.receipts
       .map(
         (r) => `<tr class="${r.status === "ACTIVE" ? "" : "rc-cancelled"}">
@@ -115,6 +116,7 @@ function paintReceipts() {
         <td>${esc(r.lines.map((l) => l.orderNumber).join(", "))}</td>
         <td class="num">${esc(fmt(r.cashCents))}</td>
         <td class="num">${esc(fmt(r.bankCents))}${r.bankShort ? ` <small class="reports-bank-name">${esc(r.bankShort)}</small>` : ""}</td>
+        <td class="num">${r.advanceCents ? esc(fmt(r.advanceCents)) : "—"}</td>
         <td class="num"><strong>${esc(fmt(r.totalCents))}</strong></td>
         <td>${esc(r.createdBy)}</td>
         <td class="act">${r.status === "ACTIVE" ? `<button type="button" class="btn ghost small" data-print="${esc(r.receiptId)}">🖨 Print</button>` : ""}</td>
@@ -123,7 +125,7 @@ function paintReceipts() {
       .join("")}${(() => {
         const live = state.receipts.filter((r) => r.status === "ACTIVE");
         const sum = (k) => live.reduce((n, r) => n + r[k], 0);
-        return `<tr class="reports-total-row"><td colspan="4"><strong>Total · ${live.length} receipt${live.length === 1 ? "" : "s"}</strong></td><td class="num"><strong>${esc(fmt(sum("cashCents")))}</strong></td><td class="num"><strong>${esc(fmt(sum("bankCents")))}</strong></td><td class="num"><strong>${esc(fmt(sum("totalCents")))}</strong></td><td></td><td></td></tr>`;
+        return `<tr class="reports-total-row"><td colspan="4"><strong>Total · ${live.length} receipt${live.length === 1 ? "" : "s"}</strong></td><td class="num"><strong>${esc(fmt(sum("cashCents")))}</strong></td><td class="num"><strong>${esc(fmt(sum("bankCents")))}</strong></td><td class="num"><strong>${esc(fmt(sum("advanceCents")))}</strong></td><td class="num"><strong>${esc(fmt(sum("totalCents")))}</strong></td><td></td><td></td></tr>`;
       })()}</tbody>
   </table></div>`;
   host.querySelectorAll("[data-print]").forEach((b) =>
@@ -185,6 +187,27 @@ async function boot() {
     state.timer = setTimeout(() => void loadCustomers(), 250);
   });
   $("rc-refresh").addEventListener("click", () => void loadAll());
+  // 💵 Payments tab (Admin): give customers their advance back.
+  if (state.role === "admin") {
+    $("rc-tabs").hidden = false;
+    let paymentsStarted = false;
+    const show = (tab) => {
+      document.querySelectorAll("[data-rc-tab]").forEach((b) => {
+        const on = b.dataset.rcTab === tab;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      $("rc-tab-receipts").hidden = tab !== "receipts";
+      $("rc-tab-payments").hidden = tab !== "payments";
+      if (tab === "payments" && !paymentsStarted) {
+        paymentsStarted = true;
+        startAdvancePayments({ api, money: state.money });
+      }
+      try { history.replaceState(null, "", tab === "payments" ? "#payments" : location.pathname); } catch { /* ignore */ }
+    };
+    document.querySelectorAll("[data-rc-tab]").forEach((b) => b.addEventListener("click", () => show(b.dataset.rcTab)));
+    if (location.hash === "#payments") show("payments");
+  }
   await loadAll();
 }
 

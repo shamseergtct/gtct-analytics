@@ -61,7 +61,7 @@ export function readSplitReview(db, shopId, orderId) {
     FROM orders WHERE order_id = ? AND tenant_id = ?`).get(orderId, shopId);
   if (!order) return null;
   const total = Number(order.total_cents);
-  const alloc = readAllocationSummary(db, shopId, orderId, total);
+  const alloc = readAllocationSummary(db, shopId, orderId, total, { lenient: true });
   const fromRider = Math.min(riderOriginCents(db, shopId, orderId), alloc.cashCents + alloc.bankCents);
   const counter = alloc.cashCents + alloc.bankCents - fromRider;
   const cashReq = Number(r.cash_cents);

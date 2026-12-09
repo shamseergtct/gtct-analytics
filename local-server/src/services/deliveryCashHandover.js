@@ -93,7 +93,7 @@ export function listDeliveryCashHandovers(shopId, actor) {
       AND NOT EXISTS (SELECT 1 FROM order_settlements s
         WHERE s.shop_id=r.shop_id AND s.order_id=r.order_id)
     ORDER BY r.reported_at, o.order_number LIMIT 150`).all(shopId)
-    .filter((r) => readAllocationSummary(db, shopId, r.order_id, Number(r.total_cents))
+    .filter((r) => readAllocationSummary(db, shopId, r.order_id, Number(r.total_cents), { lenient: true })
       .unallocatedCents >= Number(r.cash_cents));
   // P2-E3B UI1: scoped delivery roster, including riders without pending cash.
   // Expose only IDs, display names and active flags to authorized cashiers;

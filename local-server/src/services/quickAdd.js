@@ -87,6 +87,7 @@ export function quickAddItems(shopId, orderId, input, config, actor) {
     ticketRevision: 1,
     printKitchen: true,
     printCashier: Boolean(input?.printCashier),
+    deferPrint: Boolean(input?.deferPrint),
     fulfillment: draft.fulfillment,
     orderNote: draft.orderNote || "",
     lines: [...keptLines, ...newLines],
@@ -100,7 +101,7 @@ export function quickAddItems(shopId, orderId, input, config, actor) {
 
   const db = getDb();
   const order = db.prepare(`SELECT total_cents FROM orders WHERE order_id = ? AND tenant_id = ?`).get(orderId, shopId);
-  const pay = readAllocationSummary(db, shopId, orderId, Number(order?.total_cents || 0));
+  const pay = readAllocationSummary(db, shopId, orderId, Number(order?.total_cents || 0), { lenient: true });
   return {
     ok: true,
     orderId,

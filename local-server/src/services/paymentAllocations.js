@@ -10,6 +10,7 @@ import { nowIso } from '../util/time.js';
 import { recordAudit } from './audit.js';
 import { enqueueCashierReceiptAfterPayment } from './printQueue.js';
 import { log } from '../util/logger.js';
+import { requireAdvance, recordAdvanceIn } from './customerAdvances.js';
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -24,24 +25,41 @@ function sum(db, shopId, orderId) {
   return db.prepare(`SELECT COUNT(*) AS entries,
     COALESCE(SUM(cash_cents),0) AS cash,
     COALESCE(SUM(bank_cents),0) AS bank,
-    COALESCE(SUM(credit_cents),0) AS credit
+    COALESCE(SUM(credit_cents),0) AS credit,
+    COALESCE(SUM(advance_cents),0) AS advance
     FROM order_payment_allocations WHERE shop_id=? AND order_id=?`).get(shopId,orderId);
 }
 /** Compatibility: reads the old *one-shot* ledger and the new split ledger. */
-export function readAllocationSummary(db, shopId, orderId, totalCents) {
+/**
+ * opts.lenient: for screens and lists. An order whose payments are more than its
+ * total (e.g. edited down after payment) is reported (overAllocatedCents) instead
+ * of throwing, so one bad bill cannot break the whole Orders / Unpaid list.
+ * Money-changing code keeps the strict check.
+ */
+export function readAllocationSummary(db, shopId, orderId, totalCents, opts = {}) {
   const old = db.prepare(`SELECT tender, amount_cents FROM order_settlements
     WHERE shop_id=? AND order_id=?`).get(shopId, orderId);
   const parts = sum(db, shopId, orderId);
   const cash = Number(parts.cash) + (old?.tender === 'CASH' ? Number(old.amount_cents) : 0);
   const bank = Number(parts.bank) + (old?.tender === 'BANK' ? Number(old.amount_cents) : 0);
   const credit = Number(parts.credit);
-  const paid = cash + bank;
+  const advance = Number(parts.advance || 0);
+  const paid = cash + bank + advance;
   const unallocated = Number(totalCents) - paid - credit;
-  if (unallocated < 0) fail(409, 'Payment ledger exceeds order total. Stop and reconcile.', 'LEDGER_OVERALLOCATED');
+  if (unallocated < 0 && !opts.lenient) fail(409, 'Payment ledger exceeds order total. Stop and reconcile.', 'LEDGER_OVERALLOCATED');
+  if (unallocated < 0) {
+    const total = Number(totalCents);
+    return { cashCents:cash, bankCents:bank, creditCents:credit, advanceCents:advance,
+      paidCents:paid, balanceCents:Math.max(0, total-paid), unallocatedCents:0,
+      overAllocatedCents:-unallocated,
+      paymentStatus: paid >= total ? 'PAID' : 'CREDIT',
+      hasAllocations:Number(parts.entries)>0,
+      allocationCount:Number(parts.entries), legacySettlement:Boolean(old) };
+  }
   const status = paid === Number(totalCents) ? 'PAID'
     : credit === Number(totalCents) ? 'CREDIT'
     : paid || credit ? 'PARTIAL' : 'UNPAID';
-  return { cashCents:cash, bankCents:bank, creditCents:credit,
+  return { cashCents:cash, bankCents:bank, creditCents:credit, advanceCents:advance,
     paidCents:paid, balanceCents:Number(totalCents)-paid, unallocatedCents:unallocated,
     paymentStatus:status, hasAllocations:Number(parts.entries)>0,
     allocationCount:Number(parts.entries), legacySettlement:Boolean(old) };
@@ -52,7 +70,7 @@ export function listPaymentAllocations(shopId, orderId) {
     FROM orders WHERE order_id=? AND tenant_id=?`).get(orderId, shopId);
   if (!order) fail(404, 'Order not found.', 'ORDER_NOT_FOUND');
   const rows = db.prepare(`SELECT a.allocation_id, a.cash_cents, a.bank_cents, a.credit_cents,
-     a.created_at, a.created_by_user_id, a.credit_customer_id,
+     a.advance_cents, a.created_at, a.created_by_user_id, a.credit_customer_id,
      c.name AS credit_customer_name, c.phone AS credit_customer_phone,
      b.display_name AS bank_name
      FROM order_payment_allocations a LEFT JOIN shop_bank_accounts b
@@ -61,7 +79,7 @@ export function listPaymentAllocations(shopId, orderId) {
      WHERE a.shop_id=? AND a.order_id=? ORDER BY a.created_at,a.allocation_id`).all(shopId,orderId);
   return { orderId, summary:readAllocationSummary(db,shopId,orderId,order.total_cents),
     allocations:rows.map(r=>({allocationId:r.allocation_id,cashCents:r.cash_cents,
-      bankCents:r.bank_cents,creditCents:r.credit_cents,createdAt:r.created_at,
+      bankCents:r.bank_cents,creditCents:r.credit_cents,advanceCents:Number(r.advance_cents||0),createdAt:r.created_at,
       creditCustomerId:r.credit_customer_id || null,
       creditCustomerName:r.credit_customer_name || '',
       creditCustomerPhone:r.credit_customer_phone || '',
@@ -77,7 +95,17 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
   const cash = cents(input?.cashCents, 'Cash');
   const bank = cents(input?.bankCents, 'Bank');
   const credit = cents(input?.creditCents, 'Credit');
-  const total = cash + bank + credit;
+  const advance = cents(input?.advanceCents ?? 0, 'Advance');
+  const advanceCustomerId = advance ? String(input?.advanceCustomerId || '').trim() : '';
+  if (advance && !advanceCustomerId) fail(400, 'Select the customer whose advance is used.', 'ADVANCE_CUSTOMER_REQUIRED');
+  // Extra money on this bill kept as the customer's advance (not part of the bill).
+  const advInCash = cents(input?.advanceInCashCents ?? 0, 'Advance cash');
+  const advInBank = cents(input?.advanceInBankCents ?? 0, 'Advance bank');
+  const advanceInCustomerId = advInCash + advInBank ? String(input?.advanceInCustomerId || '').trim() : '';
+  if (advInCash + advInBank && !advanceInCustomerId) fail(400, 'Select a customer to keep the extra as advance.', 'ADVANCE_CUSTOMER_REQUIRED');
+  if (advInCash && !cash) fail(400, 'Extra cash can only be kept with a cash payment.', 'ADVANCE_INVALID');
+  if (advInBank && !bank) fail(400, 'Extra bank money can only be kept with a bank payment.', 'ADVANCE_INVALID');
+  const total = cash + bank + credit + advance;
   if (!Number.isSafeInteger(total) || total <= 0) fail(400,'Enter a payment or credit amount.', 'EMPTY_ALLOCATION');
   const bankAccountId = bank ? String(input?.bankAccountId || '').trim() : '';
   if (bank && !bankAccountId) fail(400, 'Select an operational bank account.', 'BANK_REQUIRED');
@@ -87,7 +115,8 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
   if (!credit && creditCustomerId) fail(400, 'Customer selection is only for credit.', 'CREDIT_CUSTOMER_NOT_APPLICABLE');
   if (creditCustomerId.length > 128) fail(400, 'Invalid credit customer.', 'CREDIT_CUSTOMER_INVALID');
   const currency = String(input?.currencyCode || '').trim();
-  const fingerprint = createHash('sha256').update(JSON.stringify({shopId,orderId,submissionId,cash,bank,credit,bankAccountId,currency,...(credit?{creditCustomerId}:{})})).digest('hex');
+  const fingerprint = createHash('sha256').update(JSON.stringify({shopId,orderId,submissionId,cash,bank,credit,bankAccountId,currency,...(credit?{creditCustomerId}:{}),
+    ...(advance?{advance,advanceCustomerId}:{}),...(advInCash+advInBank?{advInCash,advInBank,advanceInCustomerId}:{})})).digest('hex');
   const db=getDb();
   const tx=db.transaction(()=>{
     const previous=db.prepare(`SELECT * FROM order_payment_allocations WHERE shop_id=? AND submission_id=?`)
@@ -159,13 +188,25 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
           fail(409,'Part of this bill is cash with the Delivery Boy. Take it with Cash handover, not at the counter.','RIDER_CASH_CUSTODY');
       }
     }
+    if (advance) {
+      if (order.customer_id && order.customer_id !== advanceCustomerId)
+        fail(409,'Advance must be from the customer on this order.','ORDER_CUSTOMER_MISMATCH');
+      requireAdvance(db,shopId,advanceCustomerId,advance);
+    }
     const at=nowIso(); const allocationId=newId('alloc');
     db.prepare(`INSERT INTO order_payment_allocations
       (allocation_id,shop_id,order_id,submission_id,submission_fingerprint,currency_code,
-       cash_cents,bank_cents,credit_cents,bank_account_id,credit_customer_id,created_by_user_id,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+       cash_cents,bank_cents,credit_cents,bank_account_id,credit_customer_id,created_by_user_id,created_at,
+       advance_cents,advance_customer_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(allocationId,shopId,orderId,submissionId,fingerprint,order.currency_code,
-        cash,bank,credit,bankAccountId || null,creditCustomerId || null,actor.userId,at);
+        cash,bank,credit,bankAccountId || null,creditCustomerId || null,actor.userId,at,
+        advance,advanceCustomerId || null);
+    if (advInCash + advInBank) {
+      recordAdvanceIn(db,{shopId,customerId:advanceInCustomerId,cashCents:advInCash,bankCents:advInBank,
+        bankAccountId:advInBank?bankAccountId:null,orderId,allocationId,currencyCode:order.currency_code,
+        note:`Extra paid on ${order.order_number}`,actor});
+    }
     const after=readAllocationSummary(db,shopId,orderId,order.total_cents);
     // Legacy-compatible, shop-received money only. Credit remains part of outstanding.
     db.prepare(`INSERT INTO order_payment_balances
@@ -179,7 +220,7 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
     recordAudit({actorRole:actor.role,actorUserId:actor.userId,action:'payment.split.allocate',
       entityType:'order_payment_allocation',entityId:allocationId,
       detail:{shopId,orderId,submissionId,cashCents:cash,bankCents:bank,
-        creditCents:credit,bankAccountId:bankAccountId||null,creditCustomerId:creditCustomerId||null,
+        creditCents:credit,advanceCents:advance,advanceInCents:advInCash+advInBank,bankAccountId:bankAccountId||null,creditCustomerId:creditCustomerId||null,
         unallocatedBeforeCents:before.unallocatedCents,unallocatedAfterCents:after.unallocatedCents,
         note:'TEST_ONLY_CREDIT_NOT_RECEIVABLE_POSTED'}});
     return {...listPaymentAllocations(shopId,orderId),created:true,replayed:false,
@@ -199,6 +240,8 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
         creditCents: result._paymentSummary.creditCents,
         cashCents: result._paymentSummary.cashCents,
         bankCents: result._paymentSummary.bankCents,
+        advanceCents: result._paymentSummary.advanceCents || 0,
+        advanceInCents: advInCash + advInBank,
       }, { testTenantId: shopId });
       cashierPrint = {
         ok: true,

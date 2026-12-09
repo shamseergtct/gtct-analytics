@@ -1,3 +1,4 @@
+import { askPrint } from "./printAsk.js?v=2";
 /**
  * 💰 Receive payment — a credit customer pays (part of) their credit.
  * Oldest bills first, or only the bills you tick. Cash / Bank / Split.
@@ -213,15 +214,25 @@ export async function openCreditReceipt(opts) {
   for (const a of accounts) bankSel.append(new Option(`${a.displayName} · ${a.bankName}`, a.accountId));
   if (accounts.length === 1) bankSel.value = accounts[0].accountId;
   bankRow.append(bankSel);
+  // Customer advance: take (part of) the payment from it.
+  const advAvail = Math.max(0, Number(info.advanceCents || 0));
+  const advRow = el("label", "pe-print cr-adv");
+  advRow.append(el("span", "", `💰 Use advance · available ${fmt(advAvail)}`));
+  const advSw = el("input", "");
+  advSw.type = "checkbox";
+  advSw.setAttribute("role", "switch");
+  advRow.append(advSw);
+  advRow.hidden = !(advAvail > 0);
+  const advAmtRow = el("label", "pe-row");
+  advAmtRow.append(el("span", "pe-row-name", "From advance"));
+  const advIn = el("input", "pe-amount");
+  advIn.inputMode = "decimal";
+  advIn.autocomplete = "off";
+  advAmtRow.append(advIn);
+  advAmtRow.hidden = true;
   const noteIn = el("input", "pe-reason-input");
   noteIn.placeholder = "Note (optional)";
   noteIn.maxLength = 200;
-  const printRow = el("label", "pe-print");
-  printRow.append(el("span", "", "Print receipt"));
-  const printSw = el("input", "");
-  printSw.type = "checkbox";
-  printSw.setAttribute("role", "switch");
-  printRow.append(printSw);
   const error = el("p", "pe-error", "");
   error.hidden = true;
   const actions = el("div", "pe-actions");
@@ -233,8 +244,84 @@ export async function openCreditReceipt(opts) {
   const go = el("button", "btn primary", "");
   go.type = "button";
   actions.append(cancel, go);
-  if (info.openBills.length) panel.append(methods, amountRow, cashRow, bankAmtRow, bankRow, noteIn, printRow, error, actions);
+  if (info.openBills.length) panel.append(advRow, advAmtRow, methods, amountRow, cashRow, bankAmtRow, bankRow, noteIn, error, actions);
   else panel.append(actions);
+
+  // Admin: give the customer's advance back (cash or bank).
+  if (opts.isAdmin && advAvail > 0) {
+    const box = el("details", "pe-history cr-adv-return");
+    box.append(el("summary", "", `💵 Give advance back · available ${fmt(advAvail)}`));
+    const how = el("div", "pc-methods");
+    for (const [value, text] of [["CASH", "Cash"], ["BANK", "Bank"]]) {
+      const lab = el("label", "");
+      const r = el("input", "");
+      r.type = "radio";
+      r.name = "cr-adv-how";
+      r.value = value;
+      if (value === "CASH") r.checked = true;
+      if (value === "BANK" && !accounts.length) r.disabled = true;
+      lab.append(r, el("span", "", text));
+      how.append(lab);
+    }
+    const rBankRow = el("label", "pe-bank");
+    rBankRow.append(el("span", "", "Bank account"));
+    const rBank = el("select", "");
+    rBank.append(new Option("Select account", ""));
+    for (const a of accounts) rBank.append(new Option(`${a.displayName} · ${a.bankName}`, a.accountId));
+    if (accounts.length === 1) rBank.value = accounts[0].accountId;
+    rBankRow.append(rBank);
+    rBankRow.hidden = true;
+    const rAmtRow = el("label", "pe-row");
+    rAmtRow.append(el("span", "pe-row-name", "Amount"));
+    const rAmt = el("input", "pe-amount");
+    rAmt.inputMode = "decimal";
+    rAmt.autocomplete = "off";
+    rAmt.value = (advAvail / factor).toFixed(decimals);
+    rAmtRow.append(rAmt);
+    const rNote = el("input", "pe-reason-input");
+    rNote.placeholder = "Note (optional)";
+    rNote.maxLength = 200;
+    const rErr = el("p", "pe-error", "");
+    rErr.hidden = true;
+    const rGo = el("button", "btn primary pe-full", "Give back");
+    rGo.type = "button";
+    const rHow = () => box.querySelector('input[name="cr-adv-how"]:checked')?.value || "CASH";
+    how.addEventListener("change", () => { rBankRow.hidden = rHow() !== "BANK"; });
+    let rSub = `advret_${newSubmissionId()}`;
+    rGo.addEventListener("click", async () => {
+      const cents = toCents(rAmt.value);
+      const byBank = rHow() === "BANK";
+      rErr.hidden = false;
+      if (Number.isNaN(cents) || cents <= 0) { rErr.textContent = "Enter the amount to give back."; return; }
+      if (cents > advAvail) { rErr.textContent = `More than the advance (${fmt(advAvail)}).`; return; }
+      if (byBank && !rBank.value) { rErr.textContent = "Select the bank account."; return; }
+      rErr.hidden = true;
+      rGo.disabled = true;
+      const res = await api(`/v1/customers/${encodeURIComponent(customerId)}/advance/return`, "POST", {
+        submissionId: rSub,
+        cashCents: byBank ? 0 : cents,
+        bankCents: byBank ? cents : 0,
+        bankAccountId: byBank ? rBank.value : undefined,
+        note: rNote.value.trim(),
+      });
+      rGo.disabled = false;
+      if (!res.ok) {
+        if (res.status > 0) rSub = `advret_${newSubmissionId()}`;
+        rErr.hidden = false;
+        rErr.textContent = res.json?.error || "Could not save.";
+        return;
+      }
+      const pay = res.json?.payment;
+      if (pay?.paymentId) {
+        const answer = await askPrint({ title: `Payment ${pay.paymentNo} saved`, question: "Print the voucher?" });
+        if (answer) await api(`/v1/advance-payments/${encodeURIComponent(pay.paymentId)}/print`, "POST", {});
+      }
+      if (typeof opts.onDone === "function") await opts.onDone();
+      void openCreditReceipt(opts);
+    });
+    box.append(how, rBankRow, rAmtRow, rNote, rErr, rGo);
+    panel.append(box);
+  }
 
   // Recent receipts (admin can cancel)
   if (info.receipts?.length) {
@@ -250,6 +337,7 @@ export async function openCreditReceipt(opts) {
           Number.isFinite(when.getTime()) ? when.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : r.businessDate,
           r.cashCents ? `Cash ${fmt(r.cashCents)}` : "",
           r.bankCents ? `Bank ${fmt(r.bankCents)}${r.bankShort ? ` (${r.bankShort})` : ""}` : "",
+          r.advanceCents ? `Advance ${fmt(r.advanceCents)}` : "",
           r.createdBy,
           r.cancelReason ? `Cancelled: ${r.cancelReason}` : "",
         ].filter(Boolean).join(" · "))
@@ -280,15 +368,31 @@ export async function openCreditReceipt(opts) {
   const tickedDue = () =>
     ticked.size ? info.openBills.filter((b) => ticked.has(b.orderId)).reduce((n, b) => n + b.openCents, 0) : info.totalOpenCents;
   function syncAmount() {
-    amount.value = (tickedDue() / factor).toFixed(decimals);
+    const adv = advSw.checked ? Math.min(advAvail, tickedDue()) : 0;
+    advIn.value = (adv / factor).toFixed(decimals);
+    amount.value = (Math.max(0, tickedDue() - adv) / factor).toFixed(decimals);
     paint();
+  }
+  function advCents() {
+    return advSw.checked ? toCents(advIn.value) : 0;
   }
   function parts() {
     const m = method();
-    if (m === "SPLIT") return { cash: toCents(cashIn.value), bank: toCents(bankIn.value) };
+    const adv = advCents();
+    if (m === "SPLIT") return { cash: toCents(cashIn.value), bank: toCents(bankIn.value), adv };
     const a = toCents(amount.value);
-    return m === "CASH" ? { cash: a, bank: 0 } : { cash: 0, bank: a };
+    return m === "CASH" ? { cash: a, bank: 0, adv } : { cash: 0, bank: a, adv };
   }
+  advSw.addEventListener("change", () => {
+    advAmtRow.hidden = !advSw.checked;
+    syncAmount();
+  });
+  advIn.addEventListener("input", () => {
+    // Cash / bank gets the rest of the due.
+    const adv = advCents();
+    if (!Number.isNaN(adv) && method() !== "SPLIT") amount.value = (Math.max(0, tickedDue() - adv) / factor).toFixed(decimals);
+    paint();
+  });
   function paint() {
     const m = method();
     amountRow.hidden = m === "SPLIT";
@@ -296,10 +400,11 @@ export async function openCreditReceipt(opts) {
     bankAmtRow.hidden = m !== "SPLIT";
     const p = parts();
     bankRow.hidden = !(p.bank > 0 || m === "BANK");
-    const total = (Number.isNaN(p.cash) ? 0 : p.cash) + (Number.isNaN(p.bank) ? 0 : p.bank);
+    const total = (Number.isNaN(p.cash) ? 0 : p.cash) + (Number.isNaN(p.bank) ? 0 : p.bank) + (Number.isNaN(p.adv) ? 0 : p.adv);
     let problem = "";
-    if (Number.isNaN(p.cash) || Number.isNaN(p.bank)) problem = "Check the amounts.";
+    if (Number.isNaN(p.cash) || Number.isNaN(p.bank) || Number.isNaN(p.adv)) problem = "Check the amounts.";
     else if (total <= 0) problem = "Enter the amount received.";
+    else if (p.adv > advAvail) problem = `More than the advance (${fmt(advAvail)}).`;
     else if (total > tickedDue()) problem = `More than the credit due (${fmt(tickedDue())}).`;
     else if (p.bank > 0 && !bankSel.value) problem = "Select a bank account.";
     go.disabled = busy || Boolean(problem);
@@ -323,10 +428,11 @@ export async function openCreditReceipt(opts) {
       submissionId,
       cashCents: p.cash,
       bankCents: p.bank,
+      advanceCents: p.adv || undefined,
       bankAccountId: p.bank ? bankSel.value : undefined,
       orderIds: ticked.size ? info.openBills.filter((b) => ticked.has(b.orderId)).map((b) => b.orderId) : undefined,
       note: noteIn.value.trim(),
-      print: printSw.checked,
+      print: false, // asked after saving
     });
     busy = false;
     if (!res.ok) {
@@ -344,8 +450,10 @@ export async function openCreditReceipt(opts) {
       ["Credit due before", info.totalOpenCents],
       ...(rc.cashCents ? [["Cash", rc.cashCents]] : []),
       ...(rc.bankCents ? [[`Bank${rc.bankShort ? ` (${rc.bankShort})` : ""}`, rc.bankCents]] : []),
+      ...(rc.advanceCents ? [["From advance", rc.advanceCents]] : []),
       ["Total received", rc.totalCents],
       ["Balance still due", r.balance],
+      ...(advAvail ? [["Advance left", Math.max(0, advAvail - (rc.advanceCents || 0))]] : []),
     ]) {
       const li = el("li", k === "Balance still due" ? (r.balance > 0 ? "is-due" : "is-clear") : k === "Total received" ? "is-total" : "");
       li.append(el("span", "", k), el("span", "", fmt(v)));
@@ -365,7 +473,7 @@ export async function openCreditReceipt(opts) {
       billsPaid,
       ...(r.print && r.print.ok === false ? [el("p", "pe-error", `Receipt not printed: ${r.print.error}`)] : [])
     );
-    const printBtn = el("button", "btn ghost pe-full", r.print?.ok ? "🖨 Print again" : "🖨 Print receipt");
+    const printBtn = el("button", "btn ghost pe-full", "🖨 Print receipt");
     printBtn.type = "button";
     printBtn.addEventListener("click", async () => {
       printBtn.disabled = true;
@@ -378,7 +486,11 @@ export async function openCreditReceipt(opts) {
     ok.type = "button";
     ok.addEventListener("click", () => dlg.close());
     panel.append(ok);
-    ok.focus();
+    const answer = await askPrint({ title: `Receipt ${rc.receiptNo} saved`, question: "Print the receipt?" });
+    if (answer) {
+      const pr = await api(`/v1/credit-receipts/${encodeURIComponent(rc.receiptId)}/print`, "POST", {});
+      printBtn.textContent = pr.ok ? "✓ Sent to printer · Print again" : pr.json?.error || "Could not print";
+    }
     if (typeof opts.onDone === "function") await opts.onDone();
   });
 }

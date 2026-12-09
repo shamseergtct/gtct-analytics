@@ -1224,7 +1224,7 @@ function listPublishableDeliveryOrders(shopId) {
                AND l.status IN ('DELIVERED', 'CANCELLED')
            )
            AND (
-             COALESCE((SELECT SUM(a.cash_cents + a.bank_cents + a.credit_cents)
+             COALESCE((SELECT SUM(a.cash_cents + a.bank_cents + a.credit_cents + a.advance_cents)
                        FROM order_payment_allocations a
                        WHERE a.shop_id = o.tenant_id AND a.order_id = o.order_id), 0)
              + COALESCE((SELECT s.amount_cents FROM order_settlements s

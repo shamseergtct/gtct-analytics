@@ -9,6 +9,7 @@ import { formatCustomerCode } from "./customers.js";
 import { riderDayReport } from "./deliveryRiderNetSettlement.js";
 import { creditCollectedForOrder, listReceiptsInRange, creditOpenByCustomer } from "./creditReceipts.js";
 import { previewCommissionAccrual } from "./deliveryCommissionAccruals.js";
+import { advanceReport, advanceBalances } from "./customerAdvances.js";
 import { listShopRiders } from "./deliveryShopAssign.js";
 
 function fail(status, message, code) {
@@ -576,6 +577,7 @@ function paymentSnapshot(db, shopId, order) {
       cashCents: summary.cashCents,
       bankCents: summary.bankCents,
       creditCents: summary.creditCents,
+      advanceCents: summary.advanceCents || 0,
       paidCents: summary.paidCents,
       balanceCents: summary.balanceCents,
       unallocatedCents: summary.unallocatedCents,
@@ -586,6 +588,7 @@ function paymentSnapshot(db, shopId, order) {
       cashCents: 0,
       bankCents: 0,
       creditCents: 0,
+      advanceCents: 0,
       paidCents: 0,
       balanceCents: Number(order.total_cents || 0),
       unallocatedCents: Number(order.total_cents || 0),
@@ -844,6 +847,7 @@ export function getShopReports(shopId, query = {}, options = {}) {
     cashCents: 0,
     bankCents: 0,
     creditCents: 0,
+    advanceCents: 0,
     paidCents: 0,
     outstandingCents: 0,
     byStatus: { PAID: 0, CREDIT: 0, PARTIAL: 0, UNPAID: 0 },
@@ -864,10 +868,12 @@ export function getShopReports(shopId, query = {}, options = {}) {
         riderCount: 0,
         riderCents: 0,
         receiptCents: 0,
+        advanceCents: 0,
         totalCents: 0,
         bills: [],
         riderTransfers: [],
         receipts: [],
+        advances: [],
       });
     }
     return bankMap.get(accountId);
@@ -995,6 +1001,7 @@ export function getShopReports(shopId, query = {}, options = {}) {
     payments.cashCents += pay.cashCents;
     payments.bankCents += pay.bankCents;
     payments.creditCents += pay.creditCents;
+    payments.advanceCents += pay.advanceCents || 0;
     payments.paidCents += pay.paidCents;
     payments.outstandingCents += pay.unallocatedCents;
     payments.byStatus[pay.paymentStatus] =
@@ -1048,6 +1055,7 @@ export function getShopReports(shopId, query = {}, options = {}) {
       discountCents: Number(order.discount_cents || 0),
       cashCents: pay.cashCents,
       bankCents: pay.bankCents,
+      advanceCents: pay.advanceCents || 0,
       paidCents: pay.paidCents,
       creditCents: pay.creditCents,
       creditCollectedCents: creditCollected,
@@ -1086,11 +1094,12 @@ export function getShopReports(shopId, query = {}, options = {}) {
   }
   // Credit collected (payment receipts) in this range: cash, and bank per account.
   const creditReceipts = listReceiptsInRange(shopId, filters.from, filters.to, filters.shiftId || "");
-  const creditCollected = { cashCents: 0, bankCents: 0, totalCents: 0, count: 0 };
+  const creditCollected = { cashCents: 0, bankCents: 0, advanceCents: 0, totalCents: 0, count: 0 };
   for (const r of creditReceipts) {
     if (r.status !== "ACTIVE") continue;
     creditCollected.cashCents += r.cashCents;
     creditCollected.bankCents += r.bankCents;
+    creditCollected.advanceCents += Number(r.advanceCents || 0);
     creditCollected.totalCents += r.totalCents;
     creditCollected.count += 1;
     if (r.bankCents > 0) {
@@ -1100,7 +1109,31 @@ export function getShopReports(shopId, query = {}, options = {}) {
       row.receipts.push({ receiptNo: r.receiptNo, customerName: r.customerName, businessDate: r.businessDate, cents: r.bankCents });
     }
   }
+  // Customer advance in this range: received / used / given back.
+  let advance = null;
+  try {
+    advance = advanceReport(db, shopId, filters.from, filters.to);
+  } catch {
+    advance = null;
+  }
+  for (const m of advance?.movements || []) {
+    if (!(m.bankCents > 0) || (m.kind !== "RECEIVED" && m.kind !== "RETURNED")) continue;
+    const row = bankRow(m.bankAccountId || "");
+    const signed = m.kind === "RECEIVED" ? m.bankCents : -m.bankCents;
+    row.advanceCents += signed;
+    row.totalCents += signed;
+    row.advances.push({ businessDate: m.businessDate, customerName: m.name || "", ref: m.ref || "", kind: m.kind, cents: signed });
+  }
+  // Cash in hand = cash from bills + credit collected in cash + advance received in cash − advance given back in cash.
+  const cashInHand = {
+    billsCents: payments.cashCents,
+    creditCollectedCents: creditCollected.cashCents,
+    advanceInCents: advance?.receivedCashCents || 0,
+    advanceOutCents: advance?.returnedCashCents || 0,
+  };
+  cashInHand.totalCents = cashInHand.billsCents + cashInHand.creditCollectedCents + cashInHand.advanceInCents - cashInHand.advanceOutCents;
   const bankAccounts = [...bankMap.values()].sort((a, b) => b.totalCents - a.totalCents);
+  const credit = buildCreditReport(db, shopId, filters, creditCollected, creditReceipts);
 
   // Customers tab: receipts in range, credit due now, and the shop's master name/code.
   for (const r of creditReceipts) {
@@ -1258,7 +1291,14 @@ export function getShopReports(shopId, query = {}, options = {}) {
       outstandingCents: payments.outstandingCents,
       cashCents: payments.cashCents,
       bankCents: payments.bankCents,
+      advanceUsedCents: payments.advanceCents,
+      creditCollectedCents: creditCollected.totalCents,
+      advanceReceivedCents: advance?.receivedCents || 0,
+      cashInHandCents: cashInHand.totalCents,
     },
+    cashInHand,
+    advance,
+    credit,
     daily: [...dailyMap.values()].sort((a, b) =>
       a.businessDate.localeCompare(b.businessDate)
     ),
@@ -1299,6 +1339,71 @@ export function getShopReports(shopId, query = {}, options = {}) {
       riderFilterId ? buildRiderDays(db, shopId, filters, options.actor || null, "") : riderDays
     ),
   };
+}
+
+/**
+ * Credit tab: opening due, credit given, collected (cash / bank / advance), closing
+ * due for the date range, and each customer's figures. Only bills that are not voided.
+ */
+function buildCreditReport(db, shopId, filters, collected, receipts) {
+  try {
+    const dateOf = "COALESCE(NULLIF(o.business_date,''), substr(o.created_at,1,10))";
+    const givenBefore = (day) => Number(db.prepare(`SELECT COALESCE(SUM(a.credit_cents),0) AS n
+        FROM order_payment_allocations a JOIN orders o ON o.order_id = a.order_id AND o.tenant_id = a.shop_id
+        WHERE a.shop_id = ? AND a.credit_cents > 0 AND o.status = 'OPEN' AND ${dateOf} < ?`).get(shopId, day).n || 0);
+    const collectedBefore = (day) => Number(db.prepare(`SELECT COALESCE(SUM(l.amount_cents),0) AS n
+        FROM credit_receipt_lines l JOIN credit_receipts r ON r.receipt_id = l.receipt_id
+        JOIN orders o ON o.order_id = l.order_id
+        WHERE r.shop_id = ? AND r.status = 'ACTIVE' AND o.status = 'OPEN' AND r.business_date < ?`).get(shopId, day).n || 0);
+    const next = new Date(`${filters.to}T12:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    const after = next.toISOString().slice(0, 10);
+    const opening = givenBefore(filters.from) - collectedBefore(filters.from);
+    const closing = givenBefore(after) - collectedBefore(after);
+    const byCustomer = new Map();
+    const row = (id) => {
+      if (!byCustomer.has(id)) byCustomer.set(id, { customerId: id, givenCents: 0, collectedCents: 0 });
+      return byCustomer.get(id);
+    };
+    for (const r of db.prepare(`SELECT a.credit_customer_id AS cid, SUM(a.credit_cents) AS n
+        FROM order_payment_allocations a JOIN orders o ON o.order_id = a.order_id AND o.tenant_id = a.shop_id
+        WHERE a.shop_id = ? AND a.credit_cents > 0 AND o.status = 'OPEN' AND a.credit_customer_id IS NOT NULL
+          AND ${dateOf} >= ? AND ${dateOf} <= ? GROUP BY a.credit_customer_id`).all(shopId, filters.from, filters.to)) {
+      row(r.cid).givenCents += Number(r.n || 0);
+    }
+    for (const r of receipts) {
+      if (r.status !== "ACTIVE" || !r.customerId) continue;
+      row(r.customerId).collectedCents += Number(r.totalCents || 0);
+    }
+    const ids = [...byCustomer.keys()];
+    const due = creditOpenByCustomer(shopId, ids);
+    const adv = ids.length ? advanceBalances(db, shopId, ids) : new Map();
+    const names = new Map();
+    if (ids.length) {
+      for (const c of db.prepare(`SELECT customer_id, name, phone, customer_no FROM shop_customers
+          WHERE shop_id = ? AND customer_id IN (${ids.map(() => "?").join(",")})`).all(shopId, ...ids)) {
+        names.set(c.customer_id, { name: c.name || "", phone: c.phone || "", customerCode: c.customer_no != null ? formatCustomerCode(c.customer_no) : "" });
+      }
+    }
+    const given = [...byCustomer.values()].reduce((n, r) => n + r.givenCents, 0);
+    return {
+      openingDueCents: opening,
+      givenCents: given,
+      collectedCents: collected.totalCents,
+      collectedCashCents: collected.cashCents,
+      collectedBankCents: collected.bankCents,
+      collectedAdvanceCents: collected.advanceCents || 0,
+      closingDueCents: closing,
+      customers: [...byCustomer.values()].map((r) => ({
+        ...r,
+        ...(names.get(r.customerId) || { name: "", phone: "", customerCode: "" }),
+        dueNowCents: due.get(r.customerId) || 0,
+        advanceCents: Math.max(0, adv.get(r.customerId) || 0),
+      })).sort((a, b) => b.dueNowCents - a.dueNowCents || b.givenCents - a.givenCents),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

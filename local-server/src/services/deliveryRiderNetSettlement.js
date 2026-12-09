@@ -127,7 +127,7 @@ function cashOrders(db,shopId,riderId,day){
       (o.split && (!moneyNumber(o.rider_cash) || o.rider_cash===0 || o.rider_cash>o.total_cents)) ||
       !Number.isSafeInteger(Number(o.report_version)) || Number(o.report_version)<1)
       fail(409,`Invoice ${o.order_number} has an invalid rider cash report. Reconcile first.`,'CASH_REPORT_CONFLICT');
-    if(o.split && readAllocationSummary(db,shopId,o.order_id,o.total_cents).unallocatedCents<o.rider_cash)
+    if(o.split && readAllocationSummary(db,shopId,o.order_id,o.total_cents,{lenient:true}).unallocatedCents<o.rider_cash)
       fail(409,`Invoice ${o.order_number}: shop already recorded the rider's cash part. Reconcile first.`,'CASH_REPORT_CONFLICT');
   }
   return rows;
@@ -190,7 +190,7 @@ export function dailySummary(db,shopId,riderId,day){
   for(const o of orders){
     if(!moneyNumber(o.total_cents))fail(409,'Invalid delivered invoice amount.','BAD_INVOICE');
     total+=o.total_cents;
-    const allocated=readAllocationSummary(db,shopId,o.order_id,o.total_cents);
+    const allocated=readAllocationSummary(db,shopId,o.order_id,o.total_cents,{lenient:true});
     // Money paid at the shop directly = recorded payments minus what came from the rider.
     const shopPart=allocated.paidCents-Math.min(riderOriginCents(db,shopId,o.order_id),allocated.paidCents);
     paidDirect+=shopPart;

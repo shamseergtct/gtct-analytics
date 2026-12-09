@@ -136,13 +136,17 @@ function renderKpis() {
     $("kpi-grid").innerHTML = "";
     return;
   }
+  // Sales are bills only. Advance received is customer money, not sales.
   const cards = [
     ["Orders", String(s.orderCount)],
     ["Sales total", formatMoney(s.totalCents)],
-    ["Goods", formatMoney(s.goodsCents)],
-    ["Tax", formatMoney(s.taxCents)],
-    ["Cash + bank", formatMoney(s.paidCents)],
-    ["Credit", formatMoney(s.creditCents)],
+    ["Cash", formatMoney(s.cashCents)],
+    ["Bank", formatMoney(s.bankCents)],
+    ["Credit given", formatMoney(s.creditCents)],
+    ["Paid from advance", formatMoney(s.advanceUsedCents || 0)],
+    ["Credit collected", formatMoney(s.creditCollectedCents || 0)],
+    ["Advance received", formatMoney(s.advanceReceivedCents || 0)],
+    ["Cash in hand", formatMoney(s.cashInHandCents ?? s.cashCents)],
     ["Outstanding", formatMoney(s.outstandingCents)],
   ];
   $("kpi-grid").innerHTML = cards
@@ -262,22 +266,24 @@ function bankAccountsHtml(list) {
       counterCents: t.counterCents + r.counterCents,
       riderCents: t.riderCents + r.riderCents,
       receiptCents: t.receiptCents + Number(r.receiptCents || 0),
+      advanceCents: t.advanceCents + Number(r.advanceCents || 0),
       totalCents: t.totalCents + r.totalCents,
     }),
-    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, totalCents: 0 }
+    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, advanceCents: 0, totalCents: 0 }
   );
   const detail = (r) => {
     const bills = r.bills.map((b) => `<tr><td>${escapeHtml(paymentTokenLabel(b.tokenNumber))}</td><td>${escapeHtml(b.orderNumber || "")}</td><td>${escapeHtml(b.businessDate || "")}</td><td>${escapeHtml(b.customerName || "—")}</td><td class="num">${escapeHtml(formatMoney(b.cents))}</td></tr>`);
     const rider = r.riderTransfers.map((t) => `<tr><td>🛵 Rider</td><td>${escapeHtml(t.riderName || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>Rider settlement (bank)</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`);
     rider.push(...(r.receipts || []).map((t) => `<tr><td>💰 Receipt</td><td>${escapeHtml(t.receiptNo || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>${escapeHtml(t.customerName || "")} (credit collected)</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`));
-    return `<details class="reports-bank-detail"><summary>${escapeHtml(r.label)} — ${r.bills.length + r.riderTransfers.length + (r.receipts || []).length} payments</summary>
+    rider.push(...(r.advances || []).map((t) => `<tr><td>💵 Advance</td><td>${escapeHtml(t.ref || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>${escapeHtml(t.customerName || "")} (${t.kind === "RETURNED" ? "advance given back" : "advance received"})</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`));
+    return `<details class="reports-bank-detail"><summary>${escapeHtml(r.label)} — ${r.bills.length + r.riderTransfers.length + (r.receipts || []).length + (r.advances || []).length} payments</summary>
       <div class="reports-table-wrap"><table class="reports-table"><thead><tr><th>Token</th><th>Invoice / Rider</th><th>Date</th><th>Customer</th><th class="num">Amount</th></tr></thead>
       <tbody>${[...bills, ...rider].join("")}</tbody></table></div></details>`;
   };
   return `<h3 class="reports-subhead">Bank accounts</h3>
     <p class="muted">Bank money per account: counter bills and rider bank transfers. Tap an account to see every payment.</p>
     ${tableHtml(
-      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Total"],
+      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Advance (in − back)", "Total"],
       [
         ...rows.map((r) => [
           `<strong>${escapeHtml(r.label)}</strong>`,
@@ -285,6 +291,7 @@ function bankAccountsHtml(list) {
           escapeHtml(formatMoney(r.counterCents)),
           escapeHtml(formatMoney(r.riderCents)),
           escapeHtml(formatMoney(r.receiptCents || 0)),
+          escapeHtml(formatMoney(r.advanceCents || 0)),
           `<strong>${escapeHtml(formatMoney(r.totalCents))}</strong>`,
         ]),
         [
@@ -293,6 +300,7 @@ function bankAccountsHtml(list) {
           `<strong>${escapeHtml(formatMoney(total.counterCents))}</strong>`,
           `<strong>${escapeHtml(formatMoney(total.riderCents))}</strong>`,
           `<strong>${escapeHtml(formatMoney(total.receiptCents))}</strong>`,
+          `<strong>${escapeHtml(formatMoney(total.advanceCents))}</strong>`,
           `<strong>${escapeHtml(formatMoney(total.totalCents))}</strong>`,
         ],
       ]
@@ -316,6 +324,7 @@ function paymentModeParts(r) {
   if (banks.length) for (const b of banks) parts.push({ name: b.shortLabel || b.label || "Bank", cents: Number(b.cents) });
   else if (Number(r.bankCents) > 0) parts.push({ name: "Bank", cents: Number(r.bankCents) });
   if (Number(r.creditCents) > 0) parts.push({ name: "Credit", cents: Number(r.creditCents) });
+  if (Number(r.advanceCents) > 0) parts.push({ name: "Advance", cents: Number(r.advanceCents) });
   return parts;
 }
 function paymentModeText(r, withAmounts) {
@@ -323,6 +332,96 @@ function paymentModeText(r, withAmounts) {
   if (!parts.length) return "—";
   if (parts.length === 1 || !withAmounts) return parts.map((p) => p.name).join(" + ");
   return parts.map((p) => `${p.name} ${formatMoney(p.cents)}`).join(" + ");
+}
+
+/** Cash in hand: bills + credit collected + advance received − advance given back (all cash). */
+function cashInHandHtml() {
+  const c = state.report?.cashInHand;
+  if (!c) return "";
+  return `<h3 class="reports-subhead">Cash in hand</h3>
+    ${tableHtml(["", "Amount"], [
+      ["Cash from bills", escapeHtml(formatMoney(c.billsCents))],
+      ["+ Credit collected (cash)", escapeHtml(formatMoney(c.creditCollectedCents))],
+      ["+ Advance received (cash)", escapeHtml(formatMoney(c.advanceInCents))],
+      ["− Advance given back (cash)", escapeHtml(formatMoney(c.advanceOutCents))],
+      ["<strong>= Cash in hand</strong>", `<strong>${escapeHtml(formatMoney(c.totalCents))}</strong>`],
+    ])}`;
+}
+
+/** Advance tab: customer money kept with the shop. */
+function renderAdvance() {
+  const a = state.report?.advance;
+  const panel = $("panel-advance");
+  if (!panel) return;
+  if (!a) {
+    panel.innerHTML = `<h2>Advance</h2><p class="empty">No advance data.</p>`;
+    return;
+  }
+  const who = (m) => `${m.customerCode ? `<span class="reports-cust-code">${escapeHtml(m.customerCode)}</span> ` : ""}${escapeHtml(m.name || "")}`;
+  const rows = a.movements.map((m) => [
+    escapeHtml(m.businessDate),
+    who(m),
+    escapeHtml(m.label),
+    escapeHtml(m.ref || "—"),
+    m.cashCents ? escapeHtml(formatMoney(m.cashCents)) : "—",
+    m.bankCents ? `${escapeHtml(formatMoney(m.bankCents))}${m.bankShort ? ` <small class="reports-bank-name">${escapeHtml(m.bankShort)}</small>` : ""}` : "—",
+    `<strong class="${m.amountCents < 0 ? "reports-warn" : ""}">${m.amountCents < 0 ? "−" : "+"}${escapeHtml(formatMoney(Math.abs(m.amountCents)))}</strong>`,
+    escapeHtml(m.by || ""),
+  ]);
+  panel.innerHTML = `
+    <h2>Advance</h2>
+    <p class="muted">Money customers left with the shop (extra paid, or kept from a cancelled bill). Not part of sales.</p>
+    ${stdCards([
+      ["Opening advance", formatMoney(a.openingCents)],
+      ["Received", `+${formatMoney(a.receivedCents)}`],
+      ["Used on bills", `−${formatMoney(a.usedOnBillsCents)}`],
+      ["Used on receipts", `−${formatMoney(a.usedOnReceiptsCents)}`],
+      ["Given back", `−${formatMoney(a.returnedCents)}`],
+      ["Closing advance", formatMoney(a.closingCents)],
+    ])}
+    ${stdDetails("advance:moves", "Movements", `${rows.length} entr${rows.length === 1 ? "y" : "ies"}`,
+      stdTable(["Date", "Customer", "What", "Bill / Receipt", "Cash", "Bank", "Amount", "By"], rows,
+        ["Total", "", "", "", "", "", escapeHtml(formatMoney(a.movements.reduce((n, m) => n + m.amountCents, 0))), ""]))}
+    ${stdDetails("advance:balances", "Customer balances (now)", `${a.customers.length} customer${a.customers.length === 1 ? "" : "s"}`,
+      stdTable(["Customer", "Phone", "Advance now"],
+        a.customers.map((c) => [who(c), escapeHtml(c.phone || ""), `<strong>${escapeHtml(formatMoney(c.balanceCents))}</strong>`]),
+        ["Total", "", escapeHtml(formatMoney(a.customers.reduce((n, c) => n + c.balanceCents, 0)))]))}`;
+  bindStdDetails(panel);
+}
+
+/** Credit tab: given, collected (cash / bank / advance), due. */
+function renderCredit() {
+  const c = state.report?.credit;
+  const panel = $("panel-credit");
+  if (!panel) return;
+  if (!c) {
+    panel.innerHTML = `<h2>Credit</h2><p class="empty">No credit data.</p>`;
+    return;
+  }
+  const who = (m) => `${m.customerCode ? `<span class="reports-cust-code">${escapeHtml(m.customerCode)}</span> ` : ""}${escapeHtml(m.name || "")}`;
+  const rows = c.customers.map((r) => [
+    who(r),
+    escapeHtml(r.phone || ""),
+    escapeHtml(formatMoney(r.givenCents)),
+    escapeHtml(formatMoney(r.collectedCents)),
+    `<strong>${escapeHtml(formatMoney(r.dueNowCents))}</strong>`,
+    r.advanceCents ? escapeHtml(formatMoney(r.advanceCents)) : "—",
+  ]);
+  const sum = (k) => c.customers.reduce((n, r) => n + Number(r[k] || 0), 0);
+  panel.innerHTML = `
+    <h2>Credit</h2>
+    ${stdCards([
+      ["Opening due", formatMoney(c.openingDueCents)],
+      ["Credit given", `+${formatMoney(c.givenCents)}`],
+      ["Collected", `−${formatMoney(c.collectedCents)}`],
+      ["Closing due", formatMoney(c.closingDueCents), c.closingDueCents > 0 ? "is-warn" : ""],
+    ])}
+    <p class="muted">Collected: cash ${escapeHtml(formatMoney(c.collectedCashCents))} · bank ${escapeHtml(formatMoney(c.collectedBankCents))} · advance ${escapeHtml(formatMoney(c.collectedAdvanceCents))}</p>
+    ${stdDetails("credit:customers", "By customer", `${rows.length} customer${rows.length === 1 ? "" : "s"}`,
+      stdTable(["Customer", "Phone", "Given", "Collected", "Due now", "Advance"], rows,
+        ["Total", "", escapeHtml(formatMoney(sum("givenCents"))), escapeHtml(formatMoney(sum("collectedCents"))), escapeHtml(formatMoney(sum("dueNowCents"))), escapeHtml(formatMoney(sum("advanceCents")))]))}
+    ${creditReceiptsHtml()}`;
+  bindStdDetails(panel);
 }
 
 /** Credit collected (payment receipts) in the range. */
@@ -337,6 +436,7 @@ function creditReceiptsHtml() {
     escapeHtml(r.lines.map((l) => l.orderNumber).join(", ")),
     escapeHtml(formatMoney(r.cashCents)),
     r.bankCents ? `${escapeHtml(formatMoney(r.bankCents))}${r.bankShort ? ` <small class="reports-bank-name">${escapeHtml(r.bankShort)}</small>` : ""}` : escapeHtml(formatMoney(0)),
+    r.advanceCents ? escapeHtml(formatMoney(r.advanceCents)) : "—",
     `<strong>${escapeHtml(formatMoney(r.totalCents))}</strong>`,
     r.status === "ACTIVE" ? escapeHtml(r.createdBy || "") : `<span class="reports-warn">Cancelled</span>`,
   ]);
@@ -345,9 +445,9 @@ function creditReceiptsHtml() {
     "Credit collected (receipts)",
     `${cc.count} receipt${cc.count === 1 ? "" : "s"} · ${formatMoney(cc.totalCents)}`,
     stdTable(
-      ["Receipt", "Date", "Customer", "Bills", "Cash", "Bank", "Total", "By"],
+      ["Receipt", "Date", "Customer", "Bills", "Cash", "Bank", "Advance", "Total", "By"],
       rows,
-      ["Total", "", "", "", escapeHtml(formatMoney(cc.cashCents)), escapeHtml(formatMoney(cc.bankCents)), escapeHtml(formatMoney(cc.totalCents)), ""]
+      ["Total", "", "", "", escapeHtml(formatMoney(cc.cashCents)), escapeHtml(formatMoney(cc.bankCents)), escapeHtml(formatMoney(cc.advanceCents || 0)), escapeHtml(formatMoney(cc.totalCents)), ""]
     )
   );
 }
@@ -391,9 +491,11 @@ function renderPayments() {
       ["Cash", formatMoney(tot.cash)],
       ["Bank", formatMoney(tot.bank)],
       ["Credit", formatMoney(tot.credit)],
+      ...(sumBy(bills, "advanceCents") ? [["Paid from advance", formatMoney(sumBy(bills, "advanceCents"))]] : []),
       ["Outstanding", formatMoney(tot.out), tot.out > 0 ? "is-warn" : ""],
       ...(filtered ? [] : [["Credit collected", formatMoney(state.report?.creditCollected?.totalCents || 0)]]),
     ])}
+    ${filtered ? "" : cashInHandHtml()}
     ${filtered ? "" : bankAccountsHtml(state.report?.bankAccounts)}
     ${filtered ? "" : creditReceiptsHtml()}
     <h3 class="reports-subhead">By status</h3>
@@ -710,6 +812,7 @@ function renderShift() {
           <div><span>Credit</span><strong>${escapeHtml(formatMoney(s.creditCents))}</strong></div>
           <div><span>Outstanding</span><strong>${escapeHtml(formatMoney(s.outstandingCents))}</strong></div>
         </div>
+        ${cashInHandHtml()}
         ${(s.bankAccounts || []).length
           ? tableHtml(
               ["Bank account", "Counter", "Rider transfers", "Total"],
@@ -1365,6 +1468,8 @@ function renderAll() {
   renderItems();
   renderUnpaid();
   renderCustomers();
+  renderAdvance();
+  renderCredit();
   renderShift();
   renderStations();
   renderHourly();

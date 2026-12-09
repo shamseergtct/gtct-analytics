@@ -356,8 +356,10 @@ function renderCreditReceipt(payload, options = {}) {
   lines.push(line("-", width));
   if (r.cashCents) lines.push(pairColumns("Cash", fmt(r.cashCents), width));
   if (r.bankCents) lines.push(pairColumns(`Bank${r.bankShort ? ` (${r.bankShort})` : ""}`, fmt(r.bankCents), width));
+  if (r.advanceCents) lines.push(pairColumns("From advance", fmt(r.advanceCents), width));
   lines.push(pairColumns("TOTAL RECEIVED", fmt(r.totalCents), width));
   if (r.balanceCents != null) lines.push(pairColumns("Balance still due", fmt(r.balanceCents), width));
+  if (r.advanceLeftCents) lines.push(pairColumns("Advance left", fmt(r.advanceLeftCents), width));
   if (r.note) lines.push(`Note: ${r.note}`);
   if (r.createdBy) lines.push(`Received by: ${r.createdBy}`);
   lines.push(line("=", width));
@@ -365,8 +367,45 @@ function renderCreditReceipt(payload, options = {}) {
   return lines.join("\n");
 }
 
+/** PAYMENT VOUCHER: advance given back to a customer (signed by the customer). */
+function renderAdvancePayment(payload, options = {}) {
+  const width = wrapWidth(options.paperWidthMm || 80);
+  const shop = moneyShop(payload);
+  const fmt = (minor) => formatMoneyMinor(minor, shop);
+  const r = payload.advancePayment || {};
+  const lines = [];
+  lines.push(center(headerName(payload), width));
+  if (payload.addressText) lines.push(center(String(payload.addressText).slice(0, width), width));
+  if (payload.phone) lines.push(center(`Tel: ${payload.phone}`, width));
+  lines.push(line("=", width));
+  lines.push(center("PAYMENT VOUCHER", width));
+  lines.push(center("Advance returned to customer", width));
+  if (payload.isReprint) lines.push(center("Duplicate of original", width));
+  lines.push(line("-", width));
+  lines.push(pairColumns("Payment", r.paymentNo || "", width));
+  const when = r.createdAt ? new Date(r.createdAt) : null;
+  lines.push(pairColumns("Date", when && Number.isFinite(when.getTime()) ? when.toLocaleString("en-GB", { hour12: false }) : r.businessDate || "", width));
+  lines.push(pairColumns("Customer", [r.customerCode, r.customerName].filter(Boolean).join(" "), width));
+  if (r.customerPhone) lines.push(pairColumns("Phone", r.customerPhone, width));
+  lines.push(line("-", width));
+  if (r.cashCents) lines.push(pairColumns("Cash", fmt(r.cashCents), width));
+  if (r.bankCents) lines.push(pairColumns(`Bank${r.bankShort ? ` (${r.bankShort})` : ""}`, fmt(r.bankCents), width));
+  lines.push(pairColumns("TOTAL PAID", fmt(r.totalCents), width));
+  if (r.advanceLeftCents != null) lines.push(pairColumns("Advance left", fmt(r.advanceLeftCents), width));
+  if (r.note) lines.push(`Note: ${r.note}`);
+  if (r.createdBy) lines.push(`Paid by: ${r.createdBy}`);
+  lines.push(line("-", width));
+  lines.push("");
+  lines.push("");
+  lines.push(`Customer signature: ${"_".repeat(Math.max(10, width - 20))}`);
+  lines.push("");
+  lines.push(line("=", width));
+  return lines.join("\n");
+}
+
 export function renderCashierReceipt(payload, options = {}) {
   if (payload && payload.creditReceipt) return renderCreditReceipt(payload, options);
+  if (payload && payload.advancePayment) return renderAdvancePayment(payload, options);
   // Compact bill is the default; Shop settings → Receipt can switch back to the full layout.
   if (payload && payload.receipt && payload.receipt.compact !== false && options.layout !== "full") {
     return renderCompactCashierReceipt(payload, options);
@@ -594,6 +633,9 @@ export function renderCashierReceipt(payload, options = {}) {
     if (Number(pay.creditCents) > 0) {
       lines.push(receiptColumns("Credit", fmt(pay.creditCents), width));
     }
+    if (Number(pay.advanceCents) > 0) {
+      lines.push(receiptColumns("From advance", fmt(pay.advanceCents), width));
+    }
     lines.push(
       receiptColumns(
         String(pay.paymentStatus || "PAID"),
@@ -601,6 +643,9 @@ export function renderCashierReceipt(payload, options = {}) {
         width
       )
     );
+    if (Number(pay.advanceInCents) > 0) {
+      lines.push(receiptColumns("Extra kept as advance", fmt(pay.advanceInCents), width));
+    }
     lines.push(line("-", width));
   }
 
@@ -1031,8 +1076,10 @@ export function renderCompactCashierReceipt(payload, options = {}) {
       Number(pay.cashCents) > 0 ? `Cash ${fmt(pay.cashCents)}` : "",
       Number(pay.bankCents) > 0 ? `Bank ${fmt(pay.bankCents)}` : "",
       Number(pay.creditCents) > 0 ? `Credit ${fmt(pay.creditCents)}` : "",
+      Number(pay.advanceCents) > 0 ? `Advance ${fmt(pay.advanceCents)}` : "",
     ].filter(Boolean);
     for (const p of wrapParts([String(pay.paymentStatus || "PAID"), ...parts], width)) lines.push(p);
+    if (Number(pay.advanceInCents) > 0) lines.push(receiptColumns("Extra kept as advance", fmt(pay.advanceInCents), width));
   }
   if (riderSlip && hasMoney) {
     const collect = Math.max(0, Number(riderSlip.collectCents || 0));

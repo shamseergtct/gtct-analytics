@@ -1,3 +1,4 @@
+import { askPrint } from "./printAsk.js?v=2";
 /* Shared Monitor board: lane mapping + card/board render. No money writes. */
 import {
   appendOrderLineItem,
@@ -5,13 +6,13 @@ import {
   groupLinesBySplit,
 } from "./orderLineItems.js";
 import { openRiderAssign } from "./riderAssign.js?v=p2";
-import { openPaymentEdit } from "./paymentEdit.js?v=2";
-import { openPayCollect } from "./payCollect.js?v=2";
-import { openQuickAdd } from "./quickAdd.js?v=2";
+import { openPaymentEdit } from "./paymentEdit.js?v=pr1";
+import { openPayCollect } from "./payCollect.js?v=pr1";
+import { openQuickAdd } from "./quickAdd.js?v=pr1";
 import { openDiscount } from "./discount.js?v=2";
 import { openCallback } from "./callback.js?v=2";
 import { openDeliveredPayment } from "./deliveredPay.js?v=2";
-import { openCreditReceipt } from "./creditReceipt.js?v=3";
+import { openCreditReceipt } from "./creditReceipt.js?v=pr1";
 import { openVoidBill, canVoidOrder } from "./voidBill.js?v=1";
 
 /** Pending delivery older than this (minutes) shows red "late" age. */
@@ -591,6 +592,7 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
             const sid = globalThis.crypto?.randomUUID ? `dc_${crypto.randomUUID()}` : `dc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
             const res = await ctx.api(`/v1/orders/${encodeURIComponent(order.orderId)}/discount`, "POST", {
               submissionId: sid,
+              deferPrint: true,
               ...(d || { type: "" }),
             });
             if (!res.ok) {
@@ -600,6 +602,8 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
             const dlg = document.getElementById("board-detail-dialog");
             if (dlg?._reload) await dlg._reload();
             else await ctx.onRefresh();
+            const answer = await askPrint({ title: d ? "Discount saved" : "Discount removed", question: "Print the bill?" });
+            if (answer) await ctx.api(`/v1/orders/${encodeURIComponent(order.orderId)}/print-now`, "POST", { bill: true });
             return { ok: true };
           },
         });

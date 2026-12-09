@@ -712,6 +712,19 @@ export function createTestOrder(
           status: 400,
         });
       }
+      if (replacing) {
+        // Never take a bill below what is already paid / on credit (checked before saving).
+        const got = db
+          .prepare(`SELECT COALESCE(SUM(cash_cents + bank_cents + credit_cents + advance_cents), 0) AS n FROM order_payment_allocations WHERE shop_id = ? AND order_id = ?`)
+          .get(tenantId, orderId);
+        const legacy = db.prepare(`SELECT amount_cents FROM order_settlements WHERE shop_id = ? AND order_id = ?`).get(tenantId, orderId);
+        if (Number(got?.n || 0) + Number(legacy?.amount_cents || 0) > customerTotal) {
+          throw Object.assign(
+            new Error("The new total is less than what is already paid / on credit for this bill. Reduce the payment first (✏️ Edit payment), then remove the items."),
+            { status: 409, code: "TOTAL_BELOW_PAID" }
+          );
+        }
+      }
       if (input.customerTotalCents != null || input.totalCents != null) {
         const claimed = Number(
           input.customerTotalCents != null ? input.customerTotalCents : input.totalCents
@@ -834,16 +847,19 @@ export function createTestOrder(
         if (changed && !["admin", "cashier"].includes(role)) {
           throw Object.assign(new Error("Only a cashier or admin can give a discount."), { status: 403, code: "DISCOUNT_FORBIDDEN" });
         }
-        if (replacing && changed) {
-          // A discount may not take the bill below what is already paid / on credit.
+        if (replacing) {
+          // An edit (fewer items, lower price or a discount) may not take the bill
+          // below what is already paid / on credit — that breaks every list.
           const got = db
-            .prepare(`SELECT COALESCE(SUM(cash_cents + bank_cents + credit_cents), 0) AS n FROM order_payment_allocations WHERE shop_id = ? AND order_id = ?`)
+            .prepare(`SELECT COALESCE(SUM(cash_cents + bank_cents + credit_cents + advance_cents), 0) AS n FROM order_payment_allocations WHERE shop_id = ? AND order_id = ?`)
             .get(tenantId, orderId);
           const legacy = db.prepare(`SELECT amount_cents FROM order_settlements WHERE shop_id = ? AND order_id = ?`).get(tenantId, orderId);
           const taken = Number(got?.n || 0) + Number(legacy?.amount_cents || 0);
           if (taken > customerTotal) {
             throw Object.assign(
-              new Error("This bill is already paid. Use ✏️ Edit payment to reduce the payment first, then give the discount."),
+              new Error(changed
+                ? "This bill is already paid. Use ✏️ Edit payment to reduce the payment first, then give the discount."
+                : "The new total is less than what is already paid / on credit for this bill. Reduce the payment first (✏️ Edit payment), then remove the items."),
               { status: 409, code: "DISCOUNT_OVER_PAID" }
             );
           }
@@ -921,8 +937,19 @@ export function createTestOrder(
           .get(orderId);
         ticketRevision = Number(row?.n || 0) + 1;
       }
-      const printKitchen = input.printKitchen !== false;
-      const printCashier = input.printCashier !== false;
+      // Edited bill: save first, ask "Print?" after (POST /v1/orders/:id/print-now).
+      // Keep what the kitchen ticket needs (the changes) until then.
+      const deferPrint = Boolean(replacing && input.deferPrint);
+      if (deferPrint) {
+        saveEditPrintPlan(db, orderId, {
+          ticketRevision,
+          unmapped,
+          fulfillmentChanged: fulfillmentChangedForEdit(replacing, fulfillment),
+          previousLines,
+        });
+      }
+      const printKitchen = !deferPrint && input.printKitchen !== false;
+      const printCashier = !deferPrint && input.printCashier !== false;
       const jobs =
         printKitchen || printCashier
           ? enqueuePrintJobsForOrder(orderId, ticketRevision, config, {
@@ -1269,4 +1296,21 @@ export function clearTestOrders(tenantId, { role = "device", confirm = false } =
     remainingTestOrders: after.testCount,
     before,
   };
+}
+
+/** Kitchen-change ticket data kept from the last edit until the cashier answers "Print?". */
+const EDIT_PRINT_KEY = "gtct.edit_print_plan.v1:";
+function saveEditPrintPlan(db, orderId, plan) {
+  db.prepare(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+    .run(EDIT_PRINT_KEY + orderId, JSON.stringify({ ...plan, at: nowIso() }));
+}
+export function takeEditPrintPlan(db, orderId) {
+  const row = db.prepare(`SELECT value FROM meta WHERE key = ?`).get(EDIT_PRINT_KEY + orderId);
+  if (!row) return null;
+  db.prepare(`DELETE FROM meta WHERE key = ?`).run(EDIT_PRINT_KEY + orderId);
+  try {
+    return JSON.parse(row.value);
+  } catch {
+    return null;
+  }
 }

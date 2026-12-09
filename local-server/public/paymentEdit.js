@@ -1,3 +1,4 @@
+import { askPrint } from "./printAsk.js?v=2";
 /**
  * Edit payment dialog (Orders → Details → "✏️ Edit payment").
  * Change how a paid order was paid: Cash / Bank / Credit or a split.
@@ -195,13 +196,6 @@ export async function openPaymentEdit(opts) {
   reasonBox.append(chips, reasonInput);
   panel.append(reasonBox);
 
-  const printRow = el("label", "pe-print");
-  printRow.append(el("span", "", "Print corrected receipt"));
-  const printSw = el("input", "");
-  printSw.type = "checkbox";
-  printSw.setAttribute("role", "switch");
-  printRow.append(printSw);
-  panel.append(printRow);
 
   const error = el("p", "pe-error", "");
   error.setAttribute("role", "alert");
@@ -306,7 +300,7 @@ export async function openPaymentEdit(opts) {
       bankAccountId: a.BANK ? rows.BANK.select.value : undefined,
       creditCustomerId: a.CREDIT ? info.customerId : undefined,
       currencyCode: info.currencyCode,
-      printCashier: printSw.checked,
+      printCashier: false, // asked after saving
       submissionId: newSubmissionId(),
     });
     busy = false;
@@ -329,7 +323,11 @@ export async function openPaymentEdit(opts) {
     ok.type = "button";
     ok.addEventListener("click", () => dlg.close());
     panel.append(ok);
-    ok.focus();
+    const answer = await askPrint({ title: "Payment changed", question: "Print the corrected bill?" });
+    if (answer) {
+      const pr = await api(`/v1/orders/${encodeURIComponent(orderId)}/print-now`, "POST", { bill: true });
+      if (!pr.ok) panel.insertBefore(el("p", "pe-error", `Bill not printed: ${pr.json?.error || "printer problem"}`), ok);
+    }
     if (typeof opts.onDone === "function") await opts.onDone();
   });
 
