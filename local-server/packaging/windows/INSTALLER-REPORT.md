@@ -7,12 +7,12 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.39.exe` after build (from `4d58111`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.40.exe` after build (from `b3a7219`).
 
 Includes:
-- Remember me (staff) logins
-- TEST labels removed; product renamed to GTCT Restaurant POS
-- Quick sale, print prompt on order update, compact bill
+- Customer advance payments (keep / use / pay back)
+- Post-save Print? prompt and bill overpay health alert
+- Remember me (staff), GTCT Restaurant POS branding, compact bill
 - Installer choice: Main PC or Second PC (terminal)
 - Prior rider-request alerts, delivered payment, reports PIN, call-back tools
 
