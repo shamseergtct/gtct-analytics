@@ -7,13 +7,14 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.40.exe` after build (from `b3a7219`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.41.exe` after build (from `863f0fd`).
 
 Includes:
-- Customer advance payments (keep / use / pay back)
-- Post-save Print? prompt and bill overpay health alert
-- Remember me (staff), GTCT Restaurant POS branding, compact bill
-- Installer choice: Main PC or Second PC (terminal)
+- Lighter POS–cloud delivery bridge (inbox signal + caches)
+- Credit customer pick on walk-in / Pay & Collect; edit payment credit owner
+- Sales screen remembers last category on this PC
+- Day-close summary / files / Fill from POS / weekly encrypted backup
+- Customer advance payments, Remember me, Main PC or Second PC installer choice
 - Prior rider-request alerts, delivered payment, reports PIN, call-back tools
 
 ## First-run

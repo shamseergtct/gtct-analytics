@@ -11,7 +11,7 @@ SetCompressor /SOLID lzma
 !define PRODUCT_NAME "GTCT Restaurant POS"
 !define PRODUCT_NAME_FULL "GTCT Restaurant POS"
 !define PRODUCT_PUBLISHER "GTCT"
-!define PRODUCT_VERSION "0.1.40"
+!define PRODUCT_VERSION "0.1.41"
 !define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\GTCTRestaurantPilot.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\GTCTRestaurantPilot"
 !define HOST_TASK_NAME "GTCT Restaurant Host"
