@@ -1,6 +1,7 @@
 /* functions/index.js */
 const admin = require("firebase-admin");
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+const { onDocumentWritten } = require("firebase-functions/v2/firestore");
 const { defineString } = require("firebase-functions/params");
 
 admin.initializeApp();
@@ -20,6 +21,19 @@ const RESTAURANT_DELIVERY_ORDERS = "restaurant_delivery_orders";
 const crypto = require("crypto");
 const RESTAURANT_POS_CODES = "restaurant_pos_activation_codes";
 const RESTAURANT_POS_DEVICES = "restaurant_pos_devices";
+// One small doc per shop; its version goes up when something waits for the POS.
+const POS_INBOX = "pos_inbox";
+const POS_PENDING_FLAGS = [
+  "localClaimApplied",
+  "localStatusApplied",
+  "localPaymentApplied",
+  "localReleaseApplied",
+  "localUndoApplied",
+];
+// Per-instance memory: skip re-reading the same device / shift docs on every POS sync.
+const POS_CACHE_MS = 5 * 60 * 1000;
+const posDeviceCache = new Map(); // deviceId -> { keyHash, clientId, at }
+const posShiftCache = new Map(); // clientId -> { status, date, shiftId, lastSyncAt, at }
 const POS_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars, no 0/O/1/I
 const POS_CODE_LENGTH = 10;
 
@@ -49,18 +63,25 @@ async function verifyRestaurantPosDevice(deviceIdRaw, keyRaw) {
   if (!/^pos_[A-Za-z0-9_-]{8,40}$/.test(deviceId) || key.length < 32 || key.length > 128) {
     return null;
   }
+  const keyHash = sha256Hex(key);
+  const cached = posDeviceCache.get(deviceId);
+  if (cached && cached.keyHash === keyHash && Date.now() - cached.at < POS_CACHE_MS) {
+    // Checked within the last 5 minutes (a revoked POS stops within 5 minutes).
+    return { clientId: cached.clientId };
+  }
   const ref = db.collection(RESTAURANT_POS_DEVICES).doc(deviceId);
   const snap = await ref.get();
   if (!snap.exists) return null;
   const device = snap.data() || {};
   if (device.revokedAt || !device.keyHash || !device.clientId) return null;
-  const a = Buffer.from(sha256Hex(key), "hex");
+  const a = Buffer.from(keyHash, "hex");
   const b = Buffer.from(String(device.keyHash), "hex");
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   const now = Date.now();
   if (!device.lastSeenAt || now - Number(device.lastSeenAt) > 5 * 60 * 1000) {
     await ref.set({ lastSeenAt: now }, { merge: true });
   }
+  posDeviceCache.set(deviceId, { keyHash, clientId: String(device.clientId), at: now });
   return { clientId: String(device.clientId) };
 }
 
@@ -787,12 +808,31 @@ exports.restaurantDeliveryBridge = onRequest(
       const shiftDate = String(body.businessShift.businessDate || "").slice(0, 10);
       const shiftId = String(body.businessShift.shiftId || "").trim().slice(0, 80);
       const settingsRef = db.collection("client_settings").doc(clientId);
+      // Same shift as a few minutes ago on this instance: skip re-reading the
+      // settings and the operations shift (only the once-a-minute "last sync" write).
+      const cachedShift = posShiftCache.get(clientId);
+      const shiftCacheFresh =
+        cachedShift &&
+        now - cachedShift.at < POS_CACHE_MS &&
+        cachedShift.status === shiftStatus &&
+        (shiftStatus !== "OPEN" ||
+          (cachedShift.date === shiftDate && cachedShift.shiftId === shiftId));
       if (
+        shiftStatus === "OPEN" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(shiftDate) &&
+        shiftCacheFresh
+      ) {
+        if (now - Number(cachedShift.lastSyncAt || 0) >= 60000) {
+          await settingsRef.set({ restaurantPosLastSyncAt: now }, { merge: true });
+          cachedShift.lastSyncAt = now;
+        }
+      } else if (
         shiftStatus === "OPEN" &&
         /^\d{4}-\d{2}-\d{2}$/.test(shiftDate)
       ) {
         const existing = await settingsRef.get();
         const prev = existing.exists ? existing.data() || {} : {};
+        let lastSyncAt = Number(prev.restaurantPosLastSyncAt || 0);
         if (
           prev.restaurantPosBusinessDate !== shiftDate ||
           prev.restaurantPosShiftStatus !== "OPEN" ||
@@ -808,9 +848,11 @@ exports.restaurantDeliveryBridge = onRequest(
             },
             { merge: true }
           );
-        } else if (now - Number(prev.restaurantPosLastSyncAt || 0) >= 60000) {
+          lastSyncAt = now;
+        } else if (now - lastSyncAt >= 60000) {
           // "Updated from shop" on the rider app (at most one write a minute).
           await settingsRef.set({ restaurantPosLastSyncAt: now }, { merge: true });
+          lastSyncAt = now;
         }
         const opsId = String(prev.operationsShiftId || "").trim();
         if (opsId) {
@@ -832,7 +874,8 @@ exports.restaurantDeliveryBridge = onRequest(
             );
           }
         }
-      } else if (shiftStatus === "CLOSED") {
+        posShiftCache.set(clientId, { status: "OPEN", date: shiftDate, shiftId, lastSyncAt, at: now });
+      } else if (shiftStatus === "CLOSED" && !shiftCacheFresh) {
         const existing = await settingsRef.get();
         const prev = existing.exists ? existing.data() || {} : {};
         if (prev.restaurantPosShiftStatus !== "CLOSED") {
@@ -844,6 +887,7 @@ exports.restaurantDeliveryBridge = onRequest(
             { merge: true }
           );
         }
+        posShiftCache.set(clientId, { status: "CLOSED", at: now });
       }
     }
 
@@ -1365,13 +1409,26 @@ exports.restaurantDeliveryBridge = onRequest(
         .where(field, "==", false)
         .limit(200)
         .get();
-    const pendingSnaps = await Promise.all([
-      pendingQuery("localClaimApplied"),
-      pendingQuery("localStatusApplied"),
-      pendingQuery("localPaymentApplied"),
-      pendingQuery("localReleaseApplied"),
-      pendingQuery("localUndoApplied"),
-    ]);
+    // Inbox: a newer POS sends the inbox version it last saw with nothing waiting.
+    // Unchanged version = nothing new for this shop, so the five searches are skipped
+    // (1 read instead of 5+). Older POS builds don't send "inbox" and work as before.
+    const wantsInbox = body.inbox === true;
+    let inboxVersion = null;
+    let inboxSkipped = false;
+    if (wantsInbox) {
+      const inboxSnap = await db.collection(POS_INBOX).doc(clientId).get();
+      inboxVersion = inboxSnap.exists ? Number(inboxSnap.data()?.version || 0) : 0;
+      inboxSkipped = Number.isInteger(body.inboxSeen) && body.inboxSeen === inboxVersion;
+    }
+    const pendingSnaps = inboxSkipped
+      ? []
+      : await Promise.all([
+          pendingQuery("localClaimApplied"),
+          pendingQuery("localStatusApplied"),
+          pendingQuery("localPaymentApplied"),
+          pendingQuery("localReleaseApplied"),
+          pendingQuery("localUndoApplied"),
+        ]);
     const clientOrderMap = new Map();
     for (const snap of pendingSnaps) {
       for (const docSnap of snap.docs) {
@@ -1520,9 +1577,38 @@ exports.restaurantDeliveryBridge = onRequest(
       undoDecided,
       riders,
       poolStats,
+      // Only "clean" when nothing was waiting: the POS may then skip next time.
+      ...(wantsInbox
+        ? { inboxVersion: clientOrders.length === 0 ? inboxVersion : null, inboxSkipped }
+        : {}),
       // This cloud understands "posOnHold" (order taken back on the POS).
       features: { posOnHold: true },
     });
+  }
+);
+
+/**
+ * Raise the shop's inbox version when an order gets something new for the POS
+ * (a flag turns false: rider accept, status, payment, release or undo request).
+ * Works for every writer (rider app, Analytics, bridge) without changing them.
+ */
+exports.restaurantPosInboxSignal = onDocumentWritten(
+  { document: `${RESTAURANT_DELIVERY_ORDERS}/{orderId}`, region: "asia-south1" },
+  async (event) => {
+    const after = event.data?.after?.exists ? event.data.after.data() || {} : null;
+    if (!after) return;
+    const before = event.data?.before?.exists ? event.data.before.data() || {} : {};
+    const clientId = String(after.clientId || "").trim();
+    if (!clientId) return;
+    const newlyPending = POS_PENDING_FLAGS.some((f) => after[f] === false && before[f] !== false);
+    if (!newlyPending) return;
+    await db
+      .collection(POS_INBOX)
+      .doc(clientId)
+      .set(
+        { version: admin.firestore.FieldValue.increment(1), updatedAt: Date.now() },
+        { merge: true }
+      );
   }
 );
 

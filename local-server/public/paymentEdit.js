@@ -1,4 +1,5 @@
 import { askPrint } from "./printAsk.js?v=2";
+import { createCreditPicker } from "./creditPick.js?v=1";
 /**
  * Edit payment dialog (Orders → Details → "✏️ Edit payment").
  * Change how a paid order was paid: Cash / Bank / Credit or a split.
@@ -120,6 +121,10 @@ export async function openPaymentEdit(opts) {
   }
 
   // ---- new payment ----
+  // Credit goes to the order's customer; a walk-in bill picks one (or keeps its current one).
+  let creditCustomer = info.customerId
+    ? { customerId: info.customerId, name: info.customerName || "" }
+    : info.creditCustomer || null;
   const form = el("div", "pe-form");
   form.append(el("p", "pe-label", "New payment"));
   const quick = el("div", "pe-quick");
@@ -132,10 +137,6 @@ export async function openPaymentEdit(opts) {
       for (const k of methods) rows[k].input.value = k === m ? (info.recordedCents / factor).toFixed(decimals) : "";
       paint();
     });
-    if (m === "CREDIT" && !info.customerId) {
-      b.disabled = true;
-      b.title = "This order has no customer. Add a customer in Sales to use credit.";
-    }
     quick.append(b);
   }
   form.append(quick);
@@ -148,10 +149,6 @@ export async function openPaymentEdit(opts) {
     input.autocomplete = "off";
     input.placeholder = (0).toFixed(decimals);
     input.setAttribute("aria-label", `${METHOD_LABEL[m]} amount`);
-    if (m === "CREDIT" && !info.customerId) {
-      input.disabled = true;
-      input.placeholder = "no customer";
-    }
     input.addEventListener("input", () => paint());
     row.append(input);
     rows[m] = { row, input };
@@ -170,7 +167,19 @@ export async function openPaymentEdit(opts) {
       form.append(bankRow);
     }
   }
-  if (info.customerId) form.append(el("p", "pe-hint", `Credit goes to ${info.customerName || "this order's customer"}.`));
+  const creditHint = el("p", "pe-hint", "");
+  form.append(creditHint);
+  const picker = info.customerId
+    ? null
+    : createCreditPicker({
+        api,
+        initial: creditCustomer,
+        onChange: (c) => {
+          creditCustomer = c;
+          paint();
+        },
+      });
+  if (picker) form.append(picker.node);
   const left = el("p", "pe-left", "");
   form.append(left);
   panel.append(form);
@@ -226,7 +235,7 @@ export async function openPaymentEdit(opts) {
     return {
       CASH: toCents(rows.CASH.input.value),
       BANK: toCents(rows.BANK.input.value),
-      CREDIT: info.customerId ? toCents(rows.CREDIT.input.value) : 0,
+      CREDIT: toCents(rows.CREDIT.input.value),
     };
   }
   function newParts(a) {
@@ -236,7 +245,7 @@ export async function openPaymentEdit(opts) {
       const opt = rows.BANK.select.selectedOptions[0];
       out.push({ method: "BANK", cents: a.BANK, bank: opt && opt.value ? opt.textContent.split(" · ")[0] : "" });
     }
-    if (a.CREDIT) out.push({ method: "CREDIT", cents: a.CREDIT, customer: info.customerName || "" });
+    if (a.CREDIT) out.push({ method: "CREDIT", cents: a.CREDIT, customer: creditCustomer?.name || "" });
     return out;
   }
   function problem() {
@@ -245,9 +254,12 @@ export async function openPaymentEdit(opts) {
     const total = a.CASH + a.BANK + a.CREDIT;
     if (total !== info.recordedCents) return "";
     if (a.BANK && !rows.BANK.select.value) return "Select a bank account.";
+    if (a.CREDIT && !creditCustomer) return "Select a customer for the credit.";
     const same = JSON.stringify(newParts(a).map((p) => [p.method, p.cents])) ===
       JSON.stringify((info.current || []).map((p) => [p.method, p.cents]));
-    if (same && !(a.BANK && (info.current || []).some((p) => p.method === "BANK"))) return "This is the same as the current payment.";
+    const newCreditOwner =
+      a.CREDIT && !info.customerId && creditCustomer?.customerId !== (info.creditCustomer?.customerId || "");
+    if (same && !newCreditOwner && !(a.BANK && (info.current || []).some((p) => p.method === "BANK"))) return "This is the same as the current payment.";
     if (reasonInput.value.trim().length < 3) return "Write or pick a reason.";
     return "";
   }
@@ -256,6 +268,10 @@ export async function openPaymentEdit(opts) {
     const total = [a.CASH, a.BANK, a.CREDIT].reduce((n, v) => n + (Number.isNaN(v) ? 0 : v), 0);
     const diff = info.recordedCents - total;
     rows.BANK.bankRow.hidden = !a.BANK;
+    const wantsCredit = Boolean(a.CREDIT) && !Number.isNaN(a.CREDIT);
+    if (picker) picker.node.hidden = !wantsCredit;
+    creditHint.hidden = !wantsCredit || !creditCustomer;
+    creditHint.textContent = creditCustomer ? `Credit goes to ${creditCustomer.name || "this customer"}.` : "";
     left.textContent = diff === 0 ? `✓ ${fmt(total)} — matches` : diff > 0 ? `Still to place: ${fmt(diff)}` : `Too much by ${fmt(-diff)}`;
     left.classList.toggle("is-ok", diff === 0);
     const p = diff === 0 ? problem() : "";
@@ -274,8 +290,7 @@ export async function openPaymentEdit(opts) {
       cancel.textContent = "Cancel";
     }
     for (const el2 of [...form.querySelectorAll("input, select, button"), reasonInput, ...chips.querySelectorAll("button")]) {
-      el2.disabled = busy || confirming || (el2 === rows.CREDIT.input && !info.customerId) ||
-        (el2.classList.contains("pe-quick-btn") && el2.textContent === "All credit" && !info.customerId);
+      el2.disabled = busy || confirming;
     }
   }
 
@@ -298,7 +313,7 @@ export async function openPaymentEdit(opts) {
       bankCents: a.BANK,
       creditCents: a.CREDIT,
       bankAccountId: a.BANK ? rows.BANK.select.value : undefined,
-      creditCustomerId: a.CREDIT ? info.customerId : undefined,
+      creditCustomerId: a.CREDIT ? creditCustomer?.customerId : undefined,
       currencyCode: info.currencyCode,
       printCashier: false, // asked after saving
       submissionId: newSubmissionId(),

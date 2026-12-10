@@ -251,6 +251,12 @@ export async function openQuickAdd(opts) {
       panel.append(el("p", "qa-balance", `Balance to pay: ${fmt(balance)}`));
       const pay = el("a", "btn primary pe-full", `Take payment ${fmt(balance)}`);
       pay.href = `/?payOrder=${encodeURIComponent(order.orderId)}`;
+      pay.addEventListener("click", (e) => {
+        if (typeof window.gtctOpenTakePayment !== "function") return;
+        e.preventDefault();
+        dlg.close();
+        void window.gtctOpenTakePayment(order.orderId);
+      });
       panel.append(pay);
     }
     const ok = el("button", `btn ${partly && balance > 0 ? "ghost" : "primary"} pe-full`, "Done");

@@ -131,3 +131,11 @@
 .cb-choice input { margin-top: 3px; }
 .cb-choice-body { display: grid; gap: 2px; }
 .cb-choice-body span { font-size: .85rem; color: #5b6b7c; }
+/* Pay + Collected: pick a credit customer for a walk-in order */
+.pc-credit-pick { display: grid; gap: 0.45rem; }
+.pc-credit-pick[hidden], .pc-credit-pick [hidden] { display: none !important; }
+.pc-credit-pick .pe-amount { max-width: none; text-align: left; font-weight: 600; }
+.pc-credit-selected { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.7rem; border: 2px solid #0c447c; border-radius: 10px; background: #e6f1fb; color: #0c447c; font-weight: 700; }
+.pc-credit-results { display: grid; gap: 0.3rem; max-height: 12rem; overflow: auto; }
+.pc-credit-hit { justify-content: flex-start; text-align: left; min-height: 40px; }
+.pc-credit-new { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.4rem; }

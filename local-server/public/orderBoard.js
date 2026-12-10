@@ -688,6 +688,13 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
   if (canPay) {
     const payBtn = node("a", "btn ghost board-detail-pay", "Take payment");
     payBtn.href = `/?payOrder=${encodeURIComponent(order.orderId)}`;
+    payBtn.addEventListener("click", (e) => {
+      // On the sales page: open the payment window here instead of reloading the page.
+      if (typeof window.gtctOpenTakePayment !== "function") return;
+      e.preventDefault();
+      document.getElementById("board-detail-dialog")?.close();
+      void window.gtctOpenTakePayment(order.orderId);
+    });
     foot.append(payBtn);
   }
   // Status in Details: Mark collected / Ready (same rules as the card), and

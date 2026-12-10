@@ -582,6 +582,18 @@ let cloudHoldSupported = false;
 // The shop's app riders are sent now and then so the cloud returns their commission.
 const RIDER_IDS_EVERY_MS = 5 * 60 * 1000;
 let lastRiderIdsAt = 0;
+/** Cloud inbox version last seen with nothing waiting (null = always do a full check). */
+let inboxSeen = null;
+let inboxFullAt = 0;
+/** Shift (open date / closed) last confirmed by the cloud: a change is sent at once. */
+let lastSentShiftKey = "";
+/** A full check at least every 5 minutes, whatever the inbox says (safety net). */
+const INBOX_FULL_EVERY_MS = 5 * 60 * 1000;
+/** Cloud checks: open delivery orders = busy interval; shift open, none open = 60 s; shift closed = 5 min. */
+const BRIDGE_QUIET_MS = 60 * 1000;
+const BRIDGE_CLOSED_MS = 5 * 60 * 1000;
+/** Local look for something to send (a new or changed delivery order goes out at once). */
+const BRIDGE_LOCAL_TICK_MS = 3000;
 // Rider day totals: one "rev" per content, so the rider app can tell the newest copy.
 const riderDayRevs = new Map();
 
@@ -992,7 +1004,7 @@ function applyPayment(shopId, row) {
  * One sync tick: publish available pool + apply remote accepts/status/payment.
  * Safe no-op when bridge is disabled or not configured.
  */
-export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
+export async function syncCloudDeliveryBridge(shopId, envConfig = {}, opts = {}) {
   const cfg = bridgeConfig(shopId, envConfig);
   if (!cfg.enabled) {
     return { skipped: true, reason: "disabled" };
@@ -1095,15 +1107,39 @@ export async function syncCloudDeliveryBridge(shopId, envConfig = {}) {
       riderIds = null;
     }
   }
+  // Background "is there anything to send?" look: nothing new locally and the cloud
+  // check is not due yet, so no cloud call this time.
+  const shiftKey = `${businessShift.status}|${businessShift.businessDate || ""}|${businessShift.shiftId || ""}`;
+  if (
+    opts.onlyIfOutgoing &&
+    !publishOrders.length &&
+    !releaseDecisions.length &&
+    !undoDecisions.length &&
+    shiftKey === lastSentShiftKey
+  ) {
+    if (buildVersion && !publishBacklog) lastPublishedVersion = buildVersion;
+    return { skipped: false, idle: true };
+  }
+  const sendInboxSeen = inboxSeen !== null && Date.now() - inboxFullAt < INBOX_FULL_EVERY_MS;
   const response = await postBridge(cfg.url, cfg, {
     clientId: cfg.clientId,
     publishOrders,
     businessShift,
+    inbox: true,
+    ...(sendInboxSeen ? { inboxSeen } : {}),
     ...(riderIds && riderIds.length ? { riderIds } : {}),
     ...(releaseDecisions.length ? { releaseDecisions } : {}),
     ...(undoDecisions.length ? { undoDecisions } : {}),
   });
   if (riderIds) lastRiderIdsAt = Date.now();
+  lastSentShiftKey = shiftKey;
+  // Clean reply (nothing waiting) → next time the cloud may skip its searches.
+  if (Number.isInteger(response?.inboxVersion)) {
+    inboxSeen = response.inboxVersion;
+    if (!response.inboxSkipped) inboxFullAt = Date.now();
+  } else {
+    inboxSeen = null;
+  }
   const holdNow = response?.features?.posOnHold === true;
   if (holdNow !== cloudHoldSupported) {
     cloudHoldSupported = holdNow;
@@ -1376,16 +1412,47 @@ function noteBridgeFailure() {
   return delayMs;
 }
 
+/** How often to ask the cloud now (busy while any delivery order is unfinished). */
+function bridgeCloudIntervalMs(shopId, busyMs) {
+  try {
+    const active = getBusinessShift(shopId).active;
+    if (!active) return BRIDGE_CLOSED_MS;
+    const day = String(active.businessDate || "").slice(0, 10);
+    const open = getDb()
+      .prepare(
+        `SELECT 1 FROM orders o
+          WHERE o.tenant_id = ? AND o.is_test = 1 AND o.status = 'OPEN'
+            AND o.fulfillment_behavior = 'DELIVERY'
+            AND COALESCE(o.business_date, substr(o.created_at, 1, 10)) >= date(?, '-1 day')
+            AND NOT EXISTS (
+              SELECT 1 FROM delivery_order_lifecycle l
+               WHERE l.shop_id = o.tenant_id AND l.order_id = o.order_id
+                 AND l.status IN ('DELIVERED', 'CANCELLED')
+            )
+          LIMIT 1`
+      )
+      .get(shopId, day);
+    return open ? busyMs : BRIDGE_QUIET_MS;
+  } catch {
+    return busyMs;
+  }
+}
+
 export function startCloudDeliveryBridgeLoop(config) {
   const shopId = config.testTenantId;
+  const busyMs = Number(process.env.GTCT_CLOUD_BRIDGE_INTERVAL_MS || 8000);
   let timer = null;
   let busy = false;
+  let lastCloudAt = 0;
   const tick = async () => {
     if (busy) return;
     if (Date.now() < bridgePauseUntilMs) return;
     busy = true;
     try {
-      const result = await syncCloudDeliveryBridge(shopId, config);
+      const due = Date.now() - lastCloudAt >= bridgeCloudIntervalMs(shopId, busyMs);
+      const result = await syncCloudDeliveryBridge(shopId, config, { onlyIfOutgoing: !due });
+      if (result.idle) return;
+      lastCloudAt = Date.now();
       if (result.skipped) {
         // Disabled / not configured — stay quiet, no backoff noise.
         bridgeHealth.configured = false;
@@ -1402,6 +1469,7 @@ export function startCloudDeliveryBridgeLoop(config) {
         log.info("cloud delivery bridge sync", result);
       }
     } catch (err) {
+      lastCloudAt = Date.now();
       const nextRetryMs = noteBridgeFailure();
       bridgeHealth.configured = true;
       if (!bridgeHealth.failingSince) bridgeHealth.failingSince = new Date().toISOString();
@@ -1417,7 +1485,7 @@ export function startCloudDeliveryBridgeLoop(config) {
   };
   timer = setInterval(() => {
     void tick();
-  }, Number(process.env.GTCT_CLOUD_BRIDGE_INTERVAL_MS || 8000));
+  }, Math.min(BRIDGE_LOCAL_TICK_MS, busyMs));
   void tick();
   return {
     stop() {

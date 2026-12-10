@@ -44,3 +44,11 @@
 .qf-scan-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 2147483000; background: #b42318; color: #fff; font-weight: 800; padding: 12px 18px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
 .qf-scan-toast.is-ok { background: #067647; }
 .qf-scan-toast[hidden] { display: none; }
+/* Pay + Collected: pick a credit customer for a walk-in order */
+.pc-credit-pick { display: grid; gap: 0.45rem; }
+.pc-credit-pick[hidden], .pc-credit-pick [hidden] { display: none !important; }
+.pc-credit-pick .pe-amount { max-width: none; text-align: left; font-weight: 600; }
+.pc-credit-selected { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.55rem 0.7rem; border: 2px solid #0c447c; border-radius: 10px; background: #e6f1fb; color: #0c447c; font-weight: 700; }
+.pc-credit-results { display: grid; gap: 0.3rem; max-height: 12rem; overflow: auto; }
+.pc-credit-hit { justify-content: flex-start; text-align: left; min-height: 40px; }
+.pc-credit-new { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.4rem; }

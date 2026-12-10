@@ -14,6 +14,7 @@ import { getDb } from "../db/db.js";
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { recordAudit } from "./audit.js";
+import { formatCustomerCode } from "./customers.js";
 import { readAllocationSummary, recordPaymentAllocation } from "./paymentAllocations.js";
 import { enqueueCashierReceiptAfterPayment } from "./printQueue.js";
 import { log } from "../util/logger.js";
@@ -116,6 +117,25 @@ function staffName(db, userId) {
   }
 }
 
+function creditOwnerOf(db, shopId, orderId) {
+  try {
+    const c = db
+      .prepare(
+        `SELECT c.customer_id, c.name, c.phone, c.customer_no
+           FROM order_payment_allocations a
+           JOIN shop_customers c ON c.customer_id = a.credit_customer_id AND c.shop_id = a.shop_id
+          WHERE a.shop_id = ? AND a.order_id = ? AND a.credit_cents > 0
+          ORDER BY a.created_at, a.allocation_id LIMIT 1`
+      )
+      .get(shopId, orderId);
+    return c
+      ? { customerId: c.customer_id, name: c.name || "", phone: c.phone || "", customerCode: formatCustomerCode(c.customer_no) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getPaymentEditInfo(shopId, orderId) {
   const db = getDb();
   const order = db.prepare(`SELECT * FROM orders WHERE order_id = ? AND tenant_id = ?`).get(orderId, shopId);
@@ -160,6 +180,8 @@ export function getPaymentEditInfo(shopId, orderId) {
     currencyDecimals: Number(order.currency_decimals != null ? order.currency_decimals : 3),
     customerId: order.customer_id || "",
     customerName: order.customer_name || "",
+    // Walk-in bill already on someone's credit: that customer (changeable in Edit payment).
+    creditCustomer: creditOwnerOf(db, shopId, orderId),
     current: describe(live),
     currentBy: staffName(db, lastAt?.by),
     currentAt: lastAt?.at || "",

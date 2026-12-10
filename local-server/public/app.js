@@ -76,7 +76,7 @@ const state = {
   menu: [],
   stations: [],
   printers: [],
-  category: "ALL",
+  category: readLastCategory(),
   subcategory: "ALL",
   categories: [],
   subcategories: [],
@@ -2097,12 +2097,33 @@ function sortBySetupOrder(names, list, extra) {
     .map((x) => x.name);
 }
 
+/** Sales screen opens on the category last picked on this PC (kept across refresh). */
+function readLastCategory() {
+  try {
+    return localStorage.getItem("gtct.sales.lastCategory") || "ALL";
+  } catch {
+    return "ALL";
+  }
+}
+function saveLastCategory(cat) {
+  try {
+    localStorage.setItem("gtct.sales.lastCategory", cat);
+  } catch {
+    /* storage off: just not remembered */
+  }
+}
+
 function renderCategories() {
   ensureStockModeControl();
   const cats = [
     "ALL",
     ...sortBySetupOrder([...new Set(state.menu.map(categoryForItem))], state.categories),
   ];
+  // Remembered category no longer on the menu (renamed / emptied): show All.
+  if (state.menu.length && !cats.includes(state.category)) {
+    state.category = "ALL";
+    state.subcategory = "ALL";
+  }
   const counts = new Map([["ALL", 0]]);
   for (const item of state.menu) {
     if (!item.is_active) continue;
@@ -2133,6 +2154,7 @@ function renderCategories() {
       clearMenuSearch(false);
       state.category = cat;
       state.subcategory = "ALL";
+      saveLastCategory(cat);
       renderCategories();
       renderSubcategories();
       renderMenu();
@@ -9214,6 +9236,9 @@ async function openTakePayment(orderId, { fromPending = false, returnTo = "" } =
   renderPayment(res.json);
   resetEntryMode("CASH");
 }
+
+// Order Details on this page open the payment window in place (no page reload).
+window.gtctOpenTakePayment = (orderId) => openTakePayment(orderId);
 
 function leavePaymentDialog({ toast = "" } = {}) {
   const fromPending = state.payment.fromPending;

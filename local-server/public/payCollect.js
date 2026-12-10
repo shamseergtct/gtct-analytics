@@ -1,3 +1,4 @@
+import { createCreditPicker } from "./creditPick.js?v=1";
 import { askPrint } from "./printAsk.js?v=2";
 /**
  * "💰 Pay + Collected": take the full payment and mark a takeaway / counter /
@@ -104,6 +105,10 @@ export async function openPayCollect(opts) {
     (a) => a.accountType === "OPERATIONAL" && a.isActive
   );
   const customerId = order.customerId || "";
+  // Credit customer: the order's own, or one picked here (walk-in order on credit).
+  let creditCustomer = customerId
+    ? { customerId, name: order.customerName || "", phone: order.customerPhone || "", customerCode: order.customerCode || "" }
+    : null;
 
   panel.replaceChildren();
   const head = el("header", "pe-head");
@@ -135,11 +140,6 @@ export async function openPayCollect(opts) {
     r.name = "pc-method";
     r.value = value;
     if (value === "CASH") r.checked = true;
-    if (value === "CREDIT" && !customerId) {
-      r.disabled = true;
-      lab.title = "No customer on this order";
-      lab.classList.add("is-off");
-    }
     r.addEventListener("change", () => paint());
     lab.append(r, el("span", "", text));
     methods.append(lab);
@@ -164,8 +164,17 @@ export async function openPayCollect(opts) {
   if (accounts.length === 1) select.value = accounts[0].accountId;
   select.addEventListener("change", () => paint());
   bankRow.append(select);
-  const creditNote = el("p", "pe-hint", `Goes on ${order.customerName || "the customer"}'s credit.`);
-  panel.append(cashRow, change, bankRow, creditNote);
+  const creditNote = el("p", "pe-hint", "");
+  // No customer on the order: pick or add one for the credit.
+  const picker = createCreditPicker({
+    api,
+    onChange: (c) => {
+      creditCustomer = c;
+      paint();
+    },
+  });
+  const pick = picker.node;
+  panel.append(cashRow, change, bankRow, creditNote, pick);
 
 
   const error = el("p", "pe-error", "");
@@ -197,7 +206,10 @@ export async function openPayCollect(opts) {
     cashRow.hidden = m !== "CASH";
     change.hidden = m !== "CASH";
     bankRow.hidden = m !== "BANK";
-    creditNote.hidden = m !== "CREDIT";
+    creditNote.hidden = m !== "CREDIT" || !creditCustomer;
+    creditNote.textContent = creditCustomer ? `Goes on ${creditCustomer.name || "the customer"}'s credit.` : "";
+    // The order's own customer is fixed; a picked one can be changed.
+    pick.hidden = m !== "CREDIT" || Boolean(customerId);
     let ok = true;
     if (m === "CASH") {
       const g = givenCents();
@@ -212,6 +224,7 @@ export async function openPayCollect(opts) {
       change.classList.toggle("is-ok", ok && g != null);
     }
     if (m === "BANK" && !select.value) ok = false;
+    if (m === "CREDIT" && !creditCustomer) ok = false;
     go.disabled = busy || !ok;
     go.textContent = busy ? "Saving…" : `Pay ${fmt(due)} + Collected`;
   }
@@ -229,7 +242,8 @@ export async function openPayCollect(opts) {
       if (answer === "cancel") return;
       if (answer === "pick") {
         dlg.close();
-        location.assign(`/?payOrder=${encodeURIComponent(order.orderId)}`);
+        if (typeof window.gtctOpenTakePayment === "function") void window.gtctOpenTakePayment(order.orderId);
+        else location.assign(`/?payOrder=${encodeURIComponent(order.orderId)}`);
         return;
       }
       if (answer === "advance") advanceIn = g0 - due;
@@ -253,7 +267,7 @@ export async function openPayCollect(opts) {
       bankCents: m === "BANK" ? due : 0,
       creditCents: m === "CREDIT" ? due : 0,
       bankAccountId: m === "BANK" ? select.value : undefined,
-      creditCustomerId: m === "CREDIT" ? customerId : undefined,
+      creditCustomerId: m === "CREDIT" ? creditCustomer?.customerId : undefined,
       advanceInCashCents: advanceIn || undefined,
       advanceInCustomerId: advanceIn ? customerId : undefined,
       currencyCode: view.currencyCode,
@@ -297,10 +311,39 @@ export async function openPayCollect(opts) {
     panel.append(ok);
     // Saved: now ask about the bill (nothing pre-selected).
     const answer = await askPrint({ title: `${order.orderNumber || "Order"} paid`, question: "Print the bill?" });
+    let warned = Boolean(collectedMsg || printWarn);
     if (answer) {
       const pr = await api(`/v1/orders/${encodeURIComponent(order.orderId)}/print-now`, "POST", { bill: true });
-      if (!pr.ok) panel.insertBefore(el("p", "pe-error", `Bill not printed: ${pr.json?.error || "printer problem"}`), ok);
+      if (!pr.ok) {
+        warned = true;
+        panel.insertBefore(el("p", "pe-error", `Bill not printed: ${pr.json?.error || "printer problem"}`), ok);
+      }
+    }
+    // All fine: close by itself (no "Done" tap) and leave a short note on screen.
+    // A problem keeps the window open with "Done" so it is read.
+    if (!warned) {
+      dlg.close();
+      showPaidToast(`✓ Paid + Collected · ${fmt(due)} by ${{ CASH: "Cash", BANK: "Bank", CREDIT: "Credit" }[m]}${changeText}`);
     }
     if (typeof opts.onDone === "function") await opts.onDone();
   });
+}
+
+function showPaidToast(text) {
+  let t = document.getElementById("pc-paid-toast");
+  if (!t) {
+    t = document.createElement("div");
+    t.id = "pc-paid-toast";
+    t.setAttribute("role", "status");
+    t.style.cssText =
+      "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9999;background:#1f6f43;color:#fff;" +
+      "font-weight:700;font-size:1.05rem;padding:0.8rem 1.2rem;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.25);";
+    document.body.append(t);
+  }
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => {
+    t.hidden = true;
+  }, 3500);
 }
