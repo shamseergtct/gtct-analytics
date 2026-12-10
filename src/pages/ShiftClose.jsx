@@ -29,6 +29,8 @@ import { useExternalSalesTotals } from "../hooks/useExternalSalesTotals.js";
 import { useEstimatedLiquidity } from "../hooks/useEstimatedBankBalance.js";
 import { formatIsoDate } from "../utils/dateFormat.js";
 import { useMoney } from "../hooks/useMoney.js";
+import PosDayFill from "../components/restaurant/PosDayFill.jsx";
+import { rememberPosLinks } from "../utils/posDayLinks.js";
 import {
   formatMoney,
   formatMoneyLocale,
@@ -1496,6 +1498,8 @@ export default function ShiftClose() {
           bankEntries: normalizedBankEntries,
         },
       });
+      // Remember which party / bank each POS line was (only lines filled from the POS).
+      void rememberPosLinks(activeClientId, { cash: cashEntries, bank: bankEntries, credit: creditEntries });
       setMessage("Z-report saved. Shift remains open.");
       setClosingCashCounted("0");
       setZReport({
@@ -1699,6 +1703,19 @@ export default function ShiftClose() {
             cashTotal={liveCashTotal}
             bankTotal={liveBankTotal}
             creditTotal={liveCreditTotal}
+          />
+
+          <PosDayFill
+            clientId={activeClientId}
+            businessDate={currentBusinessDate}
+            parties={customerParties}
+            bankAccounts={bankAccounts}
+            onFill={({ cash, bank, credit }) => {
+              setCashEntries(cash.length ? cash : [createCashEntry()]);
+              setBankEntries(bank.length ? bank : [createBankEntry()]);
+              setCreditEntries(credit.length ? credit : [createCreditEntry()]);
+              setShowZSalesBreakdown(true);
+            }}
           />
 
           <section className="mt-5 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/40">

@@ -25,6 +25,7 @@ import PaymentReceiptEntry from "./pages/PaymentReceiptEntry";
 import InternalTransferEntry from "./pages/InternalTransferEntry";
 import BankAccounts from "./pages/BankAccounts";
 import EndOfDay from "./pages/EndOfDay";
+import PosDayDetails from "./pages/PosDayDetails.jsx";
 import Help from "./pages/Help";
 
 
@@ -286,6 +287,14 @@ export default function App() {
           element={
             <RoleRoute allow={["admin", "shop_admin", "super_admin", "partner"]}>
               <EndOfDay />
+            </RoleRoute>
+          }
+        />
+        <Route
+          path="/reports/pos-day"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin", "partner"]}>
+              <PosDayDetails />
             </RoleRoute>
           }
         />

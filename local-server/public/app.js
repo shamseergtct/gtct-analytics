@@ -1,4 +1,5 @@
 import { askPrint } from "./printAsk.js?v=2";
+import { openAnalyticsSend } from "./analyticsSend.js?v=1";
 import {
   createMoneyFormatter,
   estimateDeliveryFeeTax,
@@ -876,6 +877,8 @@ async function loadBusinessShift() {
   if (openBtn) openBtn.hidden = !(canShift && !active);
   if (closeBtn) closeBtn.hidden = !(canShift && active);
   if (changeBtn) changeBtn.hidden = !(canShift && active);
+  const sendBtn = $("shift-analytics-btn");
+  if (sendBtn) sendBtn.hidden = !isAdmin;
 }
 
 function localTimeValue(date = new Date()) {
@@ -10345,6 +10348,10 @@ function bindUi() {
   $("shift-change-btn")?.addEventListener("click", () => openShiftDialog("change"));
   $("shift-close-btn")?.addEventListener("click", () => {
     void closeBusinessShiftFlow();
+  });
+  $("shift-analytics-btn")?.addEventListener("click", () => {
+    closeShiftMenu();
+    void openAnalyticsSend({ api, activeBusinessDate: state.activeShift?.businessDate || "" });
   });
   $("shift-dialog-cancel")?.addEventListener("click", () => closeShiftDialog());
   $("shift-dialog-x")?.addEventListener("click", () => closeShiftDialog());

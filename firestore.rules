@@ -2268,6 +2268,28 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // Restaurant POS day close (written only by the restaurantPosCloudSync function).
+    match /pos_day_summaries/{id} {
+      allow read: if canReadTenantResource();
+      allow write: if false;
+    }
+
+    // Which Analytics party a POS credit customer is (remembered by "Fill from POS").
+    match /pos_party_links/{id} {
+      allow read: if canReadTenantResource();
+      allow create, update: if request.resource.data.clientId is string
+        && canAccessClient(request.resource.data.clientId)
+        && id == request.resource.data.clientId + '_' + request.resource.data.posCustomerId
+        && request.resource.data.partyId is string;
+      allow delete: if false;
+    }
+
+    // Weekly encrypted POS backups (super admin only; files in Storage).
+    match /pos_backups/{id} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

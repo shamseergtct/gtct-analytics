@@ -490,6 +490,19 @@ function bridgeConfig(shopId, envConfig = {}) {
   };
 }
 
+/** Same cloud address + sign-in the delivery bridge uses (for day-close upload / backups). */
+export function cloudSyncTarget(shopId, envConfig = {}) {
+  const cfg = bridgeConfig(shopId, envConfig);
+  return {
+    clientId: cfg.clientId,
+    enabled: cfg.enabled,
+    url: cfg.url,
+    headers: cfg.device
+      ? { "X-GTCT-DEVICE-ID": cfg.device.deviceId, "X-GTCT-DEVICE-KEY": cfg.device.deviceKey }
+      : cfg.secret ? { "X-GTCT-BRIDGE-SECRET": cfg.secret } : null,
+  };
+}
+
 function sanitizeBoyId(cloudBoyId) {
   return String(cloudBoyId || "")
     .trim()

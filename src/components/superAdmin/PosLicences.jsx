@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { httpsCallable } from "firebase/functions";
 import { functions } from "../../firebase";
+import PosBackups from "./PosBackups.jsx";
 
 const PLAN_IDS = ["starter", "standard", "pro"];
 const STATE_LABEL = {
@@ -124,7 +125,10 @@ export default function PosLicences() {
         <div className="space-y-3">
           <ShopPicker shops={data?.shops || []} selectedId={selectedId} onPick={setSelectedId} />
           {selected ? (
-            <ShopLicence key={selected.clientId} shop={selected} cfg={data} version={version} onSaved={async (text) => { flash(text); await load(); }} onError={setErr} />
+            <>
+              <ShopLicence key={selected.clientId} shop={selected} cfg={data} version={version} onSaved={async (text) => { flash(text); await load(); }} onError={setErr} />
+              <PosBackups clientId={selected.clientId} />
+            </>
           ) : (
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 text-sm opacity-70">Search and pick a shop above (or tap one in the list below) to record a payment or change its licence.</div>
           )}

@@ -22,6 +22,19 @@ service firebase.storage {
         );
     }
 
+    // Restaurant POS day files (written only by the cloud function).
+    match /pos_day_files/{clientId}/{fileName} {
+      allow read: if canAccessClient(clientId);
+      allow write: if false;
+    }
+
+    // Weekly encrypted POS backups: super admin only.
+    match /pos_backups/{clientId}/{fileName} {
+      allow read: if request.auth != null && userProfile() != null
+        && userProfile().isActive != false && userProfile().role == 'super_admin';
+      allow write: if false;
+    }
+
     match /inventory/{clientId}/{itemId}/{fileName} {
       allow read: if canAccessClient(clientId);
       allow create, update: if canAccessClient(clientId)

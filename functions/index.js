@@ -2036,3 +2036,152 @@ exports.restaurantPosLicense = onRequest({ region: "asia-south1" }, async (req, 
   }
   res.status(200).json({ ok: true, licensed: true, license: body, signature, serverTime: now });
 });
+
+/* ---------- Restaurant POS → Analytics: day close + weekly backup ----------
+ * Additive only. The POS sends, when a shift closes:
+ *   ?action=day          JSON { clientId, businessDate, summary, file (base64 gzip), sha256 }
+ * and once a week an encrypted full backup in parts:
+ *   ?action=backup-part  binary body, query clientId / week / part / parts
+ *   ?action=backup-done  JSON { clientId, week, parts, bytes, sha256, keyId }
+ * Same sign-in as the delivery bridge (activated device key, or shared key + clientId).
+ * Files: Storage pos_day_files/{clientId}/{date}.json.gz (shop users can read),
+ *        pos_backups/{clientId}/{week}.gtctbk (super admin only; last 4 kept).
+ */
+const POS_DAY_SUMMARIES = "pos_day_summaries";
+const POS_BACKUPS = "pos_backups";
+
+async function posSyncClientId(req, claimed) {
+  const want = String(claimed || "").trim();
+  if (req.get("X-GTCT-DEVICE-ID")) {
+    const device = await verifyRestaurantPosDevice(req.get("X-GTCT-DEVICE-ID"), req.get("X-GTCT-DEVICE-KEY"));
+    if (!device) return { error: [401, "Unauthorized POS. Activate it again with a new code."] };
+    if (want && want !== device.clientId) return { error: [403, "This POS is activated for a different shop."] };
+    return { clientId: device.clientId };
+  }
+  const expected = String(restaurantBridgeSecret.value() || "").trim();
+  const provided = String(req.get("X-GTCT-BRIDGE-SECRET") || "").trim();
+  if (!expected || provided !== expected) return { error: [401, "Unauthorized."] };
+  if (!want || !/^[A-Za-z0-9_-]{1,80}$/.test(want)) return { error: [400, "clientId is required."] };
+  return { clientId: want };
+}
+
+exports.restaurantPosCloudSync = onRequest(
+  { region: "asia-south1", timeoutSeconds: 300, memory: "512MiB" },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "POST only" });
+      return;
+    }
+    const action = String(req.query.action || "");
+    const bucket = admin.storage().bucket();
+    try {
+      if (action === "day") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const clientId = auth.clientId;
+        const date = String(body.businessDate || "");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { res.status(400).json({ error: "businessDate is required." }); return; }
+        const summary = body.summary && typeof body.summary === "object" ? body.summary : null;
+        if (!summary) { res.status(400).json({ error: "summary is required." }); return; }
+        const gz = Buffer.from(String(body.file || ""), "base64");
+        if (!gz.length || gz.length > 20 * 1024 * 1024) { res.status(400).json({ error: "Day file is missing or too big." }); return; }
+        const sha = crypto.createHash("sha256").update(gz).digest("hex");
+        if (body.sha256 && body.sha256 !== sha) { res.status(400).json({ error: "Day file was damaged on the way. It will be sent again." }); return; }
+        const filePath = `pos_day_files/${clientId}/${date}.json.gz`;
+        await bucket.file(filePath).save(gz, {
+          resumable: false,
+          contentType: "application/gzip",
+          metadata: { metadata: { clientId, businessDate: date, sha256: sha } },
+        });
+        await db.collection(POS_DAY_SUMMARIES).doc(`${clientId}_${date}`).set({
+          clientId,
+          businessDate: date,
+          summary,
+          filePath,
+          fileBytes: gz.length,
+          sha256: sha,
+          receivedAt: Date.now(),
+          sendCount: admin.firestore.FieldValue.increment(1),
+        }, { merge: true });
+        res.status(200).json({ ok: true, filePath });
+        return;
+      }
+
+      if (action === "backup-part") {
+        const auth = await posSyncClientId(req, req.query.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const week = String(req.query.week || "");
+        const part = Number(req.query.part);
+        if (!/^\d{4}-W\d{2}$/.test(week) || !Number.isInteger(part) || part < 0 || part > 63) {
+          res.status(400).json({ error: "Bad backup part." });
+          return;
+        }
+        const data = req.rawBody;
+        if (!data || !data.length || data.length > 9 * 1024 * 1024) { res.status(400).json({ error: "Backup part is missing or too big." }); return; }
+        await bucket.file(`pos_backups/${auth.clientId}/${week}.part${String(part).padStart(2, "0")}`)
+          .save(data, { resumable: false, contentType: "application/octet-stream" });
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (action === "backup-done") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const clientId = auth.clientId;
+        const week = String(body.week || "");
+        const parts = Number(body.parts);
+        if (!/^\d{4}-W\d{2}$/.test(week) || !Number.isInteger(parts) || parts < 1 || parts > 64) {
+          res.status(400).json({ error: "Bad backup." });
+          return;
+        }
+        const prefix = `pos_backups/${clientId}/`;
+        const files = [];
+        for (let i = 0; i < parts; i++) files.push(bucket.file(`${prefix}${week}.part${String(i).padStart(2, "0")}`));
+        const target = bucket.file(`${prefix}${week}.gtctbk`);
+        // Combine takes at most 32 parts at a time.
+        let current = files;
+        let round = 0;
+        while (current.length > 32) {
+          const next = [];
+          for (let i = 0; i < current.length; i += 32) {
+            const f = bucket.file(`${prefix}${week}.r${round}-${i}`);
+            await bucket.combine(current.slice(i, i + 32), f);
+            next.push(f);
+          }
+          current = next;
+          round += 1;
+        }
+        if (current.length === 1) await current[0].copy(target);
+        else await bucket.combine(current, target);
+        const [meta] = await target.getMetadata();
+        if (body.bytes && Number(meta.size) !== Number(body.bytes)) {
+          res.status(400).json({ error: "Backup size does not match. It will be sent again." });
+          return;
+        }
+        const [left] = await bucket.getFiles({ prefix: `${prefix}${week}.` });
+        await Promise.all(left.filter((f) => !f.name.endsWith(".gtctbk")).map((f) => f.delete().catch(() => {})));
+        await db.collection(POS_BACKUPS).doc(`${clientId}_${week}`).set({
+          clientId, week, path: target.name, bytes: Number(meta.size), sha256: String(body.sha256 || ""),
+          keyId: String(body.keyId || ""), receivedAt: Date.now(),
+        });
+        // Keep the last 4 weekly backups for this shop.
+        const [all] = await bucket.getFiles({ prefix });
+        const full = all.filter((f) => f.name.endsWith(".gtctbk")).sort((a, b) => b.name.localeCompare(a.name));
+        for (const old of full.slice(4)) {
+          await old.delete().catch(() => {});
+          const oldWeek = old.name.slice(prefix.length).replace(/\.gtctbk$/, "");
+          await db.collection(POS_BACKUPS).doc(`${clientId}_${oldWeek}`).delete().catch(() => {});
+        }
+        res.status(200).json({ ok: true, path: target.name });
+        return;
+      }
+
+      res.status(400).json({ error: "Unknown action." });
+    } catch (err) {
+      console.error("restaurantPosCloudSync failed", action, err);
+      res.status(500).json({ error: "Cloud could not save it. It will be sent again." });
+    }
+  }
+);

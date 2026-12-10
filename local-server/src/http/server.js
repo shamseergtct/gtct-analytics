@@ -6,6 +6,7 @@ import {
   revokeRememberedForUser,
 } from "../services/rememberedLogins.js";
 import fs from "node:fs";
+import { queueDayClose, runCloudOutbox, cloudOutboxStatus } from "../services/cloudDayClose.js";
 import { printOrderNow } from "../services/printNow.js";
 import { getPaymentEditInfo, editOrderPayment, findOverpaidBills, fixOverpaidBill } from "../services/paymentEdit.js";
 import { quickAddItems } from "../services/quickAdd.js";
@@ -2944,6 +2945,24 @@ export function createServer(config) {
         } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
         return;
       }
+      // Analytics link status / send a day again (Admin).
+      if ((method === 'GET' && path === '/v1/cloud-sync/status') || (method === 'POST' && path === '/v1/cloud-sync/send-day')) {
+        const auth = requireAuth(req, res, config, ['admin']);
+        if (!auth) return;
+        try {
+          if (method === 'GET') sendJson(res, 200, cloudOutboxStatus(config.testTenantId, config));
+          else {
+            const body = await readBody(req);
+            const day = String(body.businessDate || '').slice(0, 10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { sendJson(res, 400, { error: 'Choose a business date.' }); return; }
+            queueDayClose(config.testTenantId, day);
+            void runCloudOutbox(config);
+            sendJson(res, 200, { ok: true, queued: day });
+          }
+        } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
+        return;
+      }
+
       if (path === '/v1/business-shift/close' && method === 'POST') {
         // Cashier or admin may open / close (change) the shift; reopening a closed one stays admin-only.
         const auth = requireAuth(req, res, config, ['admin', 'cashier']);
@@ -2952,6 +2971,9 @@ export function createServer(config) {
         try {
           const body = await readBody(req);
           const shift = closeBusinessShift(config.testTenantId, body.shiftId, auth, body.confirm === true);
+          // Day summary + day file for GTCT Analytics (sent in the background, retried until it arrives).
+          queueDayClose(config.testTenantId, shift?.businessDate);
+          setTimeout(() => void runCloudOutbox(config), 3000).unref?.();
           resetCloudBridgeBackoff();
           void syncCloudDeliveryBridge(config.testTenantId, config).catch(() => {});
           sendJson(res, 200, { shift });

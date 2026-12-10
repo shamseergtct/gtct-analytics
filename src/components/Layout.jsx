@@ -157,11 +157,12 @@ export default function Layout() {
       { to: "/reports-hub", label: "Reports Hub", icon: BarChart3 },
       { to: "/reports", label: "Daily Pulse", icon: BarChart3 },
       { to: "/reports/end-of-day", label: "End of Day", icon: CalendarCheck2 },
+      ...(activeClientData?.shop_type === "restaurant" ? [{ to: "/reports/pos-day", label: "POS Day Details", icon: FileText }] : []),
       { to: "/reports/transactions", label: "Range Reports", icon: FileText },
       { to: "/party-reports", label: "Party Reports", icon: BarChart3 },
       { to: "/help", label: "Help", icon: CircleHelp },
     ],
-    []
+    [activeClientData?.shop_type]
   );
 
   const navItems = useMemo(() => {
@@ -170,6 +171,7 @@ export default function Layout() {
         { to: "/reports-hub", label: "Reports Hub", icon: BarChart3 },
         { to: "/reports", label: "Daily Pulse", icon: BarChart3 },
         { to: "/reports/end-of-day", label: "End of Day", icon: CalendarCheck2 },
+        ...(activeClientData?.shop_type === "restaurant" ? [{ to: "/reports/pos-day", label: "POS Day Details", icon: FileText }] : []),
         { to: "/reports/transactions", label: "Range Reports", icon: FileText },
         { to: "/party-reports", label: "Party Reports", icon: BarChart3 },
         { to: "/help", label: "Help", icon: CircleHelp },
@@ -207,7 +209,7 @@ export default function Layout() {
       items.unshift({ to: "/superadmin", label: "Super Admin", icon: Shield });
     }
     return items;
-  }, [baseNavItems, role, isPartner, isStaff]);
+  }, [baseNavItems, role, isPartner, isStaff, activeClientData?.shop_type]);
 
   const noAccessibleShops = !isSuperAdmin && !loadingClients && clients.length === 0;
 
