@@ -1,8 +1,8 @@
 import { askPrint } from "./printAsk.js?v=2";
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=pr1";
-import { openPaymentEdit } from "./paymentEdit.js?v=pr1";
+import { renderBoard } from "./orderBoard.js?v=sr1";
+import { openPaymentEdit } from "./paymentEdit.js?v=mu2";
 import { openQuickAdd } from "./quickAdd.js?v=pr1";
 import { openDiscount } from "./discount.js?v=2";
 registerPwa();
@@ -365,8 +365,21 @@ function paymentBadge(order) {
       const names = Array.isArray(order.bankNames) ? order.bankNames.filter(Boolean) : [];
       ways.push(...(names.length ? names : [String(order.bankAccountLabel || '').split(' · ')[0] || 'Bank']));
     }
+    if (Number(order.advanceCents || 0) > 0) ways.push('Advance');
     if (Number(order.creditCents || 0) > 0) ways.push('Credit');
     if (ways.length) label = `Paid · ${ways.join(' + ')}`;
+  }
+  // Nothing left to pay, part on credit: "Cash + Credit" (not "Partial").
+  if (status === 'PARTIAL' && order.hasAllocations && Number(order.unallocatedCents ?? 1) <= 0 && Number(order.creditCents || 0) > 0) {
+    const ways = [];
+    if (Number(order.cashCents || 0) > 0) ways.push('Cash');
+    if (Number(order.bankCents || 0) > 0) {
+      const names = Array.isArray(order.bankNames) ? order.bankNames.filter(Boolean) : [];
+      ways.push(...(names.length ? names : ['Bank']));
+    }
+    if (Number(order.advanceCents || 0) > 0) ways.push('Advance');
+    ways.push('Credit');
+    return `<span class="pay-badge paid">${escapeHtml(ways.join(' + '))}</span>`;
   }
   return `<span class="pay-badge ${status === 'PAID' ? 'paid' : 'unpaid'}">${escapeHtml(label)}</span>`;
 }

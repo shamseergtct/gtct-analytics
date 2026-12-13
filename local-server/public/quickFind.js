@@ -5,7 +5,7 @@
  * without leaving the page.
  */
 
-const CSS = ["/quickFind.css?v=2", "/monitor.css?v=cb1", "/paymentEdit.css?v=8", "/riderAssign.css?v=2"];
+const CSS = ["/quickFind.css?v=2", "/monitor.css?v=cb1", "/paymentEdit.css?v=9", "/riderAssign.css?v=2"];
 let session = null;
 let dlg = null;
 let input = null;
@@ -217,7 +217,7 @@ function paint() {
 }
 
 async function openDetails(order, trigger) {
-  const mod = await import("/orderBoard.js?v=pr1");
+  const mod = await import("/orderBoard.js?v=sr1");
   // Picking a bill closes the search window; F2 / 🔍 Find opens it again (last search kept).
   if (dlg?.open) dlg.close();
   await mod.openOrderDetails(order, {

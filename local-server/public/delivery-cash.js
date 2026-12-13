@@ -1954,10 +1954,11 @@ function minorInputValue(n,p) {
 function parseMinorInput(text,p) {
   const d=Number(p?.currencyDecimals??3);
   const raw=String(text??'').trim();
-  if(!/^\d+(?:\.\d+)?$/.test(raw))return null;
+  // "1", ".2", "2." read; a comma is not read (no guessing).
+  if(!/^(?:\d+\.?\d*|\.\d+)$/.test(raw))return null;
   const parts=raw.split('.');
   if((parts[1]||'').length>d)return null;
-  const major=Number(parts[0]),fraction=Number((parts[1]||'').padEnd(d,'0'));
+  const major=Number(parts[0]||'0'),fraction=Number((parts[1]||'').padEnd(d,'0')||'0');
   const minor=major*10**d+fraction;
   return Number.isSafeInteger(minor)&&minor>=0?minor:null;
 }

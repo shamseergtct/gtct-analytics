@@ -479,19 +479,24 @@ export function listOrderRegister(shopId, query) {
       return { ...summary(row), paymentStatus:payment.paymentStatus,
         cashCents:payment.cashCents, bankCents:payment.bankCents,
         bankNames: payment.bankCents > 0 ? orderBankShortNames(db, shopId, row.order_id) : [],
-        creditCents:payment.creditCents, unallocatedCents:payment.unallocatedCents,
+        creditCents:payment.creditCents, advanceCents:payment.advanceCents || 0, unallocatedCents:payment.unallocatedCents,
         hasAllocations:payment.hasAllocations, operationalStatus: stage.operationalStatus,
         kitchenStatus: stage.kitchenStatus, dispatchStatus: stage.dispatchStatus,
         deliveryBoyName: stage.deliveryBoyName, deliveryPaymentReport: stage.deliveryPaymentReport };
     });
+  // Distinct labels by jumping through the label index (one seek per label, not one row per order).
   const labels = db
     .prepare(
-      `SELECT DISTINCT address_label AS label
-       FROM orders
-       WHERE tenant_id = ? AND TRIM(COALESCE(address_label, '')) != ''
-       ORDER BY LOWER(address_label)`
+      `WITH RECURSIVE l(x) AS (
+         SELECT MIN(address_label) FROM orders WHERE tenant_id = ? AND address_label > ''
+         UNION ALL
+         SELECT (SELECT MIN(address_label) FROM orders WHERE tenant_id = ? AND address_label > l.x)
+         FROM l WHERE l.x IS NOT NULL
+       )
+       SELECT x AS label FROM l WHERE x IS NOT NULL AND TRIM(x) != ''
+       ORDER BY LOWER(x)`
     )
-    .all(shopId)
+    .all(shopId, shopId)
     .map((row) => row.label);
   const types = listOrderTypes(shopId)
     .filter((type) => type.isActive)
@@ -553,6 +558,7 @@ export function getOrderRegisterDetail(shopId, orderId) {
     cashCents: payment.cashCents,
     bankCents: payment.bankCents,
     creditCents: payment.creditCents,
+    advanceCents: payment.advanceCents || 0,
     unallocatedCents: payment.unallocatedCents,
     hasAllocations: payment.hasAllocations,
     paymentTender: payment.settlement?.tender || "",

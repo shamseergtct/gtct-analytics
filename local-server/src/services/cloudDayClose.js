@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { getDb } from "../db/db.js";
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
@@ -19,8 +20,11 @@ import { readAllocationSummary } from "./paymentAllocations.js";
 import { formatCustomerCode } from "./customers.js";
 import { cloudSyncTarget } from "./cloudDeliveryBridge.js";
 import { BACKUP_PUBLIC_KEY_PEM, BACKUP_KEY_ID } from "../backup/backupPublicKey.js";
+import { sendPendingDocuments } from "./posDocuments.js";
 
 const PART_BYTES = 8 * 1024 * 1024;
+/** Cloud accepts up to 1024 parts of 8 MB (8 GB) per weekly backup. */
+const MAX_BACKUP_PARTS = 1024;
 const dateExpr = `COALESCE(NULLIF(o.business_date, ''), substr(o.created_at, 1, 10))`;
 
 function hasOutbox(db) {
@@ -66,6 +70,50 @@ export function buildDaySummary(shopId, businessDate) {
       GROUP BY a.credit_customer_id`).all(shopId, businessDate)
     .map((r) => ({ posCustomerId: r.cid || "", customerCode: r.customer_no != null ? formatCustomerCode(r.customer_no) : "",
       name: r.name || "", phone: r.phone || "", cents: Number(r.cents || 0) }));
+  // Bills paid from a customer's advance, per customer (Analytics books them as credit
+  // to that customer; the advance itself is posted as a receipt below).
+  let advanceUsed = [];
+  try {
+    advanceUsed = db.prepare(`SELECT a.advance_customer_id AS cid, SUM(a.advance_cents) AS cents,
+          c.name, c.phone, c.customer_no
+        FROM order_payment_allocations a
+        JOIN orders o ON o.order_id = a.order_id AND o.tenant_id = a.shop_id
+        LEFT JOIN shop_customers c ON c.customer_id = a.advance_customer_id AND c.shop_id = a.shop_id
+        WHERE a.shop_id = ? AND a.advance_cents > 0 AND o.status = 'OPEN' AND ${dateExpr} = ?
+        GROUP BY a.advance_customer_id`).all(shopId, businessDate)
+      .map((r) => ({ posCustomerId: r.cid || "", customerCode: r.customer_no != null ? formatCustomerCode(r.customer_no) : "",
+        name: r.name || "", phone: r.phone || "", cents: Number(r.cents || 0) }));
+  } catch {
+    advanceUsed = [];
+  }
+  // Money received / paid back outside bills, one item each with a stable id so
+  // Analytics posts it once: credit receipts, advance received, advance given back.
+  const money = [];
+  for (const r of report.creditReceipts || []) {
+    if (!(Number(r.cashCents) > 0 || Number(r.bankCents) > 0)) continue;
+    money.push({ id: `RCPT:${r.receiptId || r.receiptNo}`, type: "RECEIPT", ref: r.receiptNo || "",
+      posCustomerId: r.customerId || "", customerCode: r.customerCode || "", name: r.customerName || "", phone: r.customerPhone || "",
+      cashCents: Number(r.cashCents || 0), bankCents: Number(r.bankCents || 0), bankAccountId: r.bankAccountId || "",
+      status: r.status || "ACTIVE" });
+  }
+  try {
+    for (const r of db.prepare(`SELECT x.advance_id, x.kind, x.customer_id, x.cash_cents, x.bank_cents, x.bank_account_id,
+          COALESCE(x.status, 'ACTIVE') AS status, x.payment_no, o.order_number, c.name, c.phone, c.customer_no
+        FROM customer_advances x
+        LEFT JOIN orders o ON o.order_id = x.source_order_id
+        LEFT JOIN shop_customers c ON c.customer_id = x.customer_id AND c.shop_id = x.shop_id
+        WHERE x.shop_id = ? AND COALESCE(x.business_date, substr(x.created_at, 1, 10)) = ?
+        ORDER BY x.created_at`).all(shopId, businessDate)) {
+      const isIn = r.kind === "IN";
+      money.push({ id: `ADV:${r.advance_id}`, type: isIn ? "ADVANCE_IN" : "ADVANCE_OUT",
+        ref: isIn ? r.order_number || "" : r.payment_no != null ? `P-${String(r.payment_no).padStart(5, "0")}` : "",
+        posCustomerId: r.customer_id || "", customerCode: r.customer_no != null ? formatCustomerCode(r.customer_no) : "",
+        name: r.name || "", phone: r.phone || "", cashCents: Number(r.cash_cents || 0), bankCents: Number(r.bank_cents || 0),
+        bankAccountId: r.bank_account_id || "", status: r.status });
+    }
+  } catch {
+    /* older database without customer advance */
+  }
   const voids = db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(o.total_cents), 0) AS cents FROM orders o
       WHERE o.tenant_id = ? AND o.status = 'VOID' AND ${dateExpr} = ?`).get(shopId, businessDate);
   const gross = Number(s.totalCents || 0);
@@ -94,6 +142,8 @@ export function buildDaySummary(shopId, businessDate) {
       billsCents: Number(b.counterCents || 0), riderCents: Number(b.riderCents || 0), receiptsCents: Number(b.receiptCents || 0),
       advanceCents: Number(b.advanceCents || 0), totalCents: Number(b.totalCents || 0) })),
     creditCustomers,
+    advanceUsed,
+    money,
     creditCollected: report.creditCollected || null,
     advance: report.advance ? {
       openingCents: report.advance.openingCents, receivedCents: report.advance.receivedCents,
@@ -195,7 +245,7 @@ export function buildDayFile(shopId, businessDate) {
 
 /* -------------------------------- upload --------------------------------- */
 
-function syncUrl(bridgeUrl, action, params = {}) {
+export function syncUrl(bridgeUrl, action, params = {}) {
   const base = /restaurantDeliveryBridge\/?$/.test(bridgeUrl)
     ? bridgeUrl.replace(/restaurantDeliveryBridge\/?$/, "restaurantPosCloudSync")
     : new URL("restaurantPosCloudSync", bridgeUrl.endsWith("/") ? bridgeUrl : `${bridgeUrl}/`).toString();
@@ -205,7 +255,7 @@ function syncUrl(bridgeUrl, action, params = {}) {
   return u.toString();
 }
 
-async function post(url, headers, body, contentType, timeoutMs = 60000) {
+export async function post(url, headers, body, contentType, timeoutMs = 60000) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
@@ -253,26 +303,73 @@ export function encryptBackup(plain, publicKeyPem, keyId = "") {
   return Buffer.concat([Buffer.from("GTCTBK1\n", "utf8"), len, header, body]);
 }
 
-async function sendBackup(shopId, week, target, config) {
-  if (!BACKUP_PUBLIC_KEY_PEM) throw Object.assign(new Error("Backup key is not set on this POS."), { retryHours: 24 });
+/**
+ * Same file format as encryptBackup, built by streaming so any database size
+ * works (no 2 GB limit, no big memory use, the till keeps running):
+ *   "GTCTBK1\n" + uint32 header length + header JSON + AES-256-GCM(gzip(db)).
+ * The header is the same length before and after the tag is known (base64 of
+ * 16 bytes is always 24 chars), so its space is written first and filled in last.
+ */
+export async function encryptBackupFile(srcFile, outFile, publicKeyPem, keyId = "") {
+  const key = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(12);
+  const wrappedKey = crypto.publicEncrypt({ key: publicKeyPem, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, key).toString("base64");
+  const headerFor = (tag) => Buffer.from(JSON.stringify({
+    v: 1, alg: "RSA-OAEP-256+AES-256-GCM+gzip", keyId, wrappedKey, iv: iv.toString("base64"), tag,
+  }), "utf8");
+  const placeholder = headerFor("A".repeat(22) + "==");
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(placeholder.length);
+  fs.writeFileSync(outFile, Buffer.concat([Buffer.from("GTCTBK1\n", "utf8"), len, placeholder]));
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  await pipeline(fs.createReadStream(srcFile), zlib.createGzip({ level: 6 }), cipher, fs.createWriteStream(outFile, { flags: "a" }));
+  const header = headerFor(cipher.getAuthTag().toString("base64"));
+  if (header.length !== placeholder.length) throw new Error("Backup header size changed.");
+  const fd = fs.openSync(outFile, "r+");
+  try { fs.writeSync(fd, header, 0, header.length, 12); } finally { fs.closeSync(fd); }
+  return fs.statSync(outFile).size;
+}
+
+export async function sendBackup(shopId, week, target, config, { publicKeyPem = BACKUP_PUBLIC_KEY_PEM, keyId = BACKUP_KEY_ID } = {}) {
+  if (!publicKeyPem) throw Object.assign(new Error("Backup key is not set on this POS."), { retryHours: 24 });
   const dir = config?.dataDir || path.dirname(config?.dbPath || ".");
-  const tmp = path.join(dir, `cloud-backup-${Date.now()}.sqlite`);
+  const stamp = Date.now();
+  // Leftovers from a backup cut short (power off / crash) are as big as the database: remove them.
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (!/^cloud-backup-\d+\.(sqlite|gtctbk)$/.test(name)) continue;
+      const full = path.join(dir, name);
+      if (stamp - fs.statSync(full).mtimeMs > 6 * 3600000) fs.unlinkSync(full);
+    }
+  } catch { /* best effort */ }
+  const tmp = path.join(dir, `cloud-backup-${stamp}.sqlite`);
+  const enc = path.join(dir, `cloud-backup-${stamp}.gtctbk`);
   try {
     await getDb().backup(tmp);
-    const gz = zlib.gzipSync(fs.readFileSync(tmp), { level: 6 });
-    const enc = encryptBackup(gz, BACKUP_PUBLIC_KEY_PEM, BACKUP_KEY_ID);
-    const parts = Math.max(1, Math.ceil(enc.length / PART_BYTES));
-    for (let i = 0; i < parts; i++) {
-      await post(syncUrl(target.url, "backup-part", { clientId: target.clientId, week, part: i, parts }),
-        target.headers, enc.subarray(i * PART_BYTES, (i + 1) * PART_BYTES), "application/octet-stream", 180000);
+    const bytes = await encryptBackupFile(tmp, enc, publicKeyPem, keyId);
+    try { fs.unlinkSync(tmp); } catch { /* gone */ }
+    const parts = Math.max(1, Math.ceil(bytes / PART_BYTES));
+    if (parts > MAX_BACKUP_PARTS) throw Object.assign(new Error(`Backup is too big to send (${Math.round(bytes / 1048576)} MB).`), { retryHours: 24 });
+    const hash = crypto.createHash("sha256");
+    const buf = Buffer.alloc(PART_BYTES);
+    const fd = fs.openSync(enc, "r");
+    try {
+      for (let i = 0; i < parts; i++) {
+        const n = fs.readSync(fd, buf, 0, PART_BYTES, i * PART_BYTES);
+        const chunk = Buffer.from(buf.subarray(0, n));
+        hash.update(chunk);
+        await post(syncUrl(target.url, "backup-part", { clientId: target.clientId, week, part: i, parts }),
+          target.headers, chunk, "application/octet-stream", 180000);
+      }
+    } finally {
+      fs.closeSync(fd);
     }
     await post(syncUrl(target.url, "backup-done"), target.headers, JSON.stringify({
-      clientId: target.clientId, week, parts, bytes: enc.length, keyId: BACKUP_KEY_ID,
-      sha256: crypto.createHash("sha256").update(enc).digest("hex"),
+      clientId: target.clientId, week, parts, bytes, keyId, sha256: hash.digest("hex"),
     }), "application/json");
-    return { bytes: enc.length };
+    return { bytes };
   } finally {
-    try { fs.unlinkSync(tmp); } catch { /* not created */ }
+    for (const f of [tmp, enc]) { try { fs.unlinkSync(f); } catch { /* not created */ } }
   }
 }
 
@@ -316,6 +413,8 @@ export async function runCloudOutbox(config) {
         log.warn("Analytics send failed - will retry", { kind: item.kind, ref: item.ref, attempts, error: err?.message || String(err) });
       }
     }
+    // Documents scanned at the shop for the office.
+    await sendPendingDocuments(config, target);
   } catch (err) {
     log.warn("Analytics outbox error", { error: err instanceof Error ? err.message : String(err) });
   } finally {

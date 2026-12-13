@@ -1,5 +1,6 @@
 import { askPrint } from "./printAsk.js?v=2";
 import { openCreditReceipt } from "./creditReceipt.js?v=pr1";
+import { mountOpeningBalance } from "./openingBalance.js?v=1";
 const state = {
   role: null,
   permissions: [],
@@ -318,6 +319,7 @@ function openCreate() {
   $("ce-phone").value = "";
   clearAddressFields();
   $("ce-error").hidden = true;
+  void mountOpeningBalance($("ce-opening"), { api, customerId: "", isAdmin: state.role === "admin" });
   $("customer-edit-dialog")?.showModal();
   $("ce-name")?.focus();
 }
@@ -468,6 +470,7 @@ async function openEdit(customerId) {
   $("ce-phone").value = row.phone || "";
   $("ce-error").hidden = true;
   setAddressFormMode(null);
+  void mountOpeningBalance($("ce-opening"), { api, customerId, isAdmin: state.role === "admin" });
   $("customer-edit-dialog")?.showModal();
   $("ce-name")?.focus();
   await reloadEditingCustomer();

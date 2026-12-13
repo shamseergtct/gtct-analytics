@@ -714,9 +714,7 @@ export function ShiftProvider({ children }) {
       throw new Error("A shift cannot contain more than 100 bank entries.");
     }
     for (const entry of cashEntries) {
-      if (!String(entry?.partyId || "").trim()) {
-        throw new Error("Every cash entry requires a customer.");
-      }
+      // A cash entry may have no customer (e.g. the day's total cash sales).
       if (num(entry?.amount) <= 0) {
         throw new Error("Every cash entry amount must be greater than zero.");
       }
@@ -769,7 +767,9 @@ export function ShiftProvider({ children }) {
         transactionAttempts += 1;
         const uniquePartyIds = Array.from(
           new Set([
-            ...cashEntries.map((entry) => String(entry.partyId)),
+            ...cashEntries
+              .map((entry) => String(entry.partyId || "").trim())
+              .filter(Boolean),
             ...creditEntries.map((entry) => String(entry.partyId)),
           ])
         );
@@ -804,6 +804,13 @@ export function ShiftProvider({ children }) {
         }
 
         const normalizedCashEntries = cashEntries.map((entry) => {
+          if (!String(entry.partyId || "").trim()) {
+            return {
+              partyId: "",
+              partyName: String(entry.partyName || "").trim() || "Cash sales",
+              amount: num(entry.amount),
+            };
+          }
           const partySnapshot = partySnapshotById.get(String(entry.partyId));
           const party = partySnapshot.data();
           const partyType = String(party?.type || "").trim().toLowerCase();
@@ -1099,9 +1106,7 @@ export function ShiftProvider({ children }) {
       throw new Error("A Z-report cannot contain more than 100 bank entries.");
     }
     for (const entry of cashEntries) {
-      if (!String(entry?.partyId || "").trim()) {
-        throw new Error("Every cash entry requires a customer.");
-      }
+      // A cash entry may have no customer (e.g. the day's total cash sales).
       if (num(entry?.amount) <= 0) {
         throw new Error("Every cash entry amount must be greater than zero.");
       }
@@ -1173,7 +1178,9 @@ export function ShiftProvider({ children }) {
           .map((transactionId) => doc(db, "transactions", transactionId));
         const uniquePartyIds = Array.from(
           new Set([
-            ...cashEntries.map((entry) => String(entry.partyId)),
+            ...cashEntries
+              .map((entry) => String(entry.partyId || "").trim())
+              .filter(Boolean),
             ...creditEntries.map((entry) => String(entry.partyId)),
           ])
         );
@@ -1254,6 +1261,13 @@ export function ShiftProvider({ children }) {
       });
 
       const normalizedCashEntries = cashEntries.map((entry) => {
+        if (!String(entry.partyId || "").trim()) {
+          return {
+            partyId: "",
+            partyName: String(entry.partyName || "").trim() || "Cash sales",
+            amount: num(entry.amount),
+          };
+        }
         const partySnapshot = partySnapshotById.get(String(entry.partyId));
         const party = partySnapshot.data();
         const partyType = String(party?.type || "").trim().toLowerCase();

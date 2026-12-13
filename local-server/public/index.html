@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=adv1" />
+    <link rel="stylesheet" href="/styles.css?v=rs1" />
     <link rel="stylesheet" href="/riderAssign.css?v=2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
@@ -150,6 +150,10 @@
                     <a id="delivery-commission-link" class="nav-dropdown-link" data-installed="yes" href="/delivery-commission.html" hidden>Commission Setup</a>
                     <span id="delivery-commission-unavailable" class="nav-dropdown-muted" hidden>Commission Setup · install first</span>
                     <span class="nav-dropdown-muted" aria-disabled="true">Commission Reports · soon</span>
+                  </div>
+                  <div id="office-section" class="nav-dropdown-section" hidden>
+                    <p class="nav-dropdown-heading">Office</p>
+                    <button id="send-document-btn" type="button" class="nav-dropdown-link">📄 Send document</button>
                   </div>
                 </div>
               </details>
@@ -288,6 +292,7 @@
             <label class="field"><span>Name</span><input id="ce2-name" type="text" maxlength="80" autocomplete="off" /></label>
             <label class="field"><span>Main number</span><input id="ce2-phone" type="tel" inputmode="tel" data-vk="tel" maxlength="30" autocomplete="off" /></label>
           </div>
+          <div id="ce2-opening"></div>
           <p class="ce2-label">Saved addresses <span id="ce2-count"></span></p>
           <div id="ce2-addresses" class="ce2-addresses"></div>
           <button type="button" id="ce2-add" class="ce2-add">+ Add another address</button>
@@ -787,6 +792,10 @@
             <input id="review-print-cashier" type="checkbox" role="switch" checked />
           </label>
         </div>
+        <div id="review-error" class="review-error" role="alert" hidden>
+          <span id="review-error-text"></span>
+          <button type="button" id="review-error-shift" class="btn primary small" hidden>Open shift</button>
+        </div>
         <div class="dialog-actions review-footer">
           <button type="button" id="review-cancel" class="btn ghost">Back</button>
           <button type="button" id="review-confirm" class="btn primary">Confirm &amp; Send</button>
@@ -954,9 +963,9 @@
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=4"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/app.js?v=as1"></script>
+    <script type="module" src="/app.js?v=pa1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
-      <script defer src="/top-tools.js?v=pr1"></script>
+      <script defer src="/top-tools.js?v=sr1"></script>
       <script src="/rememberLogin.js?v=1" defer></script>
   </body>
 </html>

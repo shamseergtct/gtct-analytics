@@ -16,7 +16,7 @@ function el(tag, className, text) {
 }
 
 function ensureDialog() {
-  for (const href of ["/paymentEdit.css?v=8", "/callback.css?v=1"]) {
+  for (const href of ["/paymentEdit.css?v=9", "/callback.css?v=1"]) {
     const base = href.split("?")[0];
     if ([...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => (l.getAttribute("href") || "").split("?")[0] === base)) continue;
     const link = document.createElement("link");

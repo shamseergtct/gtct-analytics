@@ -16,6 +16,7 @@ import {
 import { db } from "../firebase";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useClient } from "../context/ClientContext.jsx";
+import { usePosLinkTags } from "../components/restaurant/usePosLinkTags.js";
 import {
   PARTY_BULK_TYPES,
   downloadPartyImportTemplate,
@@ -59,6 +60,7 @@ function supportsOpeningBalance(partyType) {
 export default function Parties() {
   const { user } = useAuth();
   const { activeClientId, activeClientData } = useClient();
+  const posTags = usePosLinkTags(activeClientId, activeClientData?.shop_type === "restaurant");
   const { step: moneyStep, sample: moneySample } = useMoney();
 
   const [loading, setLoading] = useState(true);
@@ -570,6 +572,15 @@ export default function Parties() {
               <div className="min-w-0 md:col-span-5 text-slate-100 font-medium">
                 <div className="flex flex-wrap items-baseline gap-x-2">
                   <span className="break-words">{p.name}</span>
+                  {posTags.has(p.id) ? (
+                    <span
+                      className="rounded-md bg-emerald-900/40 px-1.5 py-0.5 text-[11px] font-normal text-emerald-200"
+                      title={`Linked to POS: ${posTags.get(p.id).join(", ")}`}
+                    >
+                      POS {posTags.get(p.id)[0].split(" · ")[0]}
+                      {posTags.get(p.id).length > 1 ? ` +${posTags.get(p.id).length - 1}` : ""}
+                    </span>
+                  ) : null}
                   {getPartyCode(p) ? (
                     <span className="font-mono text-xs font-normal text-slate-500">
                       {getPartyCode(p)}

@@ -2,6 +2,13 @@ import { formatTicketTime } from "../util/time.js";
 import { formatMoneyMinor } from "../util/money.js";
 import { computeOrderTaxFromBuckets, splitUnitTaxBuckets, formatTaxPercentFromBps } from "../services/tax.js";
 
+/** Total line label: PAID, CREDIT, or PAID + CREDIT for a bill settled partly on credit. */
+function payStatusLabel(pay) {
+  const st = String(pay?.paymentStatus || "PAID").toUpperCase();
+  if (st === "PARTIAL" && Number(pay?.creditCents || 0) > 0) return "PAID + CREDIT";
+  return st;
+}
+
 function wrapWidth(paperWidthMm) {
   return paperWidthMm <= 58 ? 32 : 42;
 }
@@ -638,7 +645,7 @@ export function renderCashierReceipt(payload, options = {}) {
     }
     lines.push(
       receiptColumns(
-        String(pay.paymentStatus || "PAID"),
+        payStatusLabel(pay),
         fmt(Number(pay.paidCents || 0) + Number(pay.creditCents || 0)),
         width
       )
@@ -1078,7 +1085,7 @@ export function renderCompactCashierReceipt(payload, options = {}) {
       Number(pay.creditCents) > 0 ? `Credit ${fmt(pay.creditCents)}` : "",
       Number(pay.advanceCents) > 0 ? `Advance ${fmt(pay.advanceCents)}` : "",
     ].filter(Boolean);
-    for (const p of wrapParts([String(pay.paymentStatus || "PAID"), ...parts], width)) lines.push(p);
+    for (const p of wrapParts([payStatusLabel(pay), ...parts], width)) lines.push(p);
     if (Number(pay.advanceInCents) > 0) lines.push(receiptColumns("Extra kept as advance", fmt(pay.advanceInCents), width));
   }
   if (riderSlip && hasMoney) {

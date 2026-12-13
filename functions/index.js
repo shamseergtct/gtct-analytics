@@ -2199,7 +2199,7 @@ exports.restaurantPosCloudSync = onRequest(
         if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
         const week = String(req.query.week || "");
         const part = Number(req.query.part);
-        if (!/^\d{4}-W\d{2}$/.test(week) || !Number.isInteger(part) || part < 0 || part > 63) {
+        if (!/^\d{4}-W\d{2}$/.test(week) || !Number.isInteger(part) || part < 0 || part > 1023) {
           res.status(400).json({ error: "Bad backup part." });
           return;
         }
@@ -2211,6 +2211,119 @@ exports.restaurantPosCloudSync = onRequest(
         return;
       }
 
+      /* Documents inbox from the POS (bills / statements scanned at the shop).
+       *   ?action=doc-page    binary page, query clientId / docId / page / type
+       *   ?action=doc-create  JSON { clientId, docId, type, note, createdByName, pages:[{name, contentType, size}] }
+       *   ?action=doc-list    JSON { clientId } → this shop's documents of the last 2 months
+       *   ?action=doc-reply   JSON { clientId, docId, text } → answer to the office's question
+       * Stored exactly like documents sent from Analytics (client_documents + client_docs/…). */
+      if (action === "doc-page") {
+        const auth = await posSyncClientId(req, req.query.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const docId = String(req.query.docId || "");
+        const page = Number(req.query.page);
+        const type = String(req.query.type || "");
+        if (!/^pos_[A-Za-z0-9_-]{6,60}$/.test(docId) || !Number.isInteger(page) || page < 1 || page > 20
+          || !(/^image\/(jpeg|png|webp|heic|heif)$/.test(type) || type === "application/pdf")) {
+          res.status(400).json({ error: "Bad document page." });
+          return;
+        }
+        const data = req.rawBody;
+        if (!data || !data.length || data.length > 10 * 1024 * 1024) { res.status(400).json({ error: "Page is missing or larger than 10 MB." }); return; }
+        const ext = type === "application/pdf" ? "pdf" : "jpg";
+        await bucket.file(`client_docs/${auth.clientId}/${auth.clientId}_${docId}/${String(page).padStart(2, "0")}.${ext}`)
+          .save(data, { resumable: false, contentType: type });
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (action === "doc-create") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const clientId = auth.clientId;
+        const docId = String(body.docId || "");
+        const type = String(body.type || "");
+        const pages = Array.isArray(body.pages) ? body.pages.slice(0, 21) : [];
+        if (!/^pos_[A-Za-z0-9_-]{6,60}$/.test(docId) || !["PURCHASE", "EXPENSE", "BANK", "SALARY", "OTHER"].includes(type)
+          || !pages.length || pages.length > 20) {
+          res.status(400).json({ error: "Bad document." });
+          return;
+        }
+        const id = `${clientId}_${docId}`;
+        const ref = db.collection("client_documents").doc(id);
+        if ((await ref.get()).exists) { res.status(200).json({ ok: true, id, already: true }); return; }
+        const stored = [];
+        for (let i = 0; i < pages.length; i += 1) {
+          const ct = String(pages[i]?.contentType || "");
+          const ext = ct === "application/pdf" ? "pdf" : "jpg";
+          const path = `client_docs/${clientId}/${id}/${String(i + 1).padStart(2, "0")}.${ext}`;
+          const [exists] = await bucket.file(path).exists();
+          if (!exists) { res.status(409).json({ error: `Page ${i + 1} has not arrived yet.` }); return; }
+          stored.push({ path, contentType: ct === "application/pdf" ? "application/pdf" : "image/jpeg",
+            size: Number(pages[i]?.size) || 0, name: String(pages[i]?.name || "").slice(0, 120) });
+        }
+        const client = await db.collection("clients").doc(clientId).get();
+        const now = Date.now();
+        const d = new Date(now);
+        await ref.set({
+          clientId,
+          clientName: client.exists ? String(client.data()?.name || "") : "",
+          type,
+          note: String(body.note || "").trim().slice(0, 500),
+          pages: stored,
+          status: "WAITING",
+          createdBy: `pos:${req.get("X-GTCT-DEVICE-ID") || "shared"}`,
+          createdByName: `${String(body.createdByName || "").trim().slice(0, 80) || "POS"} (POS)`,
+          createdAt: now,
+          createdMonth: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`,
+          updatedAt: now,
+          source: "pos",
+          posDocId: docId,
+        });
+        res.status(200).json({ ok: true, id });
+        return;
+      }
+
+      if (action === "doc-list") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const d = new Date();
+        const months = [0, 1].map((k) => {
+          const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - k, 1));
+          return `${x.getUTCFullYear()}-${String(x.getUTCMonth() + 1).padStart(2, "0")}`;
+        });
+        const snap = await db.collection("client_documents")
+          .where("clientId", "==", auth.clientId).where("createdMonth", "in", months).get();
+        const docs = snap.docs.map((x) => {
+          const v = x.data() || {};
+          return {
+            id: x.id, posDocId: v.posDocId || "", type: v.type, note: v.note || "", status: v.status,
+            pages: Array.isArray(v.pages) ? v.pages.length : 0, createdAt: v.createdAt || 0, createdByName: v.createdByName || "",
+            question: v.query?.text || "", reply: v.reply?.text || "",
+            doneAmount: v.done?.amount ?? null, doneBy: v.done?.byName || "",
+          };
+        }).sort((a, b) => b.createdAt - a.createdAt);
+        res.status(200).json({ ok: true, docs });
+        return;
+      }
+
+      if (action === "doc-reply") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const text = String(body.text || "").trim().slice(0, 500);
+        const ref = db.collection("client_documents").doc(String(body.docId || ""));
+        if (!text || !/^[A-Za-z0-9_-]{6,160}$/.test(String(body.docId || ""))) { res.status(400).json({ error: "Answer is empty." }); return; }
+        const snap = await ref.get();
+        if (!snap.exists || snap.data()?.clientId !== auth.clientId) { res.status(404).json({ error: "Document not found." }); return; }
+        if (snap.data()?.status !== "QUERY") { res.status(409).json({ error: "The office has no open question on this document." }); return; }
+        await ref.update({ status: "WAITING", reply: { text, at: Date.now() }, updatedAt: Date.now() });
+        res.status(200).json({ ok: true });
+        return;
+      }
+
       if (action === "backup-done") {
         const body = req.body || {};
         const auth = await posSyncClientId(req, body.clientId);
@@ -2218,7 +2331,7 @@ exports.restaurantPosCloudSync = onRequest(
         const clientId = auth.clientId;
         const week = String(body.week || "");
         const parts = Number(body.parts);
-        if (!/^\d{4}-W\d{2}$/.test(week) || !Number.isInteger(parts) || parts < 1 || parts > 64) {
+        if (!/^\d{4}-W\d{2}$/.test(week) || !Number.isInteger(parts) || parts < 1 || parts > 1024) {
           res.status(400).json({ error: "Bad backup." });
           return;
         }

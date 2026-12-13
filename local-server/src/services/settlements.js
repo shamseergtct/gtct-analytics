@@ -568,6 +568,7 @@ export function listPendingPayments(shopId) {
        WHERE o.tenant_id = ?
          AND o.is_test = 1
          AND o.status = 'OPEN'
+         AND o.payment_settled = 0
          AND (b.order_id IS NULL OR (b.payment_status != 'PAID' AND b.balance_cents > 0))
        ORDER BY o.created_at ASC, o.order_number ASC`
     )

@@ -5442,6 +5442,12 @@ a.btn {
     border-radius: 12px;
     box-shadow: 0 12px 32px rgba(20, 32, 51, 0.18);
     z-index: 55;
+    /* Long menus (Setup, Delivery, Office) scroll inside the panel on phones. */
+    max-height: calc(100vh - 56px - env(safe-area-inset-top, 0px));
+    max-height: calc(100dvh - 56px - env(safe-area-inset-top, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   body.nav-menu-open .app-nav {
@@ -8984,3 +8990,9 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
 .adv-history .adv-plus { color: #27500a; }
 .adv-history .adv-minus { color: #a32d2d; }
 .cr-adv { border: 1px solid #c0dd97; background: #f3f9ea; border-radius: 0.6rem; padding: 0.5rem 0.75rem; }
+
+/* Order not sent: reason shown inside the Review window. */
+.review-error { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin: 0.4rem 1rem 0; padding: 0.6rem 0.8rem;
+  border-radius: 10px; background: #fef3f2; color: #b42318; font-weight: 600; }
+.review-error[hidden] { display: none; }
+.review-error span { flex: 1 1 220px; }

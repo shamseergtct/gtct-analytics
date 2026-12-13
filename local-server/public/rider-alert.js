@@ -145,7 +145,7 @@
   async function openDetails(r) {
     closePanel();
     try {
-      const m = await import("/quickFind.js?v=pr1");
+      const m = await import("/quickFind.js?v=sr1");
       await m.openOrderById(r.orderId);
     } catch {
       location.href = `/orders.html`;
@@ -158,6 +158,9 @@
     if (r.type === "UNDO") return [["Refuse", "REFUSE", false, true], ["Allow", "ALLOW", true, false]];
     if (r.type === "CANCEL") return [["Decline", "REJECT_CANCEL", false, false], ["Approve cancel", "APPROVE_CANCEL", true, true]];
     if (r.type === "CREDIT") return [["Reject", "CREDIT_REJECTED", false, true], ["Approve credit", "CREDIT_APPROVED", true, false]];
+    // Rider says "paid at shop": already paid → Confirm; not paid → Take payment (paying confirms it).
+    if (r.type === "PAYMENT" && r.alreadyPaid === true) return [["Confirm", "ACK_SHOP_PAID", true, false]];
+    if (r.type === "PAYMENT" && r.alreadyPaid === false) return [["Take payment", "TAKE_PAYMENT", true, false]];
     return [];
   }
 
@@ -166,7 +169,19 @@
     if (r.type === "RELEASE") return api(`/v1/delivery-review/${id}/release`, { requestId: r.requestId, decision: action });
     if (r.type === "UNDO") return api(`/v1/delivery-review/${id}/undo-request`, { requestId: r.requestId, decision: action });
     if (r.type === "CANCEL") return api(`/v1/delivery-review/${id}/cancellation`, { action, expectedVersion: r.version });
-    if (r.type === "CREDIT") return api(`/v1/delivery-review/${id}/credit`, { reportVersion: r.reportVersion, decision: action, note: "" });
+    // Same as the order card: Approve puts the credit on the bill (customer's account); Reject sends it back to the rider.
+    if (action === "ACK_SHOP_PAID") return api(`/v1/delivery-review/${id}/split`, { action: "ACK_SHOP_PAID", reportVersion: r.reportVersion });
+    if (action === "TAKE_PAYMENT") {
+      if (typeof window.gtctOpenTakePayment === "function") { void window.gtctOpenTakePayment(r.orderId); return { ok: true, status: 200, json: {} }; }
+      location.href = `/?payOrder=${id}`;
+      return { ok: true, status: 200, json: {} };
+    }
+    if (r.type === "CREDIT") {
+      return action === "CREDIT_APPROVED"
+        ? api(`/v1/delivery-review/${id}/split`, { action: "APPROVE_CREDIT", reportVersion: r.reportVersion,
+            submissionId: `rcr${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}` })
+        : api(`/v1/delivery-review/${id}/split`, { action: "REJECT_CREDIT", reportVersion: r.reportVersion, note: "Rejected by shop" });
+    }
     return { ok: false, json: null };
   }
 
@@ -220,7 +235,7 @@
     const open = document.createElement("button");
     open.type = "button";
     open.textContent = r.type === "PAYMENT" ? "Open details" : "Open";
-    if (r.type === "PAYMENT") open.className = "gra-primary";
+    if (r.type === "PAYMENT" && !answers(r).length) open.className = "gra-primary";
     open.addEventListener("click", () => {
       dismissToast(r.key);
       void openDetails(r);

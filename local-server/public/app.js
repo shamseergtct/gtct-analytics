@@ -7,6 +7,8 @@ import {
   formatTaxPercentFromBps,
 } from "./money.js";
 import { registerPwa } from "./pwa.js";
+import { openPosDocuments } from "./posDocuments.js?v=1";
+import { mountOpeningBalance } from "./openingBalance.js?v=1";
 import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLineItems.js";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
 import { initDatePicker } from "./datePicker.js?v=2";
@@ -465,6 +467,9 @@ function showMain() {
     prepLink.hidden = !(state.role === "admin" || (state.staff && state.permissions.includes("prep.station.work")));
   }
   // P2-E3C2: delivery links live under Settings; APIs still enforce permissions.
+  // Office: documents for the GTCT office (Admin and Cashier).
+  const officeSection = $("office-section");
+  if (officeSection) officeSection.hidden = !(state.staff && ["admin", "cashier"].includes(state.role));
   const deliveryMenu = $("delivery-management");
   const canCash = state.staff && ["admin", "cashier"].includes(state.role) &&
     state.permissions.includes("sales.payment.receive");
@@ -484,7 +489,8 @@ function showMain() {
       canManageUsers ||
       canManageCustomers ||
       showDelivery ||
-      canViewReports
+      canViewReports ||
+      Boolean(state.staff && ["admin", "cashier"].includes(state.role))
     );
     settingsMenu.open = false;
   }
@@ -6309,6 +6315,7 @@ async function openCustomerEditor() {
   $("ce2-phone").value = customer.phone || "";
   $("ce2-error").hidden = true;
   renderCustomerEditor();
+  void mountOpeningBalance($("ce2-opening"), { api, customerId, isAdmin: state.role === "admin" });
   dlg.showModal();
   $("ce2-name")?.focus();
 }
@@ -7828,6 +7835,7 @@ async function openReview(opts = {}) {
   const dialog = $("review-dialog");
   if (!dialog.open) dialog.showModal();
   watchReviewNumber();
+  clearReviewSendError();
   $("review-confirm")?.focus();
 }
 
@@ -7837,8 +7845,26 @@ function editReviewLine(lineId, trigger) {
   openInstructions(lineId);
 }
 
+/** Order not sent: say why inside the Review window (a toast would be hidden behind it). */
+function reviewSendError(message, code = "") {
+  setStatus(message, false);
+  const box = $("review-error");
+  if (!box || !$("review-dialog")?.open) return;
+  const shiftClosed = code === "BUSINESS_SHIFT_CLOSED";
+  $("review-error-text").textContent = shiftClosed
+    ? "No shift is open, so the order was not sent. Open a shift, then press Confirm & send again (the cart stays)."
+    : message;
+  $("review-error-shift").hidden = !shiftClosed;
+  box.hidden = false;
+}
+function clearReviewSendError() {
+  const box = $("review-error");
+  if (box) box.hidden = true;
+}
+
 async function sendTestOrder() {
   if (state.sending) return;
+  clearReviewSendError();
   if (!state.cart.length) {
     setStatus("Add at least one item before sending.", false);
     return;
@@ -7854,7 +7880,7 @@ async function sendTestOrder() {
     state.sending = false;
     $("review-confirm").disabled = false;
     if (rb) rb.disabled = false;
-    setStatus(ready.error, false);
+    reviewSendError(ready.error);
     return;
   }
   const type = selectedOrderType();
@@ -7927,14 +7953,14 @@ async function sendTestOrder() {
         res.json?.code === "ORDER_ALREADY_PAID" ||
         res.json?.code === "ORDER_NOT_EDITABLE"
       ) {
-        setStatus(res.json.error || "This order was not accepted.", false);
+        reviewSendError(res.json.error || "This order was not accepted.", res.json.code);
         return;
       }
       if (res.json?.code === "DELIVERY_RATE_CHANGED") {
         applySuggestedRate(res.json.configuredChargeCents, res.json.blockNumber);
         if ($("review-dialog").open) $("review-dialog").close();
       }
-      setStatus(res.json?.error || "Send failed", false);
+      reviewSendError(res.json?.error || "The order was not sent.", res.json?.code);
       return;
     }
     const sentOrderNumber = res.json.order?.order_number || state.orderNumber;
@@ -7962,7 +7988,7 @@ async function sendTestOrder() {
     // Quick sale: straight back to selling (take payment later from Orders / Unpaid).
     if (!quick) void openPaymentOffer(sentOrderId);
   } catch (err) {
-    setStatus(err.message || "Network error", false);
+    reviewSendError(`${err.message || "Network error"} — the order was not sent. Check the POS connection and try again.`);
   } finally {
     state.sending = false;
     state.printOverride = null;
@@ -8831,11 +8857,13 @@ function setPendingDrawer(open) {
 // P2-E2C3B: a single TEST payment entry, shared by Sales and Order Management.
 // All new payments use the existing idempotent payment-allocations endpoint.
 function exactPaymentUnits(raw, decimals) {
+  // "1", "1.5", ".2", "2." all read; an empty box is 0. A comma is not read (no guessing).
   const text = String(raw ?? "").trim();
-  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
-  const [whole, part = ""] = text.split(".");
+  if (!text) return 0;
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text)) return null;
+  const [whole = "", part = ""] = text.split(".");
   if (part.length > decimals) return null;
-  const units = Number(whole) * 10 ** decimals + Number(part.padEnd(decimals, "0"));
+  const units = Number(whole || "0") * 10 ** decimals + Number(part.padEnd(decimals, "0") || "0");
   return Number.isSafeInteger(units) ? units : null;
 }
 
@@ -9037,7 +9065,7 @@ function renderPaymentEntry() {
   const valid = Boolean(amounts && amounts.total > 0 && extraOk &&
     (!creditRequired || state.payment.creditCustomer?.customerId) &&
     (!bankRequired || (hasAccounts && $("payment-bank-account").value)) && !given.short);
-  $("payment-remaining").textContent = !amounts ? "—"
+  $("payment-remaining").textContent = !amounts ? "Check the amounts"
     : extra > 0 ? `Extra ${money.format(extra)}` : money.format(remaining - amounts.total);
   $("payment-remaining").classList.toggle("payment-invalid", !amounts || !extraOk);
   const confirm = $("payment-confirm");
@@ -9143,8 +9171,9 @@ function renderPayment(view) {
   $("payment-due").textContent = view ? money.format(remaining) : "—";
   const label = { PAID: "Paid", CREDIT: "Credit", PARTIAL: "Partial", UNPAID: "Unpaid" };
   const status = $("payment-status");
-  status.textContent = label[view?.paymentStatus] || "Unpaid";
-  status.className = `pay-status ${view?.paymentStatus === "PAID" ? "paid" : "unpaid"}`;
+  const settledParts = view?.paymentStatus === "PARTIAL" && remaining <= 0 && Number(view?.creditCents || 0) > 0;
+  status.textContent = settledParts ? "Paid + Credit" : (label[view?.paymentStatus] || "Unpaid");
+  status.className = `pay-status ${view?.paymentStatus === "PAID" || settledParts ? "paid" : "unpaid"}`;
   $("payment-choice").hidden = remaining <= 0;
   $("payment-edit").hidden = remaining <= 0 || Boolean(view?.hasAllocations) ||
     !canEditOrders() || !(view?.orderId || state.payment.orderId);
@@ -10335,6 +10364,12 @@ function bindUi() {
     }
   });
   $("review-confirm").addEventListener("click", confirmReviewSend);
+  // "No shift" inside Review: open the shift window; the cart stays for Confirm & send.
+  $("review-error-shift")?.addEventListener("click", () => {
+    clearReviewSendError();
+    if ($("review-dialog")?.open) $("review-dialog").close();
+    openShiftDialog("open");
+  });
   $("quick-sale-btn")?.addEventListener("click", () => {
     $("quick-sale-btn").disabled = true;
     void quickSale().finally(() => {
@@ -10373,6 +10408,11 @@ function bindUi() {
   $("shift-change-btn")?.addEventListener("click", () => openShiftDialog("change"));
   $("shift-close-btn")?.addEventListener("click", () => {
     void closeBusinessShiftFlow();
+  });
+  $("send-document-btn")?.addEventListener("click", () => {
+    const menu = $("settings-menu");
+    if (menu) menu.open = false;
+    void openPosDocuments({ api });
   });
   $("shift-analytics-btn")?.addEventListener("click", () => {
     closeShiftMenu();

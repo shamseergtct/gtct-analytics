@@ -159,6 +159,19 @@ async function dispatchToAdapter(job, printer, renderedText, config) {
   return { outcome: "FAILED", detail: `Unknown connection_type: ${type}` };
 }
 
+/** Claim one specific PENDING job (PENDING -> DISPATCHING). Null if someone else took it. */
+function claimJobById(db, jobId) {
+  const tx = db.transaction(() => {
+    const fresh = db.prepare(`SELECT * FROM print_jobs WHERE job_id = ?`).get(jobId);
+    if (!fresh || fresh.status !== "PENDING") return null;
+    return updateJobStatus(db, fresh, "DISPATCHING", {
+      attemptCount: fresh.attempt_count + 1,
+      note: "Claimed by dispatcher",
+    });
+  });
+  return tx();
+}
+
 function claimNextJob(db) {
   const job = db
     .prepare(
@@ -190,7 +203,11 @@ export async function processNextJob(config) {
   const db = getDb();
   const claimed = claimNextJob(db);
   if (!claimed) return null;
+  return runClaimedJob(db, claimed, config);
+}
 
+/** Render and send one claimed (DISPATCHING) job, then record the outcome. */
+async function runClaimedJob(db, claimed, config) {
   const printer = db
     .prepare(`SELECT * FROM printers WHERE printer_id = ?`)
     .get(claimed.printer_id);
@@ -272,32 +289,95 @@ export async function processAllPending(config, limit = 50) {
   return results;
 }
 
+/**
+ * Print queue loop.
+ * - Starts at once when a ticket is queued: a temporary trigger on print_jobs
+ *   calls back into this process (every path that queues a ticket — orders,
+ *   bills before/after payment, reprints, receipts — wakes it).
+ * - Keeps going until the queue is empty (no pause between tickets).
+ * - One lane per printer (per host:port for network printers): a slow or
+ *   switched-off printer only holds its own tickets. Each lane prints its
+ *   tickets one at a time, oldest first, so order per printer is kept.
+ * - A check every dispatchIntervalMs stays as a backup.
+ */
 export function startDispatchLoop(config) {
   let stopped = false;
-  let timer = null;
-  let running = false;
+  let scheduled = false;
+  const busy = new Set();
+  const wired = new WeakSet();
 
-  const tick = async () => {
-    if (stopped || running) return;
-    running = true;
+  const schedule = () => {
+    if (stopped || scheduled) return;
+    scheduled = true;
+    setImmediate(pass);
+  };
+
+  // Wake on every queued ticket. Re-wired if the database connection is reopened.
+  const wire = (db) => {
+    if (wired.has(db)) return;
     try {
-      await processNextJob(config);
+      db.function("gtct_print_wake", { deterministic: false }, () => {
+        try { schedule(); } catch { /* never break the insert */ }
+        return 0;
+      });
+      db.exec(`
+        CREATE TEMP TRIGGER IF NOT EXISTS gtct_print_wake_ins AFTER INSERT ON main.print_jobs
+        WHEN NEW.status = 'PENDING' BEGIN SELECT gtct_print_wake(); END;
+        CREATE TEMP TRIGGER IF NOT EXISTS gtct_print_wake_upd AFTER UPDATE OF status ON main.print_jobs
+        WHEN NEW.status = 'PENDING' BEGIN SELECT gtct_print_wake(); END;`);
+      wired.add(db);
     } catch (err) {
-      log.error("Dispatch loop error", { error: err.message });
-    } finally {
-      running = false;
-      if (!stopped) {
-        timer = setTimeout(tick, config.dispatchIntervalMs);
-      }
+      log.warn("Print wake trigger not set; using the timed check only", { error: err.message });
     }
   };
 
-  timer = setTimeout(tick, config.dispatchIntervalMs);
+  const laneOf = (job, printers) => {
+    const p = printers.get(job.printer_id);
+    if (p && p.connection_type === "NETWORK_TCP" && p.host) return `tcp:${p.host}:${p.port ?? 9100}`;
+    return `printer:${job.printer_id}`;
+  };
+
+  function pass() {
+    scheduled = false;
+    if (stopped) return;
+    try {
+      const db = getDb();
+      wire(db);
+      const pending = db
+        .prepare(`SELECT job_id, printer_id FROM print_jobs WHERE status = 'PENDING' ORDER BY created_at ASC LIMIT 200`)
+        .all();
+      if (!pending.length) return;
+      const printers = new Map(
+        db.prepare(`SELECT printer_id, connection_type, host, port FROM printers`).all().map((p) => [p.printer_id, p])
+      );
+      const seen = new Set();
+      for (const job of pending) {
+        const lane = laneOf(job, printers);
+        if (seen.has(lane)) continue; // only the oldest ticket of each printer
+        seen.add(lane);
+        if (busy.has(lane)) continue;
+        const claimed = claimJobById(db, job.job_id);
+        if (!claimed) continue;
+        busy.add(lane);
+        runClaimedJob(db, claimed, config)
+          .catch((err) => log.error("Dispatch loop error", { error: err.message, jobId: claimed.job_id }))
+          .finally(() => {
+            busy.delete(lane);
+            schedule();
+          });
+      }
+    } catch (err) {
+      log.error("Dispatch loop error", { error: err.message });
+    }
+  }
+
+  const timer = setInterval(schedule, config.dispatchIntervalMs);
+  schedule();
 
   return {
     stop() {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      clearInterval(timer);
     },
   };
 }
@@ -349,7 +429,8 @@ function freshCashierPayload(db, job, oldPayload) {
     .get(job.order_id, job.tenant_id);
   const pay = readAllocationSummary(db, order.tenant_id, job.order_id, order.total_cents, { lenient: true });
   let paymentSummary = null;
-  if (pay.paymentStatus === "PAID" || pay.paymentStatus === "CREDIT") {
+  if (pay.paymentStatus === "PAID" || pay.paymentStatus === "CREDIT" ||
+      (pay.hasAllocations && Number(pay.unallocatedCents) <= 0)) {
     paymentSummary = {
       paymentStatus: pay.paymentStatus,
       paidCents: pay.paidCents,

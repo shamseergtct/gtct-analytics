@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -10,7 +11,10 @@ import {
   where,
 } from "firebase/firestore";
 import { Eye, EyeOff, Lock, Pencil, Plus, Save, Trash2, Unlock, X } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { db } from "../firebase";
+import { getOpenBill, onBillChange, openBill, refreshBill } from "../utils/billFloat.js";
+import { markDoc } from "../utils/clientDocs.js";
 import { useAuth } from "../context/AuthContext";
 import { useClient } from "../context/ClientContext";
 import { useShift, useUnsavedWork } from "../context/shift-context";
@@ -65,8 +69,21 @@ function todayYYYYMMDD() {
 }
 
 export default function PurchaseExpenseEntry() {
-  const { user } = useAuth();
-  const { activeClientId, activeClientData } = useClient();
+  const { user, displayName } = useAuth();
+  // Opened from Documents (?doc=…): the client's bill is shown above the form and
+  // marked "entered" once the batch is saved.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [billDocId, setBillDocId] = useState(() => searchParams.get("doc") || getOpenBill());
+  useEffect(() => onBillChange(() => setBillDocId(getOpenBill())), []);
+  useEffect(() => {
+    // Old links (?doc=…) open the floating window too.
+    const fromUrl = searchParams.get("doc");
+    if (fromUrl) {
+      openBill(fromUrl);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+  const { activeClientId, activeClientData, currencyDecimals: currencyDecimalsForBill } = useClient();
   const { activeShift, loadingShift, shiftError } = useShift();
   const vendorSelectorRef = useRef(null);
   const draftKey = `purchases:${activeClientId || "none"}`;
@@ -752,6 +769,22 @@ export default function PurchaseExpenseEntry() {
       });
 
       const savedCount = queuedEntries.length;
+      if (billDocId) {
+        // The client's bill floating on screen: mark it entered (several batches add up).
+        const total = queuedEntries.reduce((n, entry) => n + (Number(entry.amount) || 0), 0);
+        try {
+          const prevSnap = await getDoc(doc(db, "client_documents", billDocId));
+          const prev = prevSnap.exists() && prevSnap.data()?.status === "ENTERED" ? prevSnap.data()?.done || {} : {};
+          await markDoc(billDocId, "ENTERED", user, displayName, {
+            amount: roundMoney((Number(prev.amount) || 0) + total, currencyDecimalsForBill),
+            entries: (Number(prev.entries) || 0) + savedCount,
+            purchaseIds: [...(Array.isArray(prev.purchaseIds) ? prev.purchaseIds : []), ...refs.map((r) => r.purchaseRef.id)],
+          });
+          refreshBill();
+        } catch (markErr) {
+          console.warn("Could not mark the document entered", markErr);
+        }
+      }
       setQueuedEntries([]);
       resetEntryFields();
       clearDraft();
@@ -996,6 +1029,7 @@ export default function PurchaseExpenseEntry() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
+
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-3">

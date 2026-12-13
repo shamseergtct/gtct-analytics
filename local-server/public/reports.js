@@ -344,6 +344,7 @@ function cashInHandHtml() {
       ["+ Credit collected (cash)", escapeHtml(formatMoney(c.creditCollectedCents))],
       ["+ Advance received (cash)", escapeHtml(formatMoney(c.advanceInCents))],
       ["− Advance given back (cash)", escapeHtml(formatMoney(c.advanceOutCents))],
+      ...(c.riderBankCents ? [["− Rider cash paid into bank", escapeHtml(formatMoney(c.riderBankCents))]] : []),
       ["<strong>= Cash in hand</strong>", `<strong>${escapeHtml(formatMoney(c.totalCents))}</strong>`],
     ])}`;
 }
@@ -719,6 +720,9 @@ function paintStatement() {
   const m = (v) => escapeHtml(formatMoney(v));
   const body = st.entries
     .map((e, i) => {
+      if (e.kind === "OPENING") {
+        return `<tr class="cs-receipt"><td>${escapeHtml(dt(e.date))}</td><td><strong>Opening balance</strong> <small class="muted">before the POS</small></td><td class="num"></td><td class="num"></td><td class="num"><span class="reports-warn">${m(e.creditCents)}</span></td><td class="num"></td><td class="num"><strong>${m(e.balanceCents)}</strong></td></tr>`;
+      }
       if (e.kind === "RECEIPT") {
         return `<tr class="cs-receipt"><td>${escapeHtml(dt(e.date))}</td><td><strong>Receipt ${escapeHtml(e.receiptNo)}</strong>${e.paidVia ? ` <small class="muted">${escapeHtml(e.paidVia)}</small>` : ""}${e.note ? `<br><small class="muted">${escapeHtml(e.note)}</small>` : ""}</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num cs-in">${m(e.receiptCents)}</td><td class="num"><strong>${m(e.balanceCents)}</strong></td></tr>`;
       }

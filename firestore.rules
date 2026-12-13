@@ -2290,6 +2290,35 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Documents inbox: clients send bills / statements; the office (shop admin) works them.
+    match /client_documents/{docId} {
+      allow read: if canAccessClient(resource.data.clientId);
+      allow create: if request.resource.data.clientId is string
+        && canAccessClient(request.resource.data.clientId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.status == 'WAITING'
+        && request.resource.data.type in ['PURCHASE', 'EXPENSE', 'BANK', 'SALARY', 'OTHER']
+        && request.resource.data.pages is list
+        && request.resource.data.pages.size() > 0
+        && request.resource.data.pages.size() <= 20;
+      allow update: if canAccessClient(resource.data.clientId)
+        && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.pages == resource.data.pages
+        && (
+          isSuperAdmin()
+          || isShopAdmin()
+          || (
+            resource.data.status == 'QUERY'
+            && request.resource.data.status == 'WAITING'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reply', 'updatedAt'])
+          )
+        );
+      allow delete: if canAccessClient(resource.data.clientId)
+        && resource.data.status == 'WAITING'
+        && (resource.data.createdBy == request.auth.uid || isSuperAdmin() || isShopAdmin());
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

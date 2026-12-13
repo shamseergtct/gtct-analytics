@@ -139,3 +139,8 @@
 .pc-credit-results { display: grid; gap: 0.3rem; max-height: 12rem; overflow: auto; }
 .pc-credit-hit { justify-content: flex-start; text-align: left; min-height: 40px; }
 .pc-credit-new { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.4rem; }
+
+/* Admin: Mark as unpaid (takes every payment off the bill). */
+.pe-unpaid { width: 100%; min-height: 42px; border-radius: 10px; border: 1px solid #f1c4bf; background: #fff; color: #b42318; font: inherit; font-weight: 700; cursor: pointer; }
+.pe-unpaid.is-armed { background: #b42318; color: #fff; border-color: #b42318; }
+.pe-unpaid:disabled { opacity: .45; cursor: default; }

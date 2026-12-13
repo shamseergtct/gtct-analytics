@@ -1,5 +1,6 @@
 rules_version = '2';
 
+// Rules read the user profile from Firestore (needs the Storage → Firestore grant).
 service firebase.storage {
   match /b/{bucket}/o {
     function userProfile() {
@@ -33,6 +34,16 @@ service firebase.storage {
       allow read: if request.auth != null && userProfile() != null
         && userProfile().isActive != false && userProfile().role == 'super_admin';
       allow write: if false;
+    }
+
+    // Documents inbox pages (photos / PDFs), max 10 MB each.
+    match /client_docs/{clientId}/{docId}/{fileName} {
+      allow read: if canAccessClient(clientId);
+      allow create: if canAccessClient(clientId)
+        && request.resource.size <= 10 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*')
+          || request.resource.contentType == 'application/pdf');
+      allow delete: if canAccessClient(clientId);
     }
 
     match /inventory/{clientId}/{itemId}/{fileName} {

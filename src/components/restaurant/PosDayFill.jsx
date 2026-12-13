@@ -1,103 +1,188 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
 import { db } from "../../firebase";
 import { formatMoney } from "../../utils/money.js";
 import { posMoney } from "../../utils/posDayLinks.js";
+import { normPhone, shopDialCode } from "../../utils/posPhone.js";
+import { findPostedPosRefs, posMoneyKind, posMoneyParts, postPosMoneyPart } from "./posMoneyPost.js";
 
 const norm = (s) => String(s || "").trim().toLowerCase();
-const digits = (s) => String(s || "").replace(/\D/g, "");
 const rowId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `r${Date.now()}${Math.random()}`);
+const NEW_PARTY = "__new__";
+const nowMs = () => Date.now();
+
+/**
+ * Rider cash handed over by bank: older POS versions counted it in Cash (and only
+ * the bills in Bank). Move it so Cash + Bank + Credit = sales, like newer POS sends.
+ */
+function adjustRiderBank(s) {
+  const banks = s.banks || [];
+  const rider = banks.reduce((n, b) => n + Number(b.riderCents || 0), 0);
+  const bills = banks.reduce((n, b) => n + Number(b.billsCents || 0), 0);
+  if (!(rider > 0) || Number(s.bankCents || 0) !== bills) return s;
+  return { ...s, cashCents: Number(s.cashCents || 0) - rider, bankCents: Number(s.bankCents || 0) + rider };
+}
 
 /**
  * Restaurant POS day summary for this business date (sent by the POS when its
- * shift closes). "Fill from POS" pre-fills the Z sales breakdown; staff still
- * check it, pick any missing customer / bank, enter cash counted and save as
- * normal. Nothing is saved by this card.
+ * shift closes). Each POS bank account and credit customer of the day is linked
+ * once to an Analytics bank account / party (remembered per shop in
+ * pos_party_links); "Fill from POS" then pre-fills the Z sales breakdown from
+ * those links. Nothing of the Z-report is saved by this card.
  */
-export default function PosDayFill({ clientId, businessDate, decimals, parties = [], bankAccounts = [], onFill }) {
+export default function PosDayFill({
+  clientId, businessDate, decimals, currency, parties = [], bankAccounts = [],
+  canCreateParty = false, canViewBills = true, canPost = false, openShift = null, userId = "",
+  onAddCustomer, onFill,
+}) {
   const key = `${clientId}_${businessDate}`;
   const [loaded, setLoaded] = useState({ key: "", data: null });
+  const [linksFor, setLinksFor] = useState({ key: "", map: new Map() });
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState("");
+  const [postedFor, setPostedFor] = useState({ key: "", set: null });
+  const [posting, setPosting] = useState(false);
   const [noteFor, setNoteFor] = useState({ key: "", text: "" });
   const setNote = (text) => setNoteFor({ key, text });
   const note = noteFor.key === key ? noteFor.text : "";
 
-  // One-time read (no live listener): a listener that is refused (rules not yet
-  // deployed / no access) can break Firestore's other listeners on this page.
+  // One-time reads (no live listener): a refused listener can break the page's other listeners.
   useEffect(() => {
     if (!clientId || !/^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || ""))) return undefined;
     const k = `${clientId}_${businessDate}`;
     let alive = true;
-    const read = () => getDoc(doc(db, "pos_day_summaries", k))
-      .then((snap) => { if (alive) setLoaded({ key: k, data: snap.exists() ? snap.data() : null }); })
-      .catch(() => { if (alive) setLoaded({ key: k, data: null }); });
-    void read();
+    const read = () => {
+      getDoc(doc(db, "pos_day_summaries", k))
+        .then((snap) => { if (alive) setLoaded({ key: k, data: snap.exists() ? snap.data() : null }); })
+        .catch(() => { if (alive) setLoaded({ key: k, data: null }); });
+      getDocs(query(collection(db, "pos_party_links"), where("clientId", "==", clientId)))
+        .then((snap) => { if (alive) setLinksFor({ key: k, map: new Map(snap.docs.map((d) => [d.data().posCustomerId, d.data()])) }); })
+        .catch(() => { if (alive) setLinksFor({ key: k, map: new Map() }); });
+    };
+    read();
     // Check again when staff come back to this tab (the POS may have sent it meanwhile).
-    const onFocus = () => { if (!document.hidden) void read(); };
+    const onFocus = () => { if (!document.hidden) read(); };
     document.addEventListener("visibilitychange", onFocus);
     return () => { alive = false; document.removeEventListener("visibilitychange", onFocus); };
   }, [clientId, businessDate]);
 
   const day = loaded.key === key ? loaded.data : null;
+  const moneyRefs = (day?.summary?.money || []).flatMap((it) => posMoneyParts(it).map((p) => p.posRef)).join("|");
+  useEffect(() => {
+    if (!clientId || !moneyRefs) return undefined;
+    let alive = true;
+    findPostedPosRefs(clientId, moneyRefs.split("|"))
+      .then((set) => { if (alive) setPostedFor({ key: `${key}|${moneyRefs}`, set }); })
+      .catch(() => { if (alive) setPostedFor({ key: `${key}|${moneyRefs}`, set: null }); });
+    return () => { alive = false; };
+  }, [clientId, key, moneyRefs]);
   if (!day?.summary) return null;
-  const s = day.summary;
+  const links = linksFor.key === key ? linksFor.map : new Map();
+  const s = adjustRiderBank(day.summary);
   const dec = Number(s.currencyDecimals ?? decimals ?? 3);
   const m = (c) => formatMoney(posMoney(c, dec), dec);
   const received = day.receivedAt ? new Date(day.receivedAt).toLocaleString([], { hour12: false }) : "";
+  const dial = shopDialCode(currency);
+  const partyById = new Map(parties.map((p) => [p.id, p]));
+  const accountById = new Map(bankAccounts.map((a) => [a.id, a]));
+
+  // ---- What each POS line is linked to (link first, then a safe automatic match) ----
+  const money = s.money || [];
+  const moneyBankIds = new Set(money.filter((it) => Number(it.bankCents) > 0).map((it) => it.bankAccountId));
+  const bankRows = (s.banks || [])
+    .map((b) => ({ ...b, salesCents: Number(b.billsCents || 0) + Number(b.riderCents || 0) }))
+    .filter((b) => b.salesCents > 0 || moneyBankIds.has(b.accountId))
+    .map((b) => {
+      const l = links.get(`bank:${b.accountId}`);
+      if (l && accountById.has(l.partyId)) return { key: `bank:${b.accountId}`, kind: "bank", label: b.label, cents: b.salesCents, posAccountId: b.accountId, id: l.partyId, how: "linked" };
+      // POS label is "Name · Bank": exactly the same name as an Analytics account.
+      const parts = norm(b.label).split(/\s*·\s*/).filter(Boolean);
+      const hits = bankAccounts.filter((a) => [norm(a.accountName), norm(a.bankName)].some((n) => n && (n === norm(b.label) || parts.includes(n))));
+      return { key: `bank:${b.accountId}`, kind: "bank", label: b.label, cents: b.salesCents, posAccountId: b.accountId,
+        id: hits.length === 1 ? hits[0].id : "", how: hits.length === 1 ? "name" : "" };
+    });
+  const custMap = new Map();
+  const addCust = (c, field, cents) => {
+    if (!c.posCustomerId) return;
+    const cur = custMap.get(c.posCustomerId) || { ...c, cents: 0, creditCents: 0, advanceUsedCents: 0, moneyCents: 0 };
+    cur[field] += Number(cents || 0);
+    if (field !== "moneyCents") cur.cents += Number(cents || 0);
+    custMap.set(c.posCustomerId, cur);
+  };
+  for (const c of s.creditCustomers || []) if (Number(c.cents) > 0) addCust(c, "creditCents", c.cents);
+  for (const c of s.advanceUsed || []) if (Number(c.cents) > 0) addCust(c, "advanceUsedCents", c.cents);
+  for (const it of money) addCust(it, "moneyCents", Number(it.cashCents || 0) + Number(it.bankCents || 0));
+  const custRows = [...custMap.values()].map((c) => {
+    const label = [c.customerCode, c.name, c.phone].filter(Boolean).join(" · ");
+    const l = links.get(c.posCustomerId);
+    if (l && partyById.has(l.partyId)) return { key: c.posCustomerId, kind: "party", label, cents: c.cents, pos: c, id: l.partyId, how: "linked" };
+    // Same phone exactly (without the country code); never by name.
+    const ph = normPhone(c.phone, dial);
+    const hits = ph ? parties.filter((p) => normPhone(p.contact || p.phone, dial) === ph) : [];
+    return { key: c.posCustomerId, kind: "party", label, cents: c.cents, pos: c,
+      id: hits.length === 1 ? hits[0].id : "", how: hits.length === 1 ? "phone" : "" };
+  });
+  // Cash is one line for the day's total cash sales (no customer to link).
+  const rows = [...bankRows, ...custRows];
+  const toLink = rows.filter((r) => !r.id).length;
+
+  async function saveLink(row, targetId, targetName) {
+    await setDoc(doc(db, "pos_party_links", `${clientId}_${row.key}`), {
+      clientId, posCustomerId: row.key, partyId: targetId, partyName: targetName || "",
+      posLabel: row.label || "", updatedAt: nowMs(),
+    }, { merge: true });
+    setLinksFor((cur) => {
+      const map = new Map(cur.map);
+      map.set(row.key, { clientId, posCustomerId: row.key, partyId: targetId, partyName: targetName || "" });
+      return { key: cur.key, map };
+    });
+  }
+
+  async function choose(row, value) {
+    if (!value) return;
+    setSaving(row.key);
+    setNote("");
+    try {
+      if (value === NEW_PARTY) {
+        const party = await onAddCustomer({ name: row.pos?.name || row.label, contact: row.pos?.phone || "" });
+        await saveLink(row, party.id, party.name);
+      } else if (row.kind === "bank") {
+        await saveLink(row, value, accountById.get(value)?.accountName || "");
+      } else {
+        await saveLink(row, value, partyById.get(value)?.name || "");
+      }
+    } catch (err) {
+      setNote(err?.message || "Could not save the link.");
+    } finally {
+      setSaving("");
+    }
+  }
 
   async function fill() {
     setBusy(true);
     setNote("");
     try {
-      const snap = await getDocs(query(collection(db, "pos_party_links"), where("clientId", "==", clientId)));
-      const links = new Map(snap.docs.map((d) => [d.data().posCustomerId, d.data()]));
-      const partyById = new Map(parties.map((p) => [p.id, p]));
-      const linkedParty = (key) => {
-        const l = links.get(key);
-        const p = l && partyById.get(l.partyId);
-        return p ? { partyId: p.id, partyName: p.name || l.partyName || "" } : null;
-      };
-      let missing = 0;
-      // Cash: one line (pick the cash customer once, then remembered).
-      const cashParty = linkedParty("cash");
-      if (!cashParty && s.cashCents) missing += 1;
+      // Automatic matches (same bank name / same phone) are remembered as links too.
+      await Promise.all(rows.filter((r) => r.id && r.how !== "linked").map((r) =>
+        saveLink(r, r.id, r.kind === "bank" ? accountById.get(r.id)?.accountName : partyById.get(r.id)?.name)));
       const cash = s.cashCents
-        ? [{ rowId: rowId(), partyId: cashParty?.partyId || "", partyName: cashParty?.partyName || "", amount: String(posMoney(s.cashCents, dec)), posKey: "cash" }]
+        ? [{ rowId: rowId(), partyId: "", partyName: "Cash sales", amount: String(posMoney(s.cashCents, dec)) }]
         : [];
-      // Bank: one line per POS bank account (bill payments only).
-      const bank = (s.banks || []).filter((b) => Number(b.billsCents) > 0).map((b) => {
-        const l = links.get(`bank:${b.accountId}`);
-        let acc = l && bankAccounts.find((a) => a.id === l.partyId);
-        // POS label is "Name · Bank": match the Analytics account by either part.
-        const parts = norm(b.label).split(/\s*·\s*/).filter(Boolean);
-        if (!acc) acc = bankAccounts.find((a) => [norm(a.accountName), norm(a.bankName)].some((n) => n && (n === norm(b.label) || parts.includes(n))));
-        if (!acc) missing += 1;
-        return { rowId: rowId(), bankAccountId: acc?.id || "", bankAccountName: acc?.accountName || "",
-          amount: String(posMoney(b.billsCents, dec)), posAccountId: b.accountId || "" };
-      });
+      const bank = bankRows.map((r) => ({ rowId: rowId(), bankAccountId: r.id, bankAccountName: accountById.get(r.id)?.accountName || "",
+        amount: String(posMoney(r.cents, dec)), posAccountId: r.posAccountId || "" }));
       if (!bank.length && s.bankCents) {
-        missing += 1;
         bank.push({ rowId: rowId(), bankAccountId: "", bankAccountName: "", amount: String(posMoney(s.bankCents, dec)), posAccountId: "" });
       }
-      // Credit: one line per POS customer.
-      const credit = (s.creditCustomers || []).filter((c) => Number(c.cents) > 0).map((c) => {
-        let p = linkedParty(c.posCustomerId);
-        if (!p) {
-          const byPhone = digits(c.phone) && parties.find((x) => digits(x.contact || x.phone) && digits(x.contact || x.phone).endsWith(digits(c.phone).slice(-8)));
-          const byName = parties.find((x) => norm(x.name) === norm(c.name));
-          const hit = byPhone || byName;
-          p = hit ? { partyId: hit.id, partyName: hit.name || "" } : null;
-        }
-        if (!p) missing += 1;
-        // Not matched yet: the POS name is put in the search box so staff can pick the party.
-        return { rowId: rowId(), partyId: p?.partyId || "", partyName: p?.partyName || c.name || "",
-          amount: String(posMoney(c.cents, dec)), posCustomerId: c.posCustomerId || "",
-          posName: [c.customerCode, c.name, c.phone].filter(Boolean).join(" · ") };
-      });
+      // Credit = bills on credit + bills paid from the customer's advance (the advance
+      // itself is posted as a receipt, so the two meet on the customer's account).
+      const credit = custRows.filter((r) => r.cents > 0).map((r) => ({ rowId: rowId(), partyId: r.id,
+        partyName: r.id ? partyById.get(r.id)?.name || "" : r.pos?.name || "",
+        amount: String(posMoney(r.cents, dec)), posCustomerId: r.key,
+        posName: `${r.label}${r.pos?.advanceUsedCents ? ` (incl. ${m(r.pos.advanceUsedCents)} paid from advance)` : ""}` }));
       onFill({ cash, bank, credit });
-      setNote(missing
-        ? `Filled. ${missing} line${missing === 1 ? "" : "s"} need a customer / bank chosen (the POS name is shown). Your choice is remembered next time.`
+      setNote(toLink
+        ? `Filled. ${toLink} line${toLink === 1 ? " is" : "s are"} not linked yet: link ${toLink === 1 ? "it" : "them"} above or pick in the line below.`
         : "Filled from POS. Check the lines, enter cash counted, then save.");
     } catch (err) {
       setNote(err?.message || "Could not fill from POS.");
@@ -106,7 +191,79 @@ export default function PosDayFill({ clientId, businessDate, decimals, parties =
     }
   }
 
+  function rowSub(r) {
+    if (r.kind === "bank") {
+      const b = (s.banks || []).find((x) => x.accountId === r.posAccountId) || {};
+      const extra = Number(b.receiptsCents || 0) + Number(b.advanceCents || 0);
+      return [r.cents ? `sales ${m(r.cents)}` : "", extra ? `receipts / advance ${m(extra)}` : ""].filter(Boolean).join(" · ") || m(0);
+    }
+    const c = r.pos || {};
+    return [c.creditCents ? `credit ${m(c.creditCents)}` : "", c.advanceUsedCents ? `paid from advance ${m(c.advanceUsedCents)}` : "",
+      c.moneyCents ? `receipts / advance ${m(c.moneyCents)}` : ""].filter(Boolean).join(" · ") || m(0);
+  }
+
+  // ---- Receipts and advance → Analytics Payments & Receipts ----
+  const posted = postedFor.key === `${key}|${moneyRefs}` ? postedFor.set : null;
+  const custLink = new Map(custRows.map((r) => [r.key, r.id]));
+  const bankLink = new Map(bankRows.map((r) => [r.posAccountId, r.id]));
+  const moneyRows = money.map((it) => {
+    const kind = posMoneyKind(it.type);
+    const parts = posMoneyParts(it);
+    const done = posted ? parts.filter((p) => posted.has(p.posRef)) : [];
+    const partyId = custLink.get(it.posCustomerId) || "";
+    const needBank = Number(it.bankCents) > 0 && !bankLink.get(it.bankAccountId);
+    const needCashShift = Number(it.cashCents) > 0 && !openShift?.id;
+    let state = "ready";
+    if (!posted) state = "checking";
+    else if (it.status === "CANCELLED") state = done.length ? "cancelled-posted" : "cancelled";
+    else if (done.length === parts.length) state = "posted";
+    else if (!partyId) state = "link-customer";
+    else if (needBank) state = "link-bank";
+    else if (needCashShift) state = "no-shift";
+    return { it, kind, parts, done, partyId, state };
+  });
+  const toPost = moneyRows.filter((r) => r.state === "ready");
+
+  async function postMoney() {
+    if (!toPost.length) return;
+    setPosting(true);
+    setNote("");
+    let ok = 0;
+    try {
+      const fresh = await findPostedPosRefs(clientId, toPost.flatMap((r) => r.parts.map((p) => p.posRef)));
+      for (const r of toPost) {
+        const party = partyById.get(r.partyId);
+        for (const part of r.parts) {
+          if (fresh.has(part.posRef)) continue;
+          await postPosMoneyPart({ clientId, item: r.it, part, party, bankAccount: accountById.get(bankLink.get(r.it.bankAccountId)),
+            openShift, posDate: businessDate, userId, decimals: dec });
+          fresh.add(part.posRef);
+          ok += 1;
+        }
+      }
+      setNote(`Posted ${ok} entr${ok === 1 ? "y" : "ies"} to Payments & Receipts.`);
+    } catch (err) {
+      setNote(`${ok ? `Posted ${ok}, then stopped: ` : ""}${err?.message || "Could not post."}`);
+    } finally {
+      const set = await findPostedPosRefs(clientId, moneyRefs.split("|")).catch(() => null);
+      setPostedFor({ key: `${key}|${moneyRefs}`, set });
+      setPosting(false);
+    }
+  }
+  const stateText = {
+    checking: ["Checking…", "text-slate-400"],
+    ready: ["Ready to post", "text-sky-300"],
+    posted: ["✓ Posted", "text-emerald-300"],
+    "link-customer": ["Link the customer above", "text-amber-300"],
+    "link-bank": ["Link the bank above", "text-amber-300"],
+    "no-shift": ["Open a shift to post cash", "text-amber-300"],
+    cancelled: ["Cancelled in POS — not posted", "text-slate-400"],
+    "cancelled-posted": ["Cancelled in POS after posting — reverse it in Payments & Receipts", "text-rose-300"],
+  };
+
+  const sortedParties = [...parties].sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   const credits = s.creditCustomers || [];
+  const howText = { linked: "Linked", name: "Same name", phone: "Same phone" };
   return (
     <section className="mt-5 rounded-2xl border border-emerald-800/60 bg-emerald-950/30 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -115,9 +272,11 @@ export default function PosDayFill({ clientId, businessDate, decimals, parties =
           <p className="mt-0.5 text-xs text-slate-400">Sent by the restaurant POS{received ? ` at ${received}` : ""}{day.sendCount > 1 ? ` (sent ${day.sendCount} times — latest shown)` : ""}.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link to={`/reports/pos-day?date=${businessDate}`} className="rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800">
-            View bills
-          </Link>
+          {canViewBills ? (
+            <Link to={`/reports/pos-day?date=${businessDate}`} className="rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800">
+              View bills
+            </Link>
+          ) : null}
           <button type="button" disabled={busy} onClick={() => void fill()}
             className="rounded-xl bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60">
             {busy ? "Filling…" : "📥 Fill from POS"}
@@ -141,10 +300,98 @@ export default function PosDayFill({ clientId, businessDate, decimals, parties =
           </div>
         ))}
       </div>
-      {Number(s.advanceUsedCents) > 0 || Number(s.outstandingCents) > 0 ? (
+
+      {rows.length ? (
+        <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/40">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
+            <span className="text-sm font-semibold text-slate-200">POS links</span>
+            <span className={`rounded-lg px-2 py-0.5 text-xs ${toLink ? "bg-amber-900/50 text-amber-200" : "bg-emerald-900/50 text-emerald-200"}`}>
+              {toLink ? `${toLink} to link` : "All linked"}
+            </span>
+          </div>
+          <ul className="divide-y divide-slate-800">
+            {rows.map((r) => (
+              <li key={r.key} className="grid grid-cols-1 items-center gap-2 px-3 py-2 text-sm sm:grid-cols-[minmax(0,1.2fr)_auto_minmax(0,1.3fr)_7rem]">
+                <div className="min-w-0">
+                  <div className="truncate text-slate-100">{r.kind === "bank" ? "🏦 " : ""}{r.label}</div>
+                  <div className="text-xs text-slate-400">{rowSub(r)}</div>
+                </div>
+                <span className="hidden text-slate-500 sm:inline" aria-hidden="true">→</span>
+                <select
+                  value={r.id}
+                  disabled={saving === r.key}
+                  onChange={(e) => void choose(r, e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm text-slate-100"
+                  aria-label={`Analytics ${r.kind === "bank" ? "bank account" : "party"} for ${r.label}`}
+                >
+                  <option value="">{r.kind === "bank" ? "Choose bank account…" : "Choose party…"}</option>
+                  {r.kind === "party" && r.pos && canCreateParty && onAddCustomer ? (
+                    <option value={NEW_PARTY}>+ Create new party “{r.pos.name || r.label}”</option>
+                  ) : null}
+                  {r.kind === "bank"
+                    ? bankAccounts.map((a) => <option key={a.id} value={a.id}>{[a.accountName, a.bankName].filter(Boolean).join(" · ")}</option>)
+                    : sortedParties.map((p) => <option key={p.id} value={p.id}>{[p.partyCode, p.name, p.contact || p.phone].filter(Boolean).join(" · ")}</option>)}
+                </select>
+                <span className={`text-xs ${r.id ? (r.how === "linked" ? "text-emerald-300" : "text-sky-300") : "text-amber-300"}`}>
+                  {saving === r.key ? "Saving…" : r.id ? `✓ ${howText[r.how] || "Linked"}` : "Not linked"}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
+            Linked once, remembered for this shop. Customers match automatically only by the exact same phone number{dial ? ` (without +${dial})` : ""}.
+            {!canCreateParty ? " A shop admin can create new parties." : ""}
+          </p>
+        </div>
+      ) : null}
+
+      {moneyRows.length ? (
+        <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/40">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
+            <span className="text-sm font-semibold text-slate-200">Receipts and advance</span>
+            {canPost ? (
+              <button type="button" disabled={posting || !toPost.length} onClick={() => void postMoney()}
+                className="rounded-lg bg-sky-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-sky-600 disabled:opacity-50">
+                {posting ? "Posting…" : toPost.length ? `📥 Post ${toPost.length} to Payments & Receipts` : "Nothing to post"}
+              </button>
+            ) : (
+              <span className="text-xs text-slate-400">A shop admin posts these.</span>
+            )}
+          </div>
+          <ul className="divide-y divide-slate-800">
+            {moneyRows.map((r) => (
+              <li key={r.it.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                <div className="min-w-0">
+                  <div className="text-slate-100">
+                    {r.kind?.label || r.it.type}{r.it.ref ? ` ${r.it.ref}` : ""} · {[r.it.customerCode, r.it.name].filter(Boolean).join(" · ")}
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    {[r.it.cashCents ? `cash ${m(r.it.cashCents)}` : "", r.it.bankCents ? `bank ${m(r.it.bankCents)}` : ""].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <span className={`text-xs ${stateText[r.state][1]}`}>{stateText[r.state][0]}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
+            Each item is posted once, as a receipt or payment on the customer (cash on the open shift, bank on the POS date).
+          </p>
+        </div>
+      ) : null}
+
+      {Array.isArray(s.advanceUsed) ? (
+        Number(s.advanceUsedCents) > 0 ? (
+          <p className="mt-2 text-xs text-slate-400">
+            Bills paid from advance are filled as credit on that customer; the advance received is posted as a receipt, so the customer balance stays right.
+          </p>
+        ) : null
+      ) : Number(s.advanceUsedCents) > 0 ? (
         <p className="mt-2 text-xs text-amber-300/90">
-          Bills paid from customer advance and unpaid bills are not cash, bank or credit, so they are not part of this Z-report.
+          This day was sent by an older POS: bills paid from advance are not included. Send the day again from the POS to include them.
         </p>
+      ) : null}
+      {Number(s.outstandingCents) > 0 ? (
+        <p className="mt-2 text-xs text-amber-300/90">Unpaid bills are not cash, bank or credit, so they are not part of this Z-report.</p>
       ) : null}
       {note ? <p className="mt-2 text-sm text-emerald-200">{note}</p> : null}
     </section>

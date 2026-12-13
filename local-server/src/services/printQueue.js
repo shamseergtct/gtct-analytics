@@ -6,6 +6,7 @@ import { loadConfig } from "../config.js";
 import { getShopSettings } from "./shopSettings.js";
 import { formatMoneyMinor } from "../util/money.js";
 import { customerCodeFor } from "./customers.js";
+import { log } from "../util/logger.js";
 
 function serviceFields(order) {
   let serverName = "";
@@ -1053,4 +1054,63 @@ export function discountFields(order) {
     discountReason: order.discount_reason || "",
     discountNote: order.discount_note || "",
   };
+}
+
+/**
+ * Automatic cleanup: print jobs older than `days` (default 7) are deleted with
+ * their events. Only finished / failed / reviewed jobs — never PENDING or
+ * DISPATCHING. Bills still reprint from the order itself (print-now).
+ * Deletes in small batches so the till is never held up.
+ */
+export const PRINT_JOB_KEEP_DAYS = 7;
+
+export function pruneOldPrintJobs(tenantId, { days = PRINT_JOB_KEEP_DAYS, batch = 2000, maxBatches = 1, now = Date.now() } = {}) {
+  const shopId = String(tenantId || "").trim();
+  if (!shopId) return { deleted: 0, more: false };
+  const db = getDb();
+  const cutoff = new Date(now - Math.max(1, Number(days) || PRINT_JOB_KEEP_DAYS) * 86400000).toISOString();
+  const placeholders = CLEARABLE_JOB_STATUSES.map(() => "?").join(",");
+  const pick = db.prepare(`SELECT job_id FROM print_jobs
+    WHERE tenant_id = ? AND status IN (${placeholders}) AND created_at < ? LIMIT ?`);
+  const delEvents = db.prepare(`DELETE FROM print_job_events WHERE job_id = ?`);
+  const delJob = db.prepare(`DELETE FROM print_jobs WHERE job_id = ? AND tenant_id = ?`);
+  let deleted = 0;
+  let more = false;
+  for (let i = 0; i < maxBatches; i++) {
+    const ids = pick.all(shopId, ...CLEARABLE_JOB_STATUSES, cutoff, batch).map((r) => r.job_id);
+    if (!ids.length) { more = false; break; }
+    db.transaction(() => {
+      for (const id of ids) {
+        delEvents.run(id);
+        deleted += delJob.run(id, shopId).changes;
+      }
+    })();
+    more = ids.length === batch;
+    if (!more) break;
+  }
+  return { deleted, more, cutoff };
+}
+
+/** Runs the cleanup 2 minutes after start, then every 6 hours. A big backlog is cleared a batch at a time. */
+export function startPrintJobCleanupLoop(config, { firstDelayMs = 120000, everyMs = 6 * 3600000 } = {}) {
+  const shopId = config?.testTenantId;
+  if (!shopId) return () => {};
+  let timer = null;
+  let stopped = false;
+  const runOnce = () => {
+    if (stopped) return;
+    try {
+      const r = pruneOldPrintJobs(shopId);
+      if (r.deleted) log.info("Old print jobs cleaned", { deleted: r.deleted, before: r.cutoff });
+      // Backlog (first run on an old database): next batch shortly, so printing is never blocked for long.
+      timer = setTimeout(runOnce, r.more ? 2000 : everyMs);
+    } catch (err) {
+      log.warn("Print job cleanup failed", { error: err.message });
+      timer = setTimeout(runOnce, everyMs);
+    }
+    timer?.unref?.();
+  };
+  timer = setTimeout(runOnce, firstDelayMs);
+  timer.unref?.();
+  return () => { stopped = true; if (timer) clearTimeout(timer); };
 }

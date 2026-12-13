@@ -35,7 +35,11 @@ import {
   CircleHelp,
   PanelLeftClose,
   PanelLeftOpen,
+  Inbox,
 } from "lucide-react";
+import { countWaiting, isOfficeRole, markDoc } from "../utils/clientDocs.js";
+import FloatingBill from "./FloatingBill.jsx";
+import { closeBill, getOpenBill, onBillChange } from "../utils/billFloat.js";
 
 const SIDEBAR_STORAGE_KEY = "gtct.sidebarOpen";
 
@@ -57,6 +61,22 @@ export default function Layout() {
 
   const nav = useNavigate();
   const location = useLocation();
+  // Office (shop admin / super admin): documents waiting for this shop (menu badge).
+  const [waitingDocs, setWaitingDocs] = useState({ key: "", n: 0 });
+  // Client document floating over every page until closed.
+  const [openBill, setOpenBill] = useState(() => ({ id: getOpenBill(), rev: 0 }));
+  useEffect(() => onBillChange(() => setOpenBill((b) => ({ id: getOpenBill(), rev: b.rev + 1 }))), []);
+  const openBillId = openBill.id;
+  const docsKey = isOfficeRole(role) && activeClientId ? `${activeClientId}|${location.pathname}` : "";
+  useEffect(() => {
+    if (!docsKey) return undefined;
+    let alive = true;
+    countWaiting(docsKey.split("|")[0])
+      .then((n) => { if (alive) setWaitingDocs({ key: docsKey, n }); })
+      .catch(() => { if (alive) setWaitingDocs({ key: docsKey, n: 0 }); });
+    return () => { alive = false; };
+  }, [docsKey]);
+  const waitingCount = waitingDocs.key === docsKey ? waitingDocs.n : 0;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(readSidebarOpen);
 
@@ -147,6 +167,7 @@ export default function Layout() {
       { to: "/external-sales", label: "External Sales", icon: ClipboardList },
       { to: "/shift-close", label: "Z-Report", icon: Clock3 },
       { to: "/purchases", label: "Purchases & Expenses", icon: ReceiptText },
+      { to: "/documents", label: "Documents", icon: Inbox },
       { to: "/purchase-orders", label: "Purchase Orders", icon: FileSpreadsheet },
       { to: "/payments-receipts", label: "Payments & Receipts", icon: HandCoins },
       { to: "/internal-transfers", label: "Internal Transfers", icon: RefreshCcw },
@@ -174,6 +195,7 @@ export default function Layout() {
         ...(activeClientData?.shop_type === "restaurant" ? [{ to: "/reports/pos-day", label: "POS Day Details", icon: FileText }] : []),
         { to: "/reports/transactions", label: "Range Reports", icon: FileText },
         { to: "/party-reports", label: "Party Reports", icon: BarChart3 },
+        { to: "/documents", label: "Documents", icon: Inbox },
         { to: "/help", label: "Help", icon: CircleHelp },
       ];
     }
@@ -181,7 +203,10 @@ export default function Layout() {
     if (isStaff) {
       return [
         { to: "/restaurant-sales", label: "Restaurant Sales", icon: ShoppingCart },
+        // Restaurant shops: staff fill the Z-report from the POS and link customers / banks (saving stays with shop admin).
+        ...(activeClientData?.shop_type === "restaurant" ? [{ to: "/shift-close", label: "Z-Report", icon: Clock3 }] : []),
         { to: "/staff-inventory", label: "Staff Inventory", icon: Package },
+        { to: "/documents", label: "Documents", icon: Inbox },
         { to: "/help", label: "Help", icon: CircleHelp },
       ];
     }
@@ -393,6 +418,9 @@ export default function Layout() {
             <NavLink key={to} to={to} className={linkClass} tabIndex={sidebarOpen ? 0 : -1}>
               {Icon ? <Icon className="h-4 w-4" /> : null}
               {label}
+              {to === "/documents" && waitingCount ? (
+                <span className="ml-auto rounded-full bg-amber-500 px-2 text-xs font-semibold text-black">{waitingCount}</span>
+              ) : null}
             </NavLink>
           ))}
         </nav>
@@ -484,6 +512,9 @@ export default function Layout() {
                 >
                   {Icon ? <Icon className="h-4 w-4" /> : null}
                   {label}
+                  {to === "/documents" && waitingCount ? (
+                    <span className="ml-auto rounded-full bg-amber-500 px-2 text-xs font-semibold text-black">{waitingCount}</span>
+                  ) : null}
                 </NavLink>
               ))}
             </nav>
@@ -501,6 +532,22 @@ export default function Layout() {
           <UnsavedDraftGuard />
           <div className="mx-auto w-full min-w-0 max-w-[1600px] p-3 sm:p-4 md:p-6">
             <Outlet />
+            {openBillId ? (
+              <FloatingBill
+                key={`${openBillId}:${openBill.rev}`}
+                docId={openBillId}
+                clientId={activeClientId}
+                onClose={closeBill}
+                onDone={isOfficeRole(role) ? async (d) => {
+                  try {
+                    await markDoc(d.id, "ENTERED", user, displayName, { note: "Done" });
+                    closeBill();
+                  } catch (err) {
+                    window.alert(err?.message || "Could not mark it done.");
+                  }
+                } : undefined}
+              />
+            ) : null}
           </div>
         </ShopAdminOpsGate>
       </main>

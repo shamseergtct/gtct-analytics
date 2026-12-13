@@ -11,6 +11,7 @@ import { creditCollectedForOrder, listReceiptsInRange, creditOpenByCustomer } fr
 import { previewCommissionAccrual } from "./deliveryCommissionAccruals.js";
 import { advanceReport, advanceBalances } from "./customerAdvances.js";
 import { listShopRiders } from "./deliveryShopAssign.js";
+import { openingBalances } from "./customerOpening.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -918,9 +919,10 @@ export function getShopReports(shopId, query = {}, options = {}) {
   };
 
   // Customers tab: per-customer totals (the order's customer, else the credit customer).
+  // "+credit_customer_id" keeps SQLite on the (shop, order) index: one bill's rows, not every credit row.
   const creditCidStmt = db.prepare(
     `SELECT credit_customer_id AS cid FROM order_payment_allocations
-     WHERE shop_id = ? AND order_id = ? AND credit_cents > 0 AND credit_customer_id IS NOT NULL
+     WHERE shop_id = ? AND order_id = ? AND credit_cents > 0 AND +credit_customer_id IS NOT NULL
      ORDER BY created_at LIMIT 1`
   );
   const customerMap = new Map();
@@ -1085,7 +1087,11 @@ export function getShopReports(shopId, query = {}, options = {}) {
     }
   }
 
+  // Rider handed the day's cash over by bank: those bills were cash with the rider,
+  // but the money reached the shop's bank, so it moves from Cash to Bank in the totals.
+  let riderBankCents = 0;
   for (const t of riderBankTransfers(db, shopId, filters)) {
+    riderBankCents += t.cents;
     const row = bankRow(t.accountId);
     row.riderCount += 1;
     row.riderCents += t.cents;
@@ -1124,14 +1130,20 @@ export function getShopReports(shopId, query = {}, options = {}) {
     row.totalCents += signed;
     row.advances.push({ businessDate: m.businessDate, customerName: m.name || "", ref: m.ref || "", kind: m.kind, cents: signed });
   }
-  // Cash in hand = cash from bills + credit collected in cash + advance received in cash − advance given back in cash.
+  // Cash in hand = cash from bills + credit collected in cash + advance received in cash
+  //   − advance given back in cash − rider cash paid into the bank.
   const cashInHand = {
     billsCents: payments.cashCents,
     creditCollectedCents: creditCollected.cashCents,
     advanceInCents: advance?.receivedCashCents || 0,
     advanceOutCents: advance?.returnedCashCents || 0,
+    riderBankCents,
   };
-  cashInHand.totalCents = cashInHand.billsCents + cashInHand.creditCollectedCents + cashInHand.advanceInCents - cashInHand.advanceOutCents;
+  cashInHand.totalCents =
+    cashInHand.billsCents + cashInHand.creditCollectedCents + cashInHand.advanceInCents - cashInHand.advanceOutCents - riderBankCents;
+  // Money actually received, by where it went (bills paid by bank + rider hand-over by bank).
+  const receivedCashCents = payments.cashCents - riderBankCents;
+  const receivedBankCents = payments.bankCents + riderBankCents;
   const bankAccounts = [...bankMap.values()].sort((a, b) => b.totalCents - a.totalCents);
   const credit = buildCreditReport(db, shopId, filters, creditCollected, creditReceipts);
 
@@ -1240,8 +1252,9 @@ export function getShopReports(shopId, query = {}, options = {}) {
         paidCents: payments.paidCents,
         creditCents: payments.creditCents,
         outstandingCents: payments.outstandingCents,
-        cashCents: payments.cashCents,
-        bankCents: payments.bankCents,
+        cashCents: receivedCashCents,
+        bankCents: receivedBankCents,
+        riderBankCents,
         bankAccounts: bankAccounts.map(({ accountId, label, counterCents, riderCents, totalCents }) => ({
           accountId,
           label,
@@ -1289,8 +1302,9 @@ export function getShopReports(shopId, query = {}, options = {}) {
       paidCents: payments.paidCents,
       creditCents: payments.creditCents,
       outstandingCents: payments.outstandingCents,
-      cashCents: payments.cashCents,
-      bankCents: payments.bankCents,
+      cashCents: receivedCashCents,
+      bankCents: receivedBankCents,
+      riderBankCents,
       advanceUsedCents: payments.advanceCents,
       creditCollectedCents: creditCollected.totalCents,
       advanceReceivedCents: advance?.receivedCents || 0,
@@ -1358,8 +1372,14 @@ function buildCreditReport(db, shopId, filters, collected, receipts) {
     const next = new Date(`${filters.to}T12:00:00Z`);
     next.setUTCDate(next.getUTCDate() + 1);
     const after = next.toISOString().slice(0, 10);
-    const opening = givenBefore(filters.from) - collectedBefore(filters.from);
-    const closing = givenBefore(after) - collectedBefore(after);
+    // Opening balances "to collect" count as credit given on their date.
+    const obAll = openingBalances(db, shopId, "COLLECT");
+    const obBefore = (day) => [...obAll.values()].reduce((n, o) => n + (o.asOfDate < day ? o.amountCents : 0), 0);
+    const obCollectedBefore = (day) => Number(db.prepare(`SELECT COALESCE(SUM(l.amount_cents),0) AS n
+        FROM credit_receipt_lines l JOIN credit_receipts r ON r.receipt_id = l.receipt_id
+        WHERE r.shop_id = ? AND r.status = 'ACTIVE' AND l.order_id LIKE 'OB:%' AND r.business_date < ?`).get(shopId, day).n || 0);
+    const opening = givenBefore(filters.from) + obBefore(filters.from) - collectedBefore(filters.from) - obCollectedBefore(filters.from);
+    const closing = givenBefore(after) + obBefore(after) - collectedBefore(after) - obCollectedBefore(after);
     const byCustomer = new Map();
     const row = (id) => {
       if (!byCustomer.has(id)) byCustomer.set(id, { customerId: id, givenCents: 0, collectedCents: 0 });
@@ -1370,6 +1390,9 @@ function buildCreditReport(db, shopId, filters, collected, receipts) {
         WHERE a.shop_id = ? AND a.credit_cents > 0 AND o.status = 'OPEN' AND a.credit_customer_id IS NOT NULL
           AND ${dateOf} >= ? AND ${dateOf} <= ? GROUP BY a.credit_customer_id`).all(shopId, filters.from, filters.to)) {
       row(r.cid).givenCents += Number(r.n || 0);
+    }
+    for (const [cid, o] of obAll) {
+      if (o.asOfDate >= filters.from && o.asOfDate <= filters.to) row(cid).givenCents += o.amountCents;
     }
     for (const r of receipts) {
       if (r.status !== "ACTIVE" || !r.customerId) continue;
@@ -1541,7 +1564,9 @@ export function getCustomerStatement(shopId, customerId, query = {}) {
       .prepare(
         `SELECT r.receipt_id, r.receipt_no, r.business_date, r.created_at, r.cash_cents, r.bank_cents, r.bank_account_id, r.note,
                 COALESCE((SELECT SUM(l.amount_cents) FROM credit_receipt_lines l JOIN orders o2 ON o2.order_id = l.order_id
-                  WHERE l.receipt_id = r.receipt_id AND o2.status = 'OPEN'), 0) AS applied
+                  WHERE l.receipt_id = r.receipt_id AND o2.status = 'OPEN'), 0)
+                + COALESCE((SELECT SUM(l.amount_cents) FROM credit_receipt_lines l
+                  WHERE l.receipt_id = r.receipt_id AND l.order_id LIKE 'OB:%'), 0) AS applied
          FROM credit_receipts r WHERE r.shop_id = ? AND r.customer_id = ? AND r.status = 'ACTIVE'
          ORDER BY r.created_at`
       )
@@ -1550,6 +1575,9 @@ export function getCustomerStatement(shopId, customerId, query = {}) {
     receipts = [];
   }
   let opening = 0;
+  // Opening balance "to collect" (before the POS) counts as credit on its date.
+  const ob = openingBalances(db, shopId, "COLLECT", [customerId]).get(customerId);
+  if (ob && ob.asOfDate < filters.from) opening += ob.amountCents;
   for (const r of creditRows) if (r.d < filters.from) opening += Number(r.credit || 0);
   for (const r of receipts) if (r.business_date < filters.from) opening -= Number(r.applied || 0);
 
@@ -1557,7 +1585,7 @@ export function getCustomerStatement(shopId, customerId, query = {}) {
   const orderBankParts = makeOrderBankParts(db, shopId);
   const orderIds = new Set(creditRows.filter((r) => r.d >= filters.from && r.d <= filters.to).map((r) => r.order_id));
   for (const r of db
-    .prepare(`SELECT o.order_id FROM orders o WHERE o.tenant_id = ? AND o.customer_id = ? AND o.status != 'VOID' AND ${dateOf} >= ? AND ${dateOf} <= ?`)
+    .prepare(`SELECT o.order_id FROM orders o WHERE +o.tenant_id = ? AND o.customer_id = ? AND o.status != 'VOID' AND ${dateOf} >= ? AND ${dateOf} <= ?`)
     .all(shopId, customerId, filters.from, filters.to))
     orderIds.add(r.order_id);
   const entries = [];
@@ -1591,6 +1619,10 @@ export function getCustomerStatement(shopId, customerId, query = {}) {
       receiptCents: 0,
     });
   }
+  if (ob && ob.asOfDate >= filters.from && ob.asOfDate <= filters.to) {
+    entries.push({ kind: "OPENING", date: ob.asOfDate, at: "", billCents: 0, paidCents: 0,
+      creditCents: ob.amountCents, receiptCents: 0 });
+  }
   for (const r of receipts) {
     if (r.business_date < filters.from || r.business_date > filters.to) continue;
     const ways = [];
@@ -1617,7 +1649,9 @@ export function getCustomerStatement(shopId, customerId, query = {}) {
   for (const e of entries) {
     balance += e.creditCents - e.receiptCents;
     e.balanceCents = balance;
-    if (e.kind === "BILL") {
+    if (e.kind === "OPENING") {
+      totals.creditCents += e.creditCents;
+    } else if (e.kind === "BILL") {
       totals.bills += 1;
       totals.billCents += e.billCents;
       totals.paidCents += e.paidCents;

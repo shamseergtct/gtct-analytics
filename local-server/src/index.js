@@ -10,6 +10,7 @@ import { startTestAutoBackups } from "./backup/testBackup.js";
 import { recordTestBackupAttempt } from "./backup/testBackupManagement.js";
 import { startCloudDeliveryBridgeLoop } from "./services/cloudDeliveryBridge.js";
 import { startCloudOutboxLoop } from "./services/cloudDayClose.js";
+import { startPrintJobCleanupLoop } from "./services/printQueue.js";
 import { startCallerIdAgent } from "./services/callerIdAgent.js";
 import { assignMissingCustomerNumbers } from "./services/customers.js";
 
@@ -66,6 +67,7 @@ async function boot() {
   const dispatcher = startDispatchLoop(config);
   const cloudBridge = startCloudDeliveryBridgeLoop(config);
   startCloudOutboxLoop(config);
+  startPrintJobCleanupLoop(config);
 
   await new Promise((resolve, reject) => {
     // Port taken = another GTCT POS copy is already serving. Say so once and stop

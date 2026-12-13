@@ -119,8 +119,10 @@ export function listRiderRequests(shopId) {
             COALESCE(NULLIF(u.full_name, ''), u.username, p.driver_user_id) AS rider,
             (SELECT COUNT(*) FROM order_payment_allocations a WHERE a.shop_id = p.shop_id AND a.order_id = p.order_id) AS allocs,
             (SELECT COUNT(*) FROM order_settlements s WHERE s.shop_id = p.shop_id AND s.order_id = p.order_id) AS settled,
-            (SELECT decision FROM delivery_credit_reviews v WHERE v.shop_id = p.shop_id AND v.order_id = p.order_id
-               AND v.report_version = p.version) AS credit_decision
+            COALESCE((SELECT decision FROM delivery_credit_reviews v WHERE v.shop_id = p.shop_id AND v.order_id = p.order_id
+               AND v.report_version = p.version AND v.decision = 'CREDIT_REJECTED'),
+             (SELECT decision FROM delivery_split_credit_decisions d WHERE d.shop_id = p.shop_id AND d.order_id = p.order_id
+               AND d.report_version = p.version)) AS credit_decision
      FROM delivery_order_payment_reports p
      JOIN orders o ON o.tenant_id = p.shop_id AND o.order_id = p.order_id
      LEFT JOIN staff_users u ON u.shop_id = p.shop_id AND u.user_id = p.driver_user_id
@@ -134,8 +136,13 @@ export function listRiderRequests(shopId) {
       if (r.credit_decision || Number(r.allocs) > 0 || Number(r.settled) > 0) continue;
       out.push({ key: `CREDIT:${r.order_id}:${r.version}`, type: "CREDIT", ...common, reason: "" });
     } else if (r.report_type === "SHOP_PAID_REPORTED") {
-      if (Number(r.allocs) > 0 || Number(r.settled) > 0) continue;
-      out.push({ key: `PAYMENT:${r.order_id}:${r.version}`, type: "PAYMENT", ...common, reason: "Paid at shop / bank — confirm the payment" });
+      // Same rule as the order card: open until confirmed (already paid → Confirm; not paid → Take payment).
+      let review = null;
+      try { review = readSplitReview(db, shopId, r.order_id); } catch { review = null; }
+      if (!review || review.shopPaid?.state !== "PENDING") continue;
+      out.push({ key: `PAYMENT:${r.order_id}:${r.version}`, type: "PAYMENT", ...common,
+        alreadyPaid: Boolean(review.shopPaid.alreadySettled),
+        reason: review.shopPaid.alreadySettled ? "Says paid at shop — bill is already paid, confirm it" : "Says paid at shop — take the payment" });
     } else {
       let review = null;
       try {

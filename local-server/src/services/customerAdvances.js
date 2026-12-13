@@ -18,6 +18,7 @@ import { recordAudit } from "./audit.js";
 import { getBusinessShift } from "./businessShifts.js";
 import { formatCustomerCode } from "./customers.js";
 import { getShopSettings } from "./shopSettings.js";
+import { openingBalances } from "./customerOpening.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -49,6 +50,8 @@ function sums(db, shopId, ids) {
       FROM order_payment_allocations a JOIN orders o ON o.order_id=a.order_id AND o.tenant_id=a.shop_id
       WHERE a.shop_id=? AND a.advance_cents>0 AND o.status<>'VOID'${filter("a.advance_customer_id")}
       GROUP BY a.advance_customer_id`).all(shopId, ...args)) add(r.cid, -r.n);
+  // Opening balance "to pay" (the shop owed the customer before the POS).
+  for (const [cid, o] of openingBalances(db, shopId, "PAY", ids || null)) add(cid, o.amountCents);
   for (const r of db.prepare(`SELECT customer_id AS cid, SUM(advance_cents) AS n
       FROM credit_receipts WHERE shop_id=? AND status='ACTIVE' AND advance_cents>0${filter("customer_id")}
       GROUP BY customer_id`).all(shopId, ...args)) add(r.cid, -r.n);
@@ -340,6 +343,12 @@ export function listAdvanceMovements(db, shopId, { from = "", to = "", customerI
         amountCents: Number(r.amount_cents), note: r.note || "", by: r.by_name || "" });
     }
   }
+  for (const [cid, o] of openingBalances(db, shopId, "PAY", customerId ? [customerId] : null)) {
+    if (!inRange(o.asOfDate)) continue;
+    rows.push({ at: `${o.asOfDate}T00:00:00.000Z`, businessDate: o.asOfDate, customerId: cid, kind: "OPENING",
+      label: "Opening balance", ref: "", cashCents: 0, bankCents: 0, bankShort: "",
+      amountCents: o.amountCents, note: "", by: "" });
+  }
   const custA = customerId ? " AND a.advance_customer_id = ?" : "";
   for (const r of db.prepare(`SELECT a.created_at, a.advance_customer_id, a.advance_cents, o.order_number,
         COALESCE(o.business_date, substr(a.created_at,1,10)) AS day, ${userName} AS by_name
@@ -418,6 +427,8 @@ export function advanceReport(db, shopId, from, to) {
     returnedCents: returned,
     returnedCashCents: returnedCash,
     returnedBankCents: returnedBank,
+    // Opening balances (to pay) dated inside the range: not money received.
+    openingSetCents: sum(inside, ["OPENING"]),
     closingCents: opening + inside.reduce((n, r) => n + r.amountCents, 0),
     movements: inside.map(named),
     customers: [...balances.entries()].filter(([, n]) => n !== 0)

@@ -16,6 +16,7 @@ import { nowIso } from "../util/time.js";
 import { recordAudit } from "./audit.js";
 import { formatCustomerCode } from "./customers.js";
 import { readAllocationSummary, recordPaymentAllocation } from "./paymentAllocations.js";
+import { advanceBalance } from "./customerAdvances.js";
 import { enqueueCashierReceiptAfterPayment } from "./printQueue.js";
 import { log } from "../util/logger.js";
 
@@ -136,6 +137,16 @@ function creditOwnerOf(db, shopId, orderId) {
   }
 }
 
+function advanceForEdit(db, shopId, order, live) {
+  if (!order.customer_id) return 0;
+  let balance = 0;
+  try { balance = advanceBalance(db, shopId, order.customer_id); } catch { balance = 0; }
+  const onBill = live.allocations
+    .filter((a) => Number(a.advance_cents) > 0 && (a.advance_customer_id || order.customer_id) === order.customer_id)
+    .reduce((n, a) => n + Number(a.advance_cents), 0);
+  return Math.max(0, balance) + onBill;
+}
+
 export function getPaymentEditInfo(shopId, orderId) {
   const db = getDb();
   const order = db.prepare(`SELECT * FROM orders WHERE order_id = ? AND tenant_id = ?`).get(orderId, shopId);
@@ -180,6 +191,8 @@ export function getPaymentEditInfo(shopId, orderId) {
     currencyDecimals: Number(order.currency_decimals != null ? order.currency_decimals : 3),
     customerId: order.customer_id || "",
     customerName: order.customer_name || "",
+    // Advance the order's customer can put on this bill: his balance + what this bill already uses.
+    advanceAvailableCents: advanceForEdit(db, shopId, order, live),
     // Walk-in bill already on someone's credit: that customer (changeable in Edit payment).
     creditCustomer: creditOwnerOf(db, shopId, orderId),
     current: describe(live),
@@ -297,6 +310,54 @@ export function editOrderPayment(shopId, orderId, input, actor) {
     }
   }
   return { ok: true, correctionId, oldParts, newParts: out.newParts, summary: out.result?.summary, cashierPrint };
+}
+
+/**
+ * Admin: take every payment off a bill — it goes back to Unpaid (Pending payments).
+ * Advance used goes back to the customer; credit comes off his account.
+ * Same safety rules, history ("Changes") and audit as Edit payment.
+ * input: { version, reason }
+ */
+export function markOrderUnpaid(shopId, orderId, input, actor) {
+  if (actor?.role !== "admin" || !actor?.userId) fail(403, "Only Admin can mark a bill as unpaid.", "ADMIN_ONLY");
+  const reason = String(input?.reason || "").trim().slice(0, 200);
+  if (reason.length < 3) fail(400, "Write the reason for marking this bill unpaid.", "REASON_REQUIRED");
+  const db = getDb();
+  const run = db.transaction(() => {
+    const order = db.prepare(`SELECT * FROM orders WHERE order_id = ? AND tenant_id = ?`).get(orderId, shopId);
+    const live = livePayment(db, shopId, orderId);
+    const blocked = blockReason(db, shopId, order, live);
+    if (blocked) fail(409, blocked, "PAYMENT_EDIT_BLOCKED");
+    const version = live.allocations.map((a) => a.allocation_id).concat(live.settlement ? [live.settlement.settlement_id] : []).join(",");
+    if (String(input?.version || "") !== version)
+      fail(409, "This payment was changed on another screen. Close and open Edit payment again.", "PAYMENT_CHANGED");
+    const oldParts = describe(live);
+    const correctionId = newId("pcorr");
+    const at = nowIso();
+    db.prepare(
+      `INSERT INTO order_payment_corrections
+        (correction_id, shop_id, order_id, old_payment_json, reason, created_by_user_id, created_by_role, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(correctionId, shopId, orderId,
+      JSON.stringify({ parts: oldParts, allocations: live.allocations, settlement: live.settlement }),
+      reason, actor.userId, actor.role, at);
+    db.prepare(`DELETE FROM order_payment_allocations WHERE shop_id = ? AND order_id = ?`).run(shopId, orderId);
+    db.prepare(`DELETE FROM order_settlements WHERE shop_id = ? AND order_id = ?`).run(shopId, orderId);
+    db.prepare(
+      `UPDATE order_payment_balances SET paid_cents = 0, balance_cents = order_total_cents, payment_status = 'UNPAID', updated_at = ?
+       WHERE shop_id = ? AND order_id = ?`
+    ).run(at, shopId, orderId);
+    db.prepare(`UPDATE order_payment_corrections SET new_payment_json = ? WHERE correction_id = ?`)
+      .run(JSON.stringify({ parts: [], unpaid: true }), correctionId);
+    recordAudit({
+      actorRole: actor.role, actorUserId: actor.userId, action: "payment.mark_unpaid",
+      entityType: "order", entityId: orderId,
+      detail: { shopId, orderId, correctionId, reason, oldParts },
+    });
+    return { correctionId, oldParts };
+  });
+  const out = run.immediate();
+  return { ok: true, ...out, unpaid: true };
 }
 
 /** Bills whose payments are more than the bill total (should never happen; shown to Admin). */

@@ -12,6 +12,7 @@ import { getShopSettings } from "./shopSettings.js";
 import { formatCustomerCode } from "./customers.js";
 import { log } from "../util/logger.js";
 import { advanceBalance, advanceBalances, requireAdvance } from "./customerAdvances.js";
+import { isOpeningOrderId, openingBalances, openingCollected, openingOrderId } from "./customerOpening.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -38,7 +39,7 @@ function receivedByOrder(db, shopId, orderIds) {
     .prepare(
       `SELECT l.order_id, SUM(l.amount_cents) AS cents FROM credit_receipt_lines l
        JOIN credit_receipts r ON r.receipt_id = l.receipt_id
-       WHERE r.shop_id = ? AND r.status = 'ACTIVE' AND l.order_id IN (${marks})
+       WHERE +r.shop_id = ? AND r.status = 'ACTIVE' AND l.order_id IN (${marks})
        GROUP BY l.order_id`
     )
     .all(shopId, ...orderIds)) {
@@ -70,6 +71,13 @@ function creditBills(db, shopId, customerId) {
        ORDER BY COALESCE(o.business_date, substr(o.created_at, 1, 10)), o.created_at`
     )
     .all(shopId, customerId);
+  // Opening balance "to collect": the customer's oldest open item, settled first.
+  const ob = openingBalances(db, shopId, "COLLECT", [customerId]).get(customerId);
+  if (ob) {
+    rows.unshift({ order_id: openingOrderId(customerId), order_number: "Opening balance", token_number: null,
+      business_date: ob.asOfDate, created_at: "", total_cents: ob.amountCents, currency_code: getShopSettings(shopId).currencyCode,
+      order_type_name: "Opening balance", order_type: "", credit_cents: ob.amountCents });
+  }
   const got = receivedByOrder(db, shopId, rows.map((r) => r.order_id));
   return rows.map((r) => {
     const credit = Number(r.credit_cents || 0);
@@ -138,7 +146,7 @@ function mapReceipt(db, r) {
     cancelReason: r.cancel_reason || "",
     lines: lines.map((l) => ({
       orderId: l.order_id,
-      orderNumber: l.order_number || "",
+      orderNumber: isOpeningOrderId(l.order_id) ? "Opening balance" : l.order_number || "",
       tokenNumber: l.token_number == null ? null : Number(l.token_number),
       businessDate: l.business_date || "",
       amountCents: Number(l.amount_cents || 0),
@@ -358,6 +366,10 @@ export function creditOpenByCustomer(shopId, customerIds) {
       )
       .all(shopId, ...customerIds);
     for (const r of rows) out.set(r.cid, Math.max(0, Number(r.credit || 0) - Number(r.received || 0)));
+    // Opening balances still to collect.
+    const ob = openingBalances(db, shopId, "COLLECT", customerIds);
+    const got = openingCollected(db, shopId, [...ob.keys()]);
+    for (const [cid, o] of ob) out.set(cid, (out.get(cid) || 0) + Math.max(0, o.amountCents - (got.get(cid) || 0)));
   } catch {
     /* older DB */
   }
@@ -377,6 +389,16 @@ export function listCreditCustomers(shopId, q = "") {
        GROUP BY a.credit_customer_id`
     )
     .all(shopId);
+  // Customers with an opening balance to collect count too.
+  const obAll = openingBalances(db, shopId, "COLLECT");
+  for (const [cid, o] of obAll) {
+    const r = rows.find((x) => x.cid === cid);
+    if (r) {
+      r.credit = Number(r.credit || 0) + o.amountCents;
+      r.bills = Number(r.bills || 0) + 1;
+      if (o.asOfDate < String(r.oldest || "9999")) r.oldest = o.asOfDate;
+    } else rows.push({ cid, bills: 1, credit: o.amountCents, oldest: o.asOfDate });
+  }
   const ids = rows.map((r) => r.cid);
   const open = creditOpenByCustomer(shopId, ids);
   const cust = new Map();

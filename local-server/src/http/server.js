@@ -7,8 +7,10 @@ import {
 } from "../services/rememberedLogins.js";
 import fs from "node:fs";
 import { queueDayClose, runCloudOutbox, cloudOutboxStatus } from "../services/cloudDayClose.js";
+import { createPosDocument, listPosDocuments, replyPosDocument, sendPendingDocuments } from "../services/posDocuments.js";
+import { getOpeningBalance, setOpeningBalance } from "../services/customerOpening.js";
 import { printOrderNow } from "../services/printNow.js";
-import { getPaymentEditInfo, editOrderPayment, findOverpaidBills, fixOverpaidBill } from "../services/paymentEdit.js";
+import { getPaymentEditInfo, editOrderPayment, markOrderUnpaid, findOverpaidBills, fixOverpaidBill } from "../services/paymentEdit.js";
 import { quickAddItems } from "../services/quickAdd.js";
 import { setOrderDiscount } from "../services/orderDiscount.js";
 import { callBackDelivery } from "../services/deliveryCallback.js";
@@ -182,6 +184,7 @@ import {
   confirmSplitShopPaid,
   approveSplitCredit,
   rejectSplitCredit,
+  ackSplitShopPaid,
 } from "../services/deliverySplitReview.js";
 import {
   decideReleaseRequest,
@@ -224,7 +227,7 @@ import {
   listPendingPayments,
   toPublicSettlementError,
 } from "../services/settlements.js";
-import { advanceBalances, getCustomerAdvance, returnAdvance, listAdvanceCustomers, listAdvancePayments, cancelAdvancePayment, printAdvancePayment } from "../services/customerAdvances.js";
+import { advanceBalance, advanceBalances, getCustomerAdvance, returnAdvance, listAdvanceCustomers, listAdvancePayments, cancelAdvancePayment, printAdvancePayment } from "../services/customerAdvances.js";
 import {
   listSalesBankAccounts,
   listManagedBankAccounts,
@@ -1383,6 +1386,33 @@ export function createServer(config) {
         return;
       }
 
+      // Documents for the GTCT office (bills, statements): Admin and Cashier.
+      const docReplyRoute = path.match(/^\/v1\/documents\/([^/]+)\/reply$/);
+      if ((path === "/v1/documents" && (method === "GET" || method === "POST")) || (method === "POST" && docReplyRoute)) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !["admin", "cashier"].includes(auth.role)) {
+          sendJson(res, 403, { error: "Only Admin and Cashier can send documents." }); return;
+        }
+        try {
+          if (method === "GET") {
+            sendJson(res, 200, await listPosDocuments(config));
+          } else if (docReplyRoute) {
+            const body = await readBody(req);
+            sendJson(res, 200, await replyPosDocument(config, decodeURIComponent(docReplyRoute[1]), body.text));
+          } else {
+            const body = await readBody(req, { maxBytes: 45 * 1024 * 1024 });
+            const out = createPosDocument(config, body, auth);
+            sendJson(res, 201, out);
+            // Try to upload right away (offline: the outbox loop retries).
+            setTimeout(() => { void sendPendingDocuments(config).catch(() => {}); }, 300);
+          }
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       // Payments tab (Admin): customers with advance, payments made, print, cancel.
       const advPayRoute = path.match(/^\/v1\/advance-payments\/([^/]+)\/(print|cancel)$/);
       if ((method === "GET" && (path === "/v1/advance-customers" || path === "/v1/advance-payments")) || (method === "POST" && advPayRoute)) {
@@ -1406,6 +1436,28 @@ export function createServer(config) {
       }
 
       // Customer advance: balance + history (admin + cashier); give back (admin only).
+      // Customer opening balance (to collect / to pay): read by Admin & Cashier, set by Admin.
+      const openingRoute = path.match(/^\/v1\/customers\/([^/]+)\/opening-balance$/);
+      if (openingRoute && (method === "GET" || method === "PUT")) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !["admin", "cashier"].includes(auth.role)) {
+          sendJson(res, 403, { error: "Cashier/Admin required." }); return;
+        }
+        try {
+          const cid = decodeURIComponent(openingRoute[1]);
+          if (method === "GET") sendJson(res, 200, getOpeningBalance(config.testTenantId, cid));
+          else {
+            if (auth.role !== "admin") { sendJson(res, 403, { error: "Only Admin can set the opening balance." }); return; }
+            const body = await readBody(req);
+            sendJson(res, 200, setOpeningBalance(config.testTenantId, cid, body, auth, advanceBalance));
+          }
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       const advanceRoute = path.match(/^\/v1\/customers\/([^/]+)\/advance(\/return)?$/);
       if (advanceRoute && ((method === "GET" && !advanceRoute[2]) || (method === "POST" && advanceRoute[2]))) {
         const auth = requireAuth(req, res, config);
@@ -3265,7 +3317,9 @@ export function createServer(config) {
               ? approveSplitCredit(config.testTenantId, orderId, body, auth)
               : action === 'REJECT_CREDIT'
                 ? rejectSplitCredit(config.testTenantId, orderId, body, auth)
-                : null;
+                : action === 'ACK_SHOP_PAID'
+                  ? ackSplitShopPaid(config.testTenantId, orderId, body, auth)
+                  : null;
           if (!result) { sendJson(res,400,{error:'Unknown action.',code:'INVALID_ACTION'}); return; }
           sendJson(res,200,{ ok:true, review: readSplitReview(getDb(), config.testTenantId, orderId) });
         } catch(err) { sendJson(res,err.status || 400,{error:err.message,code:err.code}); }
@@ -3759,6 +3813,21 @@ export function createServer(config) {
         return;
       }
 
+      // Admin: take every payment off a bill (back to Unpaid).
+      const markUnpaidRoute = path.match(/^\/v1\/orders\/([^/]+)\/mark-unpaid$/);
+      if (markUnpaidRoute && method === 'POST') {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== 'admin' || !auth.userId) { sendJson(res, 403, { error: 'Only Admin can mark a bill as unpaid.', code: 'ADMIN_ONLY' }); return; }
+        try {
+          const body = await readBody(req);
+          sendJson(res, 200, markOrderUnpaid(config.testTenantId, decodeURIComponent(markUnpaidRoute[1]), body, auth));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       const payEditRoute = path.match(/^\/v1\/orders\/([^/]+)\/payment-edit$/);
       if (payEditRoute && (method === 'GET' || method === 'POST')) {
         const auth = requireAuth(req, res, config);
@@ -3769,7 +3838,7 @@ export function createServer(config) {
         }
         const orderId = decodeURIComponent(payEditRoute[1]);
         try {
-          if (method === 'GET') sendJson(res, 200, getPaymentEditInfo(config.testTenantId, orderId));
+          if (method === 'GET') sendJson(res, 200, { ...getPaymentEditInfo(config.testTenantId, orderId), canMarkUnpaid: auth.role === 'admin' });
           else {
             const body = await readBody(req);
             sendJson(res, 200, editOrderPayment(config.testTenantId, orderId, body, auth));

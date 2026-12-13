@@ -12,6 +12,7 @@ import {
 import { Landmark, Pencil, Plus, X } from "lucide-react";
 import { db } from "../firebase";
 import { useClient } from "../context/ClientContext.jsx";
+import { usePosLinkTags } from "../components/restaurant/usePosLinkTags.js";
 import ModuleHelpButton from "../components/ModuleHelpButton.jsx";
 import {
   formatMoney,
@@ -41,6 +42,7 @@ const EMPTY_FORM = {
 export default function BankAccounts() {
   const { activeClientId, activeClientData, currency, currencyDecimals } =
     useClient();
+  const posTags = usePosLinkTags(activeClientId, activeClientData?.shop_type === "restaurant");
   const currencyPrefix = currency ? `${currency} ` : "";
 
   const [accounts, setAccounts] = useState([]);
@@ -323,6 +325,14 @@ export default function BankAccounts() {
                   >
                     <td className="px-4 py-3 font-medium text-white">
                       {account.accountName}
+                      {posTags.has(account.id) ? (
+                        <span
+                          className="ml-2 rounded-md bg-emerald-900/40 px-1.5 py-0.5 text-[11px] font-normal text-emerald-200"
+                          title={`Linked to POS: ${posTags.get(account.id).join(", ")}`}
+                        >
+                          POS {posTags.get(account.id).join(", ")}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3">{account.bankName || "—"}</td>
                     <td className="px-4 py-3">

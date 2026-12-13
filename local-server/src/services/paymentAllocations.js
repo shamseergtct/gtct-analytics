@@ -232,7 +232,9 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
   const wantCashierPrint = input?.printCashier !== false;
   if (result.created && wantCashierPrint && result._paymentSummary &&
       (result._paymentSummary.paymentStatus === 'PAID' ||
-       result._paymentSummary.paymentStatus === 'CREDIT')) {
+       result._paymentSummary.paymentStatus === 'CREDIT' ||
+       // Paid in parts with credit (e.g. cash + credit): nothing left to pay → print too.
+       Number(result._paymentSummary.unallocatedCents) <= 0)) {
     try {
       const job = enqueueCashierReceiptAfterPayment(orderId, {
         paymentStatus: result._paymentSummary.paymentStatus,

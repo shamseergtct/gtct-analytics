@@ -13,7 +13,7 @@ function el(tag, className, text) {
   return n;
 }
 
-const METHOD_LABEL = { CASH: "Cash", BANK: "Bank", CREDIT: "Credit" };
+const METHOD_LABEL = { CASH: "Cash", BANK: "Bank", CREDIT: "Credit", ADVANCE: "Advance" };
 const REASONS = ["Wrong method", "Customer paid by card", "Moved to credit", "Paid cash, not credit"];
 
 function newSubmissionId() {
@@ -129,8 +129,11 @@ export async function openPaymentEdit(opts) {
   form.append(el("p", "pe-label", "New payment"));
   const quick = el("div", "pe-quick");
   const rows = {};
-  const methods = ["CASH", "BANK", "CREDIT"];
+  // Advance: only for the order's own customer, when he has advance (or this bill already uses it).
+  const advanceMax = Number(info.advanceAvailableCents || 0);
+  const methods = info.customerId && advanceMax > 0 ? ["CASH", "BANK", "CREDIT", "ADVANCE"] : ["CASH", "BANK", "CREDIT"];
   for (const m of methods) {
+    if (m === "ADVANCE" && advanceMax < info.recordedCents) continue; // no "All advance" when it is not enough
     const b = el("button", "pe-quick-btn", `All ${METHOD_LABEL[m].toLowerCase()}`);
     b.type = "button";
     b.addEventListener("click", () => {
@@ -166,6 +169,7 @@ export async function openPaymentEdit(opts) {
       rows.BANK.bankRow = bankRow;
       form.append(bankRow);
     }
+    if (m === "ADVANCE") form.append(el("p", "pe-hint", `Advance available: ${fmt(advanceMax)}`));
   }
   const creditHint = el("p", "pe-hint", "");
   form.append(creditHint);
@@ -213,6 +217,60 @@ export async function openPaymentEdit(opts) {
   confirmLine.hidden = true;
   panel.append(error, confirmLine);
 
+  // Admin: take every payment off the bill (back to Unpaid). Uses the reason above; tap twice.
+  let unpaidArmed = false;
+  const unpaidBtn = info.canMarkUnpaid ? el("button", "pe-unpaid", "Mark as unpaid") : null;
+  if (unpaidBtn) {
+    unpaidBtn.type = "button";
+    unpaidBtn.addEventListener("click", async () => {
+      if (busy) return;
+      if (reasonInput.value.trim().length < 3) {
+        error.hidden = false;
+        error.textContent = "Write or pick a reason, then Mark as unpaid.";
+        reasonInput.focus();
+        return;
+      }
+      if (!unpaidArmed) {
+        unpaidArmed = true;
+        unpaidBtn.textContent = `Tap again: remove all payments (${partsText(info.current)})`;
+        unpaidBtn.classList.add("is-armed");
+        setTimeout(() => {
+          if (!unpaidArmed || busy) return;
+          unpaidArmed = false;
+          unpaidBtn.textContent = "Mark as unpaid";
+          unpaidBtn.classList.remove("is-armed");
+        }, 5000);
+        return;
+      }
+      busy = true;
+      unpaidBtn.textContent = "Saving…";
+      paint();
+      const res = await api(`/v1/orders/${encodeURIComponent(orderId)}/mark-unpaid`, "POST", {
+        version: info.version, reason: reasonInput.value.trim(),
+      });
+      busy = false;
+      if (!res.ok) {
+        unpaidArmed = false;
+        unpaidBtn.textContent = "Mark as unpaid";
+        unpaidBtn.classList.remove("is-armed");
+        paint();
+        error.hidden = false;
+        error.textContent = res.json?.error || "The bill was not changed.";
+        return;
+      }
+      panel.replaceChildren(
+        el("h2", "pe-title", "Bill is unpaid now"),
+        el("p", "pe-done", `${partsText(res.json.oldParts)} → Unpaid. It is back in Pending payments.`)
+      );
+      const ok = el("button", "btn primary pe-full", "Done");
+      ok.type = "button";
+      ok.addEventListener("click", () => dlg.close());
+      panel.append(ok);
+      if (typeof opts.onDone === "function") await opts.onDone();
+    });
+    panel.append(unpaidBtn);
+  }
+
   const actions = el("div", "pe-actions");
   const cancel = el("button", "btn ghost", "Cancel");
   cancel.type = "button";
@@ -236,6 +294,7 @@ export async function openPaymentEdit(opts) {
       CASH: toCents(rows.CASH.input.value),
       BANK: toCents(rows.BANK.input.value),
       CREDIT: toCents(rows.CREDIT.input.value),
+      ADVANCE: rows.ADVANCE ? toCents(rows.ADVANCE.input.value) : 0,
     };
   }
   function newParts(a) {
@@ -246,13 +305,15 @@ export async function openPaymentEdit(opts) {
       out.push({ method: "BANK", cents: a.BANK, bank: opt && opt.value ? opt.textContent.split(" · ")[0] : "" });
     }
     if (a.CREDIT) out.push({ method: "CREDIT", cents: a.CREDIT, customer: creditCustomer?.name || "" });
+    if (a.ADVANCE) out.push({ method: "ADVANCE", cents: a.ADVANCE });
     return out;
   }
   function problem() {
     const a = amounts();
-    if ([a.CASH, a.BANK, a.CREDIT].some((n) => Number.isNaN(n))) return "Check the amounts.";
-    const total = a.CASH + a.BANK + a.CREDIT;
+    if ([a.CASH, a.BANK, a.CREDIT, a.ADVANCE].some((n) => Number.isNaN(n))) return "Check the amounts.";
+    const total = a.CASH + a.BANK + a.CREDIT + a.ADVANCE;
     if (total !== info.recordedCents) return "";
+    if (a.ADVANCE > advanceMax) return `Only ${fmt(advanceMax)} advance is available.`;
     if (a.BANK && !rows.BANK.select.value) return "Select a bank account.";
     if (a.CREDIT && !creditCustomer) return "Select a customer for the credit.";
     const same = JSON.stringify(newParts(a).map((p) => [p.method, p.cents])) ===
@@ -265,7 +326,7 @@ export async function openPaymentEdit(opts) {
   }
   function paint() {
     const a = amounts();
-    const total = [a.CASH, a.BANK, a.CREDIT].reduce((n, v) => n + (Number.isNaN(v) ? 0 : v), 0);
+    const total = [a.CASH, a.BANK, a.CREDIT, a.ADVANCE].reduce((n, v) => n + (Number.isNaN(v) ? 0 : v), 0);
     const diff = info.recordedCents - total;
     rows.BANK.bankRow.hidden = !a.BANK;
     const wantsCredit = Boolean(a.CREDIT) && !Number.isNaN(a.CREDIT);
@@ -276,8 +337,10 @@ export async function openPaymentEdit(opts) {
     left.classList.toggle("is-ok", diff === 0);
     const p = diff === 0 ? problem() : "";
     go.disabled = busy || diff !== 0 || Boolean(p);
-    error.hidden = !(diff === 0 && p);
-    error.textContent = diff === 0 ? p : "";
+    // "Same as now" only greys out Review change; no red message (it confused Mark as unpaid).
+    const quiet = p === "This is the same as the current payment.";
+    error.hidden = !(diff === 0 && p) || quiet;
+    error.textContent = diff === 0 && !quiet ? p : "";
     if (confirming && !go.disabled) {
       confirmLine.hidden = false;
       confirmLine.textContent = `Change ${partsText(info.current)} → ${partsText(newParts(a))}?`;
@@ -314,6 +377,8 @@ export async function openPaymentEdit(opts) {
       creditCents: a.CREDIT,
       bankAccountId: a.BANK ? rows.BANK.select.value : undefined,
       creditCustomerId: a.CREDIT ? creditCustomer?.customerId : undefined,
+      advanceCents: a.ADVANCE || 0,
+      advanceCustomerId: a.ADVANCE ? info.customerId : undefined,
       currencyCode: info.currencyCode,
       printCashier: false, // asked after saving
       submissionId: newSubmissionId(),
@@ -364,7 +429,7 @@ export async function openPaymentEdit(opts) {
         : "";
       const li = el("li", "");
       li.append(
-        el("strong", "", `${partsText(h.oldParts)} → ${partsText(h.newParts)}`),
+        el("strong", "", `${partsText(h.oldParts)} → ${h.newParts?.length ? partsText(h.newParts) : "Unpaid"}`),
         el("span", "", [h.by, time, h.reason].filter(Boolean).join(" · "))
       );
       list.append(li);

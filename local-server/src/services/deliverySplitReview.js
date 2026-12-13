@@ -67,14 +67,35 @@ export function readSplitReview(db, shopId, orderId) {
   const cashReq = Number(r.cash_cents);
   const shopReq = Number(r.shop_paid_cents || 0);
   const creditReq = Number(r.credit_cents || 0);
+  // Rejected here, or (older screens) rejected through the plain credit review.
   const rejected = db.prepare(`SELECT note, decided_at FROM delivery_split_credit_decisions
     WHERE shop_id = ? AND order_id = ? AND report_version = ? AND decision = 'REJECTED'`)
-    .get(shopId, orderId, r.version);
+    .get(shopId, orderId, r.version)
+    || (r.report_type === 'CREDIT_REPORTED' ? db.prepare(`SELECT note, reviewed_at AS decided_at FROM delivery_credit_reviews
+      WHERE shop_id = ? AND order_id = ? AND report_version = ? AND decision = 'CREDIT_REJECTED'`)
+      .get(shopId, orderId, r.version) : null);
   const cash = { requiredCents: cashReq, handedCents: Math.min(fromRider, cashReq),
     state: cashReq === 0 ? 'NONE' : fromRider >= cashReq ? 'HANDED_OVER' : 'WITH_RIDER' };
+  // Bill already settled by the shop (cash / bank / credit / advance, any split):
+  // nothing to take — the shop only confirms. A payment taken after the rider's
+  // report is that confirmation (Take payment from the review = one step).
+  const alreadySettled = Boolean(alloc.hasAllocations || alloc.legacySettlement) && Number(alloc.unallocatedCents) <= 0;
+  let shopAck = false;
+  if (shopReq > 0 && alreadySettled && counter < shopReq) {
+    try {
+      shopAck = Boolean(db.prepare(`SELECT 1 FROM delivery_shop_paid_acks WHERE shop_id = ? AND order_id = ? AND report_version = ?`)
+        .get(shopId, orderId, r.version));
+    } catch { shopAck = false; }
+    if (!shopAck) {
+      const last = db.prepare(`SELECT MAX(created_at) AS at FROM order_payment_allocations WHERE shop_id = ? AND order_id = ?`).get(shopId, orderId)?.at;
+      shopAck = Boolean(last && String(last) >= String(r.updated_at || r.reported_at || ''));
+    }
+  }
   const shopPaid = { requiredCents: shopReq, recordedCents: Math.min(counter, shopReq),
-    dueCents: Math.max(0, shopReq - counter),
-    state: shopReq === 0 ? 'NONE' : counter >= shopReq ? 'CONFIRMED' : 'PENDING' };
+    dueCents: alreadySettled ? 0 : Math.max(0, shopReq - counter),
+    alreadySettled: Boolean(alreadySettled),
+    paidWith: { cashCents: alloc.cashCents, bankCents: alloc.bankCents, creditCents: alloc.creditCents, advanceCents: alloc.advanceCents || 0 },
+    state: shopReq === 0 ? 'NONE' : counter >= shopReq || shopAck ? 'CONFIRMED' : 'PENDING' };
   const credit = { requiredCents: creditReq, recordedCents: Math.min(alloc.creditCents, creditReq),
     dueCents: Math.max(0, creditReq - alloc.creditCents),
     state: creditReq === 0 ? 'NONE' : alloc.creditCents >= creditReq ? 'APPROVED'
@@ -112,6 +133,7 @@ export function confirmSplitShopPaid(shopId, orderId, input, actor) {
   const db = getDb();
   const review = currentReview(db, shopId, orderId, input?.reportVersion);
   if (review.shopPaid.state !== 'PENDING') fail(409, 'Shop payment is already recorded.', 'NOTHING_TO_CONFIRM');
+  if (review.shopPaid.alreadySettled) fail(409, 'This bill is already paid. Press Confirm.', 'ALREADY_PAID_CONFIRM');
   const tender = String(input?.tender || '').toUpperCase();
   if (!['CASH', 'BANK'].includes(tender)) fail(400, 'Choose Cash or Bank.', 'TENDER_REQUIRED');
   const due = review.shopPaid.dueCents;
@@ -127,6 +149,24 @@ export function confirmSplitShopPaid(shopId, orderId, input, actor) {
   }, actor);
 }
 
+/** Bill already paid at the shop (any way): the cashier just confirms the rider's "paid at shop". */
+export function ackSplitShopPaid(shopId, orderId, input, actor) {
+  guardActor(actor);
+  const db = getDb();
+  return db.transaction(() => {
+    const review = currentReview(db, shopId, orderId, input?.reportVersion);
+    if (review.shopPaid.state !== 'PENDING') fail(409, 'Nothing to confirm. Refresh.', 'NOTHING_TO_CONFIRM');
+    if (!review.shopPaid.alreadySettled) fail(409, 'This bill is not paid yet. Use Take payment.', 'NOT_PAID_YET');
+    const at = nowIso();
+    db.prepare(`INSERT OR IGNORE INTO delivery_shop_paid_acks (shop_id, order_id, report_version, acked_by_user_id, acked_at)
+      VALUES (?, ?, ?, ?, ?)`).run(shopId, orderId, review.reportVersion, actor.userId, at);
+    recordAudit({ actorRole: actor.role, actorUserId: actor.userId, action: 'delivery.split.shop_paid.ack',
+      entityType: 'order', entityId: orderId,
+      detail: { shopId, orderId, reportVersion: review.reportVersion, paidWith: review.shopPaid.paidWith } });
+    return readSplitReview(db, shopId, orderId);
+  }).immediate();
+}
+
 /** Shop approves the credit part: a credit allocation to the order's customer. */
 export function approveSplitCredit(shopId, orderId, input, actor) {
   guardActor(actor);
@@ -139,13 +179,21 @@ export function approveSplitCredit(shopId, orderId, input, actor) {
   const creditCustomerId = order?.customer_id || String(input?.creditCustomerId || '').trim();
   if (!creditCustomerId) fail(400, 'Select the customer who will pay later.', 'CREDIT_CUSTOMER_REQUIRED');
   // Rider credit approval is a review action — do not auto-print a receipt.
-  return recordPaymentAllocation(shopId, orderId, {
-    submissionId: input?.submissionId,
-    cashCents: 0, bankCents: 0, creditCents: review.credit.dueCents,
-    creditCustomerId,
-    currencyCode: review.currencyCode,
-    printCashier: input?.printCashier === true,
-  }, actor);
+  // An older screen may have saved only a decision ("approved", nothing on the bill).
+  // That decision is replaced by the real credit on the bill, in one step.
+  return db.transaction(() => {
+    db.prepare(`DELETE FROM delivery_credit_reviews WHERE shop_id = ? AND order_id = ?
+      AND decision = 'CREDIT_APPROVED'
+      AND NOT EXISTS (SELECT 1 FROM order_payment_allocations a WHERE a.shop_id = ? AND a.order_id = ?)`)
+      .run(shopId, orderId, shopId, orderId);
+    return recordPaymentAllocation(shopId, orderId, {
+      submissionId: input?.submissionId,
+      cashCents: 0, bankCents: 0, creditCents: review.credit.dueCents,
+      creditCustomerId,
+      currencyCode: review.currencyCode,
+      printCashier: input?.printCashier === true,
+    }, actor);
+  })();
 }
 
 /** Shop refuses the credit part; the delivery boy must correct his report. */

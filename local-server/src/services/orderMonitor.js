@@ -53,7 +53,9 @@ function boardLane(order) {
   }
   if (HANDOFF_BEHAVIORS.has(type)) return dispatch.ready ? 'done' : 'pending';
   const prep = order.preparation?.stage || 'NEW';
-  if (prep === 'FINISHED' && String(order.paymentStatus || '').toUpperCase() === 'PAID') return 'done';
+  // Done when nothing is left to pay: paid, on credit, or paid in parts with credit / advance.
+  if (prep === 'FINISHED' && (String(order.paymentStatus || '').toUpperCase() === 'PAID' ||
+    (order.hasAllocations && Number(order.unallocatedCents ?? 1) <= 0))) return 'done';
   if (prep === 'FINISHED') return 'ready';
   return 'pending';
 }

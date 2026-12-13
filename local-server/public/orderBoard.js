@@ -6,7 +6,7 @@ import {
   groupLinesBySplit,
 } from "./orderLineItems.js";
 import { openRiderAssign } from "./riderAssign.js?v=p2";
-import { openPaymentEdit } from "./paymentEdit.js?v=pr1";
+import { openPaymentEdit } from "./paymentEdit.js?v=mu2";
 import { openPayCollect } from "./payCollect.js?v=pr1";
 import { openQuickAdd } from "./quickAdd.js?v=pr1";
 import { openDiscount } from "./discount.js?v=2";
@@ -137,7 +137,9 @@ export function boardLane(order) {
     return "pending";
   }
 
-  if (prepRaw === "FINISHED" && String(order.paymentStatus || "").toUpperCase() === "PAID") {
+  // Done when nothing is left to pay: paid, on credit, or paid in parts with credit / advance.
+  if (prepRaw === "FINISHED" && (String(order.paymentStatus || "").toUpperCase() === "PAID" ||
+    (order.hasAllocations && Number(order.unallocatedCents ?? 1) <= 0))) {
     return "delivered";
   }
   if (prepRaw === "FINISHED") return "ready";
@@ -316,8 +318,14 @@ function detailPaymentChip(order) {
   if (order.fulfillmentStatus === "VOID") return cardChip("Void", "is-void");
   if (payment === "PAID") return cardChip(ways.length ? `Paid · ${ways.join(" + ")}` : "Paid", "is-paid");
   if (payment === "CREDIT" || credit) return cardChip("Credit", "is-credit");
+  if (settledInParts(order)) return cardChip(ways.join(" + "), "is-credit");
   if (payment === "PARTIAL") return cardChip("Partial", "is-unpaid");
   return cardChip("Unpaid", "is-unpaid");
+}
+
+/** Nothing left to pay, part of it on credit (e.g. Cash + Credit). */
+function settledInParts(order) {
+  return Boolean(order.hasAllocations) && Number(order.unallocatedCents ?? 1) <= 0 && Number(order.creditCents || 0) > 0;
 }
 
 /** How a paid order was paid: "Cash", short bank name ("Benefit"), or both. */
@@ -329,6 +337,7 @@ function paidWays(order) {
     if (names.length) ways.push(...names);
     else ways.push(String(order.bankAccountLabel || "").trim().split(" · ")[0] || "Bank");
   }
+  if (Number(order.advanceCents || 0) > 0) ways.push("Advance");
   if (Number(order.creditCents || 0) > 0) ways.push("Credit");
   return ways;
 }
@@ -1286,6 +1295,7 @@ function paymentChip(order) {
     return cardChip(ways.length ? `Paid · ${ways.join(" + ")}` : "Paid", "is-paid");
   }
   if (credit || payment === "CREDIT") return cardChip("Credit", "is-credit");
+  if (settledInParts(order)) return cardChip(paidWays(order).join(" + "), "is-credit");
   if (payment === "PARTIAL") return cardChip("Partial", "is-unpaid");
   return cardChip("Unpaid", "is-unpaid");
 }
@@ -1545,7 +1555,33 @@ function appendSplitReviewPanel(detailBody, order, ctx) {
       r.shopPaid.state === "CONFIRMED" ? "Confirmed ✓" : `To confirm: ${money(r.shopPaid.dueCents)}`,
       r.shopPaid.state === "CONFIRMED" ? "is-done" : "is-todo"
     );
-    if (r.shopPaid.state === "PENDING") {
+    if (r.shopPaid.state === "PENDING" && r.shopPaid.alreadySettled) {
+      // Bill already paid at the counter (any way): just confirm the rider's report.
+      const w = r.shopPaid.paidWith || {};
+      const parts = [["Cash", w.cashCents], ["Bank", w.bankCents], ["Credit", w.creditCents], ["Advance", w.advanceCents]]
+        .filter(([, c]) => Number(c || 0) > 0).map(([k, c]) => `${k} ${money(c)}`).join(" + ");
+      el.querySelector(".monitor-split-state").textContent = "Already paid — confirm";
+      const actions = node("div", "monitor-split-actions");
+      actions.append(node("p", "monitor-meta", `Shop already has this bill paid${parts ? `: ${parts}` : ""}.`));
+      const ok = node("button", "btn primary", "Confirm");
+      ok.type = "button";
+      ok.addEventListener("click", () => post(ok, { action: "ACK_SHOP_PAID" }));
+      actions.append(ok);
+      el.after(actions);
+    } else if (r.shopPaid.state === "PENDING" && r.kind === "SHOP_PAID") {
+      // Not paid yet: take the payment (cash, bank, credit or split); paying confirms the report.
+      const actions = node("div", "monitor-split-actions");
+      const pay = node("a", "btn primary", "Take payment");
+      pay.href = `/?payOrder=${encodeURIComponent(order.orderId)}`;
+      pay.addEventListener("click", (e) => {
+        if (typeof window.gtctOpenTakePayment !== "function") return;
+        e.preventDefault();
+        document.getElementById("board-detail-dialog")?.close();
+        void window.gtctOpenTakePayment(order.orderId);
+      });
+      actions.append(node("p", "monitor-meta", "Taking the payment confirms the rider's report."), pay);
+      el.after(actions);
+    } else if (r.shopPaid.state === "PENDING") {
       const actions = node("div", "monitor-split-actions");
       const cash = node("button", "btn primary", "Confirm · Cash");
       cash.type = "button";

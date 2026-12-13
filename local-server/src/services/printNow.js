@@ -38,7 +38,8 @@ export function printOrderNow(shopId, orderId, input, config) {
   }
   if (bill) {
     const pay = readAllocationSummary(db, shopId, orderId, Number(order.total_cents || 0), { lenient: true });
-    const paymentSummary = pay.paymentStatus === "PAID" || pay.paymentStatus === "CREDIT"
+    const paymentSummary = pay.paymentStatus === "PAID" || pay.paymentStatus === "CREDIT" ||
+      (pay.hasAllocations && Number(pay.unallocatedCents) <= 0)
       ? { paymentStatus: pay.paymentStatus, paidCents: pay.paidCents, creditCents: pay.creditCents,
           cashCents: pay.cashCents, bankCents: pay.bankCents, advanceCents: pay.advanceCents || 0 }
       : null;

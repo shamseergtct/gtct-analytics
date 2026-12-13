@@ -344,6 +344,7 @@ function CreditEntryRow({
   onChange,
   onRemove,
   onQuickAddCustomer,
+  placeholder = "Search customer",
 }) {
   const { step, sample } = useMoney();
   const containerRef = useRef(null);
@@ -417,7 +418,7 @@ function CreditEntryRow({
                 onChange({ ...entry, partyId: "", partyName: "" });
               }}
               className="h-[42px] w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white outline-none focus:ring-2 focus:ring-blue-500"
-              placeholder="Search customer"
+              placeholder={placeholder}
             />
             {dropdownOpen ? (
               <div className="absolute z-30 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-slate-700 bg-slate-950 p-1 shadow-2xl">
@@ -451,6 +452,7 @@ function CreditEntryRow({
               </div>
             ) : null}
           </div>
+          {onQuickAddCustomer ? (
           <button
             type="button"
             onClick={() => {
@@ -462,6 +464,7 @@ function CreditEntryRow({
           >
             <Plus className="h-4 w-4" />
           </button>
+          ) : null}
         </div>
 
         {quickAddOpen ? (
@@ -783,7 +786,9 @@ function DaySalesModule({
 
 
 export default function ShiftClose() {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
+  // Staff: fill from POS and link only; a shop admin saves the Z-report.
+  const isStaffUser = role === "staff";
   const { activeClientId, activeClientData } = useClient();
   const { step: moneyStep } = useMoney();
   const {
@@ -1087,16 +1092,14 @@ export default function ShiftClose() {
         Number(entry.amount || 0) !== 0
     );
     for (const entry of populated) {
-      if (!entry.partyId || !entry.partyName) {
-        throw new Error("Select a customer for every cash entry.");
-      }
+      // Customer is optional for cash (a line for the day's total cash sales is fine).
       if (!Number.isFinite(Number(entry.amount)) || Number(entry.amount) <= 0) {
         throw new Error("Every cash entry amount must be greater than zero.");
       }
     }
     return populated.map(({ partyId, partyName, amount }) => ({
-      partyId,
-      partyName,
+      partyId: partyId || "",
+      partyName: partyId ? partyName : String(partyName || "").trim() || "Cash sales",
       amount: Number(amount),
     }));
   }
@@ -1270,6 +1273,10 @@ export default function ShiftClose() {
   async function handleEditReport(event) {
     event.preventDefault();
     if (!editingReport || !editZReport) return;
+    if (isStaffUser) {
+      setError("Staff can view the Z-report. Ask a shop admin to change it.");
+      return;
+    }
     setError("");
     setSavingEdit(true);
     try {
@@ -1398,6 +1405,10 @@ export default function ShiftClose() {
     event.preventDefault();
     setError("");
     setMessage("");
+    if (isStaffUser) {
+      setError("Staff can fill and check the Z-report. Ask a shop admin to save it.");
+      return;
+    }
 
     const businessDate =
       activeShift?.businessDate || zReport.businessDate || todayYYYYMMDD();
@@ -1708,8 +1719,15 @@ export default function ShiftClose() {
           <PosDayFill
             clientId={activeClientId}
             businessDate={currentBusinessDate}
+            currency={activeClientData?.currency}
             parties={customerParties}
             bankAccounts={bankAccounts}
+            canCreateParty={!isStaffUser}
+            canViewBills={!isStaffUser}
+            canPost={!isStaffUser}
+            openShift={activeShift?.status === "OPEN" && activeShift?.clientId === activeClientId ? activeShift : null}
+            userId={user?.uid || ""}
+            onAddCustomer={quickAddCustomer}
             onFill={({ cash, bank, credit }) => {
               setCashEntries(cash.length ? cash : [createCashEntry()]);
               setBankEntries(bank.length ? bank : [createBankEntry()]);
@@ -1755,6 +1773,7 @@ export default function ShiftClose() {
                   <div className="mt-3 space-y-3">
                     {cashEntries.map((entry) => (
                       <CreditEntryRow
+                        placeholder="Customer (optional)"
                         key={entry.rowId}
                         entry={entry}
                         parties={customerParties}
@@ -1766,7 +1785,7 @@ export default function ShiftClose() {
                             current.filter((item) => item.rowId !== entry.rowId)
                           )
                         }
-                        onQuickAddCustomer={quickAddCustomer}
+                        onQuickAddCustomer={isStaffUser ? undefined : quickAddCustomer}
                       />
                     ))}
                   </div>
@@ -1839,7 +1858,7 @@ export default function ShiftClose() {
                             current.filter((item) => item.rowId !== entry.rowId)
                           )
                         }
-                        onQuickAddCustomer={quickAddCustomer}
+                        onQuickAddCustomer={isStaffUser ? undefined : quickAddCustomer}
                       />
                     ))}
                   </div>
@@ -1862,6 +1881,11 @@ export default function ShiftClose() {
           </section>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
+            {isStaffUser ? (
+              <p className="rounded-xl border border-slate-700 bg-slate-900/60 px-4 py-2 text-sm text-slate-300">
+                Filled and checked. A shop admin saves the Z-report.
+              </p>
+            ) : (
             <button
               type="submit"
               disabled={saving}
@@ -1869,6 +1893,7 @@ export default function ShiftClose() {
             >
               {saving ? "Saving…" : "Save Z-Report"}
             </button>
+            )}
           </div>
         </form>
       )}
@@ -2062,6 +2087,26 @@ export default function ShiftClose() {
               creditTotal={editLiveCreditTotal}
             />
 
+            <PosDayFill
+              clientId={activeClientId}
+              businessDate={editZReport.businessDate}
+              currency={activeClientData?.currency}
+              parties={customerParties}
+              bankAccounts={bankAccounts}
+              canCreateParty={!isStaffUser}
+              canViewBills={!isStaffUser}
+              canPost={!isStaffUser}
+              openShift={activeShift?.status === "OPEN" && activeShift?.clientId === activeClientId ? activeShift : null}
+              userId={user?.uid || ""}
+              onAddCustomer={quickAddCustomer}
+              onFill={({ cash, bank, credit }) => {
+                setEditCashEntries(cash.length ? cash : [createCashEntry()]);
+                setEditBankEntries(bank.length ? bank : [createBankEntry()]);
+                setEditCreditEntries(credit.length ? credit : [createCreditEntry()]);
+                setShowEditZSalesBreakdown(true);
+              }}
+            />
+
             <section className="mt-5 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/40">
               <button
                 type="button"
@@ -2099,6 +2144,7 @@ export default function ShiftClose() {
                     <div className="mt-3 space-y-3">
                       {editCashEntries.map((entry) => (
                         <CreditEntryRow
+                        placeholder="Customer (optional)"
                           key={entry.rowId}
                           entry={entry}
                           parties={customerParties}
@@ -2116,7 +2162,7 @@ export default function ShiftClose() {
                               )
                             )
                           }
-                          onQuickAddCustomer={quickAddCustomer}
+                          onQuickAddCustomer={isStaffUser ? undefined : quickAddCustomer}
                         />
                       ))}
                     </div>
@@ -2201,7 +2247,7 @@ export default function ShiftClose() {
                               )
                             )
                           }
-                          onQuickAddCustomer={quickAddCustomer}
+                          onQuickAddCustomer={isStaffUser ? undefined : quickAddCustomer}
                         />
                       ))}
                     </div>
@@ -2231,6 +2277,7 @@ export default function ShiftClose() {
               >
                 Close
               </button>
+              {isStaffUser ? null : (
               <button
                 type="submit"
                 disabled={savingEdit}
@@ -2238,6 +2285,7 @@ export default function ShiftClose() {
               >
                 {savingEdit ? "Saving…" : "Save Changes"}
               </button>
+              )}
             </div>
           </form>
         </div>

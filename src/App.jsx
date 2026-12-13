@@ -26,6 +26,7 @@ import InternalTransferEntry from "./pages/InternalTransferEntry";
 import BankAccounts from "./pages/BankAccounts";
 import EndOfDay from "./pages/EndOfDay";
 import PosDayDetails from "./pages/PosDayDetails.jsx";
+import Documents from "./pages/Documents.jsx";
 import Help from "./pages/Help";
 
 
@@ -159,7 +160,7 @@ export default function App() {
         <Route
           path="/shift-close"
           element={
-            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+            <RoleRoute allow={["admin", "shop_admin", "super_admin", "staff"]}>
               <RequireActiveShift>
                 <ShiftClose />
               </RequireActiveShift>
@@ -295,6 +296,14 @@ export default function App() {
           element={
             <RoleRoute allow={["admin", "shop_admin", "super_admin", "partner"]}>
               <PosDayDetails />
+            </RoleRoute>
+          }
+        />
+        <Route
+          path="/documents"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin", "partner", "staff"]}>
+              <Documents />
             </RoleRoute>
           }
         />
