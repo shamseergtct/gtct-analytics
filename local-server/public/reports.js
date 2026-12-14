@@ -146,6 +146,7 @@ function renderKpis() {
     ["Paid from advance", formatMoney(s.advanceUsedCents || 0)],
     ["Credit collected", formatMoney(s.creditCollectedCents || 0)],
     ["Advance received", formatMoney(s.advanceReceivedCents || 0)],
+    ...(s.payoutsCents ? [["Payouts", formatMoney(s.payoutsCents)]] : []),
     ["Cash in hand", formatMoney(s.cashInHandCents ?? s.cashCents)],
     ["Outstanding", formatMoney(s.outstandingCents)],
   ];
@@ -267,10 +268,14 @@ function bankAccountsHtml(list) {
       riderCents: t.riderCents + r.riderCents,
       receiptCents: t.receiptCents + Number(r.receiptCents || 0),
       advanceCents: t.advanceCents + Number(r.advanceCents || 0),
+      payoutCents: t.payoutCents + Number(r.payoutCents || 0),
+      officeCents: t.officeCents + Number(r.officeCents || 0),
       totalCents: t.totalCents + r.totalCents,
     }),
-    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, advanceCents: 0, totalCents: 0 }
+    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, advanceCents: 0, payoutCents: 0, officeCents: 0, totalCents: 0 }
   );
+  const paidOut = total.payoutCents > 0;
+  const office = rows.some((r) => Number(r.officeCents || 0) !== 0);
   const detail = (r) => {
     const bills = r.bills.map((b) => `<tr><td>${escapeHtml(paymentTokenLabel(b.tokenNumber))}</td><td>${escapeHtml(b.orderNumber || "")}</td><td>${escapeHtml(b.businessDate || "")}</td><td>${escapeHtml(b.customerName || "—")}</td><td class="num">${escapeHtml(formatMoney(b.cents))}</td></tr>`);
     const rider = r.riderTransfers.map((t) => `<tr><td>🛵 Rider</td><td>${escapeHtml(t.riderName || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>Rider settlement (bank)</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`);
@@ -283,7 +288,7 @@ function bankAccountsHtml(list) {
   return `<h3 class="reports-subhead">Bank accounts</h3>
     <p class="muted">Bank money per account: counter bills and rider bank transfers. Tap an account to see every payment.</p>
     ${tableHtml(
-      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Advance (in − back)", "Total"],
+      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Advance (in − back)", "Total in", ...(paidOut ? ["Paid out"] : []), ...(office ? ["Office (in − out)"] : [])],
       [
         ...rows.map((r) => [
           `<strong>${escapeHtml(r.label)}</strong>`,
@@ -293,6 +298,8 @@ function bankAccountsHtml(list) {
           escapeHtml(formatMoney(r.receiptCents || 0)),
           escapeHtml(formatMoney(r.advanceCents || 0)),
           `<strong>${escapeHtml(formatMoney(r.totalCents))}</strong>`,
+          ...(paidOut ? [escapeHtml(formatMoney(r.payoutCents || 0))] : []),
+          ...(office ? [escapeHtml(formatMoney(r.officeCents || 0))] : []),
         ]),
         [
           "<strong>All banks</strong>",
@@ -302,6 +309,8 @@ function bankAccountsHtml(list) {
           `<strong>${escapeHtml(formatMoney(total.receiptCents))}</strong>`,
           `<strong>${escapeHtml(formatMoney(total.advanceCents))}</strong>`,
           `<strong>${escapeHtml(formatMoney(total.totalCents))}</strong>`,
+          ...(paidOut ? [`<strong>${escapeHtml(formatMoney(total.payoutCents))}</strong>`] : []),
+          ...(office ? [`<strong>${escapeHtml(formatMoney(total.officeCents))}</strong>`] : []),
         ],
       ]
     )}
@@ -345,8 +354,60 @@ function cashInHandHtml() {
       ["+ Advance received (cash)", escapeHtml(formatMoney(c.advanceInCents))],
       ["− Advance given back (cash)", escapeHtml(formatMoney(c.advanceOutCents))],
       ...(c.riderBankCents ? [["− Rider cash paid into bank", escapeHtml(formatMoney(c.riderBankCents))]] : []),
+      ...(c.payoutsCents ? [["− Payouts (drawer cash)", escapeHtml(formatMoney(c.payoutsCents))]] : []),
+      ...(c.officeCents ? [[c.officeCents < 0 ? "− Office entries (cash)" : "+ Office entries (cash)", escapeHtml(formatMoney(Math.abs(c.officeCents)))]] : []),
       ["<strong>= Cash in hand</strong>", `<strong>${escapeHtml(formatMoney(c.totalCents))}</strong>`],
     ])}`;
+}
+
+const OFFICE_TYPE = { purchase: "Purchase", expense: "Expense", payment: "Payment", receipt: "Receipt" };
+/** Money the office recorded in Analytics for this shop (not entered at the POS). */
+function officeHtml() {
+  const o = state.report?.office;
+  const list = o?.list || [];
+  if (!list.length) return "";
+  const where = (x) => (x.where === "cash" ? "Drawer cash" : x.where === "petty" ? "Petty cash" : x.where === "bank" ? (x.bankName || "Bank") : (x.mode || "—"));
+  return `<h3 class="reports-subhead">Office entries</h3>
+    <p class="muted">Recorded by the office in GTCT Analytics for this shop (counted from ${escapeHtml(o.startDate || "")}). Payouts made here are not repeated.</p>
+    ${tableHtml(
+      ["Date", "Type", "Party", "Category", "Paid from / to", "Note", "Amount"],
+      list.map((x) => [
+        escapeHtml(x.businessDate),
+        escapeHtml(OFFICE_TYPE[x.type] || x.type),
+        escapeHtml(x.partyName || "—"),
+        escapeHtml(x.category || ""),
+        escapeHtml(where(x)),
+        escapeHtml([x.billNo ? `Bill ${x.billNo}` : "", x.note].filter(Boolean).join(" · ")),
+        x.signedCents ? `<strong>${x.signedCents < 0 ? "−" : "+"}${escapeHtml(formatMoney(Math.abs(x.signedCents)))}</strong>` : `${escapeHtml(formatMoney(x.cents))} <small class="muted">(credit)</small>`,
+      ])
+    )}`;
+}
+
+const PAYOUT_KIND = { PURCHASE: "Purchase", EXPENSE: "Expense", SALARY: "Salary", OTHER: "Other" };
+/** Quick payouts (Money menu): what was paid, from which accounts, and whether the office has the details. */
+function payoutsHtml() {
+  const p = state.report?.payouts;
+  const list = p?.list || [];
+  if (!list.length) return "";
+  const where = (x) => (x.account === "CASH" ? "Drawer cash" : x.account === "PETTY" ? "Petty cash" : x.bankName || "Bank");
+  return `<h3 class="reports-subhead">Payouts</h3>
+    <p class="muted">Money paid out at the shop. Drawer cash ${escapeHtml(formatMoney(p.cashCents))} · Petty cash ${escapeHtml(formatMoney(p.pettyCents))} · Bank ${escapeHtml(formatMoney(p.bankCents))}.</p>
+    ${tableHtml(
+      ["No.", "Date", "What for", "Paid from", "Note", "Office", "Amount"],
+      list.map((x) => {
+        const off = x.status === "CANCELLED";
+        const amt = escapeHtml(formatMoney(x.totalCents));
+        return [
+          `#${escapeHtml(String(x.payoutNo))}`,
+          escapeHtml(x.businessDate || ""),
+          escapeHtml(PAYOUT_KIND[x.kind] || x.kind) + (x.partyName ? `<br><small class="muted">${escapeHtml(x.partyName)}</small>` : ""),
+          escapeHtml(x.parts.map((y) => (x.parts.length > 1 ? `${where(y)} ${formatMoney(y.amountCents)}` : where(y))).join(" + ")),
+          escapeHtml(x.note || "") + (off ? `<br><small class="muted">Cancelled: ${escapeHtml(x.cancelReason || "")}</small>` : ""),
+          off ? "Cancelled" : x.detailsStatus === "COMPLETE" ? "Complete" : "Needs details",
+          off ? `<s>${amt}</s>` : `<strong>${amt}</strong>`,
+        ];
+      })
+    )}`;
 }
 
 /** Advance tab: customer money kept with the shop. */
@@ -498,6 +559,8 @@ function renderPayments() {
     ])}
     ${filtered ? "" : cashInHandHtml()}
     ${filtered ? "" : bankAccountsHtml(state.report?.bankAccounts)}
+    ${filtered ? "" : payoutsHtml()}
+    ${filtered ? "" : officeHtml()}
     ${filtered ? "" : creditReceiptsHtml()}
     <h3 class="reports-subhead">By status</h3>
     ${stdTable(
@@ -817,6 +880,8 @@ function renderShift() {
           <div><span>Outstanding</span><strong>${escapeHtml(formatMoney(s.outstandingCents))}</strong></div>
         </div>
         ${cashInHandHtml()}
+        ${payoutsHtml()}
+        ${officeHtml()}
         ${(s.bankAccounts || []).length
           ? tableHtml(
               ["Bank account", "Counter", "Rider transfers", "Total"],
@@ -1812,7 +1877,18 @@ async function ensureSession() {
   }
   showMain();
   if (canViewReports()) await openReports();
+  if (state.role === "admin") void checkOfficeDays();
   return true;
+}
+
+/** Days the office has checked and sent: pick them up; reload only if something came. */
+async function checkOfficeDays() {
+  try {
+    const r = await api("/v1/office-sync", { method: "POST", body: "{}" });
+    if (r.ok && Number(r.json?.days) > 0 && state.report) await loadReport();
+  } catch {
+    /* office not reachable: the report stays as it is */
+  }
 }
 
 function bindUi() {

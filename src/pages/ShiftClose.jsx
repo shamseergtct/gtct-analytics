@@ -1728,10 +1728,12 @@ export default function ShiftClose() {
             openShift={activeShift?.status === "OPEN" && activeShift?.clientId === activeClientId ? activeShift : null}
             userId={user?.uid || ""}
             onAddCustomer={quickAddCustomer}
-            onFill={({ cash, bank, credit }) => {
+            onFill={({ cash, bank, credit, closingCash }) => {
               setCashEntries(cash.length ? cash : [createCashEntry()]);
               setBankEntries(bank.length ? bank : [createBankEntry()]);
               setCreditEntries(credit.length ? credit : [createCreditEntry()]);
+              // The shop's closing count of the drawer (POS) → Closing Cash Counted.
+              if (closingCash != null) setClosingCashCounted(closingCash);
               setShowZSalesBreakdown(true);
             }}
           />
@@ -2099,10 +2101,11 @@ export default function ShiftClose() {
               openShift={activeShift?.status === "OPEN" && activeShift?.clientId === activeClientId ? activeShift : null}
               userId={user?.uid || ""}
               onAddCustomer={quickAddCustomer}
-              onFill={({ cash, bank, credit }) => {
+              onFill={({ cash, bank, credit, closingCash }) => {
                 setEditCashEntries(cash.length ? cash : [createCashEntry()]);
                 setEditBankEntries(bank.length ? bank : [createBankEntry()]);
                 setEditCreditEntries(credit.length ? credit : [createCreditEntry()]);
+                if (closingCash != null) setEditClosingCash(closingCash);
                 setShowEditZSalesBreakdown(true);
               }}
             />

@@ -470,6 +470,8 @@ function showMain() {
   // Office: documents for the GTCT office (Admin and Cashier).
   const officeSection = $("office-section");
   if (officeSection) officeSection.hidden = !(state.staff && ["admin", "cashier"].includes(state.role));
+  const moneyBtn = $("money-btn");
+  if (moneyBtn) moneyBtn.hidden = !(state.staff && state.role === "admin");
   const deliveryMenu = $("delivery-management");
   const canCash = state.staff && ["admin", "cashier"].includes(state.role) &&
     state.permissions.includes("sales.payment.receive");
@@ -818,6 +820,19 @@ async function consumeCallerQueryParam() {
   }
 }
 
+/** Money button: how many office questions wait for an answer (Admin). Tells once per session. */
+async function refreshMoneyBadge() {
+  const btn = $("money-btn");
+  if (!btn || state.role !== "admin") return;
+  const r = await api("/v1/count-alerts").catch(() => null);
+  const waiting = r?.ok ? (r.json?.alerts || []).filter((a) => a.waiting).length : 0;
+  btn.textContent = waiting ? `💵 Money · ⚠ ${waiting} from office` : "💵 Money";
+  if (waiting && !state._moneyAlertTold) {
+    state._moneyAlertTold = true;
+    showToast(`The office has ${waiting === 1 ? "a question" : `${waiting} questions`} about the money count — Menu → Money.`, { duration: 6000 });
+  }
+}
+
 async function loadBusinessShift() {
   const menu = $("shift-menu");
   const label = $("shift-chip-label");
@@ -885,6 +900,7 @@ async function loadBusinessShift() {
   if (changeBtn) changeBtn.hidden = !(canShift && active);
   const sendBtn = $("shift-analytics-btn");
   if (sendBtn) sendBtn.hidden = !isAdmin;
+  if (isAdmin) void refreshMoneyBadge();
 }
 
 function localTimeValue(date = new Date()) {
@@ -1108,6 +1124,8 @@ async function confirmShiftDialog() {
       return;
     }
     const shiftId = state.activeShift.shiftId;
+    // Admin counts the money before the shift closes (blind).
+    if (state.role === "admin" && !(await countMoney("CLOSE", "Save count & change shift"))) return;
     const closeRes = await api("/v1/business-shift/close", {
       method: "POST",
       body: JSON.stringify({ shiftId, confirm: true }),
@@ -1146,6 +1164,8 @@ async function confirmShiftDialog() {
     return;
   }
   closeShiftDialog();
+  // Admin checks the opening amounts (filled from the last close); "Later" keeps them as they are.
+  if (!reopenId && state.role === "admin") await countMoney("OPEN", "Confirm opening");
   const timeNote = !reopenId && startTime ? ` · ${startTime}` : "";
   const nextTok = res.json?.shift?.nextTokenNumber;
   const tokenNote =
@@ -1161,6 +1181,17 @@ async function confirmShiftDialog() {
   await loadBusinessShift();
 }
 
+/** Closing count / opening amounts (Admin). Resolves true when saved. */
+async function countMoney(kind, action) {
+  try {
+    const { openCountDialog } = await import("./shiftCounts.js?v=1");
+    return await openCountDialog({ api, money: state.money, kind, action });
+  } catch (err) {
+    showToast(err?.message || "Could not open the money count.", { duration: 2500 });
+    return false;
+  }
+}
+
 async function closeBusinessShiftFlow() {
   if (!["admin", "cashier"].includes(state.role) || !state.activeShift) return false;
   const date = state.activeShift.businessDate;
@@ -1168,6 +1199,8 @@ async function closeBusinessShiftFlow() {
     `Close shift ${date}?\n\nNew orders will be blocked until you open (or change to) another shift.\nSales already taken stay on ${date} in reports.\nThis does NOT settle cash or payments.`
   );
   if (!ok) return false;
+  // Admin counts the money before the shift closes (blind).
+  if (state.role === "admin" && !(await countMoney("CLOSE", "Save count & close shift"))) return false;
   const res = await api("/v1/business-shift/close", {
     method: "POST",
     body: JSON.stringify({ shiftId: state.activeShift.shiftId, confirm: true }),
@@ -10413,6 +10446,12 @@ function bindUi() {
     const menu = $("settings-menu");
     if (menu) menu.open = false;
     void openPosDocuments({ api });
+  });
+  $("money-btn")?.addEventListener("click", async () => {
+    const menu = $("settings-menu");
+    if (menu) menu.open = false;
+    const { openMoney } = await import("./payouts.js?v=al1");
+    void openMoney({ api, money: state.money, countMoney, onAlertsChanged: () => void refreshMoneyBadge() });
   });
   $("shift-analytics-btn")?.addEventListener("click", () => {
     closeShiftMenu();

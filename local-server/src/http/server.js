@@ -9,6 +9,9 @@ import fs from "node:fs";
 import { queueDayClose, runCloudOutbox, cloudOutboxStatus } from "../services/cloudDayClose.js";
 import { createPosDocument, listPosDocuments, replyPosDocument, sendPendingDocuments } from "../services/posDocuments.js";
 import { getOpeningBalance, setOpeningBalance } from "../services/customerOpening.js";
+import { createQuickPayout, cancelPayout, listPayouts } from "../services/posPayouts.js";
+import { syncOfficeNow, listCountAlerts, replyCountAlert } from "../services/officeSync.js";
+import { autoOpening, countForm, saveCount } from "../services/shiftCounts.js";
 import { printOrderNow } from "../services/printNow.js";
 import { getPaymentEditInfo, editOrderPayment, markOrderUnpaid, findOverpaidBills, fixOverpaidBill } from "../services/paymentEdit.js";
 import { quickAddItems } from "../services/quickAdd.js";
@@ -1388,6 +1391,74 @@ export function createServer(config) {
 
       // Documents for the GTCT office (bills, statements): Admin and Cashier.
       const docReplyRoute = path.match(/^\/v1\/documents\/([^/]+)\/reply$/);
+      // Money paid out at the shop (Admin only): Quick payout, list, cancel.
+      const payoutCancelRoute = path.match(/^\/v1\/payouts\/([^/]+)\/cancel$/);
+      // Closing count / opening amounts for the open shift (Admin). CLOSE is blind.
+      if ((method === "GET" && path === "/v1/shift-counts/form") || (method === "POST" && path === "/v1/shift-counts")) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Only Admin can enter money counts.", code: "ADMIN_ONLY" }); return; }
+        try {
+          if (method === "GET") {
+            sendJson(res, 200, countForm(config.testTenantId, String(url.searchParams.get("kind") || "")));
+          } else {
+            const body = await readBody(req);
+            sendJson(res, 200, { count: saveCount(config, body, auth) });
+          }
+        } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
+        return;
+      }
+      // Money count alerts from the office (Admin): list, answer.
+      const alertReply = method === "POST" ? path.match(/^\/v1\/count-alerts\/([A-Za-z0-9_-]{4,80})\/reply$/) : null;
+      if ((method === "GET" && path === "/v1/count-alerts") || alertReply) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Admin only.", code: "ADMIN_ONLY" }); return; }
+        try {
+          if (!alertReply) {
+            sendJson(res, 200, { alerts: listCountAlerts(config.testTenantId) });
+          } else {
+            const body = await readBody(req);
+            sendJson(res, 200, { alert: await replyCountAlert(config, alertReply[1], body.text, auth) });
+          }
+        } catch (err) { sendJson(res, err.status || 502, { error: err.message || "Office not reachable. Try again." }); }
+        return;
+      }
+      // Check now for days the office has sent (Money and Reports call this when they open). Admin.
+      if (method === "POST" && path === "/v1/office-sync") {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Admin only.", code: "ADMIN_ONLY" }); return; }
+        try {
+          const out = await syncOfficeNow(config, { minGapMs: 60000 });
+          sendJson(res, 200, { ok: true, days: out?.days || 0, completed: out?.completed || 0, skipped: Boolean(out?.skipped), error: out?.error || "" });
+        } catch (err) { sendJson(res, 200, { ok: false, days: 0, error: err?.message || "Office not reachable." }); }
+        return;
+      }
+      if ((path === "/v1/payouts" && (method === "GET" || method === "POST")) || (method === "POST" && payoutCancelRoute)) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Only Admin can record money paid out.", code: "ADMIN_ONLY" }); return; }
+        try {
+          if (method === "GET") {
+            const from = String(url.searchParams.get("from") || "");
+            const to = String(url.searchParams.get("to") || "");
+            sendJson(res, 200, { payouts: listPayouts(config.testTenantId, { from, to }) });
+          } else if (payoutCancelRoute) {
+            const body = await readBody(req);
+            sendJson(res, 200, cancelPayout(config, decodeURIComponent(payoutCancelRoute[1]), body, auth));
+          } else {
+            const body = await readBody(req, { maxBytes: 45 * 1024 * 1024 });
+            const out = createQuickPayout(config, body, auth);
+            if (out.payout.docId) setTimeout(() => { void sendPendingDocuments(config).catch(() => {}); }, 300);
+            sendJson(res, out.replayed ? 200 : 201, out);
+          }
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return;
+      }
+
       if ((path === "/v1/documents" && (method === "GET" || method === "POST")) || (method === "POST" && docReplyRoute)) {
         const auth = requireAuth(req, res, config);
         if (!auth) return;
@@ -2980,6 +3051,10 @@ export function createServer(config) {
           // Push the new POS business date to riders without waiting for the bridge loop.
           resetCloudBridgeBackoff();
           void syncCloudDeliveryBridge(config.testTenantId, config).catch(() => {});
+          // Opening amounts = last close until the Admin checks them (a cashier's open keeps them).
+          try { autoOpening(config.testTenantId, shift.shiftId, auth); } catch { /* counts are optional */ }
+          // Days the office checked and sent since the last shift.
+          void syncOfficeNow(config, { minGapMs: 0 }).catch(() => {});
           sendJson(res, 201, { shift });
         } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
         return;

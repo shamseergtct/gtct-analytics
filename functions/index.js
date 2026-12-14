@@ -1613,6 +1613,28 @@ exports.restaurantPosInboxSignal = onDocumentWritten(
 );
 
 /**
+ * Office has finished and checked a POS day: send it to the shop.
+ * Raises that business date's version so the shop's POS pulls the day (office-pull).
+ * Shop admin (assigned) or super admin. Pressing again sends the corrected day.
+ */
+exports.restaurantPosOfficeSendDay = onCall({ region: "asia-south1" }, async (request) => {
+  const clientId = String(request.data?.clientId || "").trim();
+  const date = String(request.data?.businessDate || "");
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(clientId) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new HttpsError("invalid-argument", "Shop and business date are required.");
+  }
+  const { uid, profile } = await assertShopAdmin(request, clientId);
+  const ref = db.collection(POS_OFFICE).doc(clientId);
+  await ref.set({
+    d: { [date]: admin.firestore.FieldValue.increment(1) },
+    sent: { [date]: { at: Date.now(), by: uid, byName: String(profile.displayName || profile.name || profile.email || "").slice(0, 80) } },
+    updatedAt: Date.now(),
+  }, { merge: true });
+  const snap = await ref.get();
+  return { ok: true, version: Number(snap.data()?.d?.[date] || 0), sentAt: Date.now() };
+});
+
+/**
  * Super admin: create a one-time activation code for a shop's POS.
  * The code is returned once and only its hash is stored.
  */
@@ -2134,6 +2156,9 @@ exports.restaurantPosLicense = onRequest({ region: "asia-south1" }, async (req, 
  *        pos_backups/{clientId}/{week}.gtctbk (super admin only; last 4 kept).
  */
 const POS_DAY_SUMMARIES = "pos_day_summaries";
+/** Per shop: version per business date of office entries (purchases, payments, receipts). */
+const POS_OFFICE = "pos_office";
+const OFFICE_DAYS = 30;
 const POS_BACKUPS = "pos_backups";
 
 async function posSyncClientId(req, claimed) {
@@ -2191,6 +2216,99 @@ exports.restaurantPosCloudSync = onRequest(
           sendCount: admin.firestore.FieldValue.increment(1),
         }, { merge: true });
         res.status(200).json({ ok: true, filePath });
+        return;
+      }
+
+      /* Office entries back to the POS (payout completions, payments the office recorded).
+       *   ?action=office-pull  JSON { clientId, seen: { "YYYY-MM-DD": version } }
+       * Only days the office has checked and sent (restaurantPosOfficeSendDay) come back.
+       * Reads 1 doc when nothing new; otherwise only those days (max 10 per call) of the
+       * last 30 days. Names and IDs only: no phone numbers or addresses. */
+      if (action === "office-pull") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const clientId = auth.clientId;
+        const seen = body.seen && typeof body.seen === "object" ? body.seen : {};
+        const from = new Date(Date.now() - OFFICE_DAYS * 86400000).toISOString().slice(0, 10);
+        const snap = await db.collection(POS_OFFICE).doc(clientId).get();
+        const versions = snap.exists ? snap.data()?.d || {} : {};
+        const changed = Object.keys(versions)
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= from && Number(seen[d]) !== Number(versions[d]))
+          .sort()
+          .slice(0, 10);
+        const entries = [];
+        if (changed.length) {
+          const [buy, pay] = await Promise.all([
+            db.collection("purchases").where("clientId", "==", clientId).where("businessDate", "in", changed).get(),
+            db.collection("payment_receipts").where("clientId", "==", clientId).where("businessDate", "in", changed).get(),
+          ]);
+          const short = (v, n) => String(v || "").slice(0, n);
+          for (const d of buy.docs) {
+            const v = d.data() || {};
+            entries.push({ id: `P:${d.id}`, entryType: v.entryType === "purchase" ? "purchase" : "expense", category: short(v.category, 40),
+              partyId: short(v.partyId, 80), partyName: short(v.vendorName, 120), amount: Number(v.amount) || 0, mode: short(v.paymentMode, 20),
+              bankAccountId: short(v.bankAccountId, 80), bankName: short(v.bankAccountName, 80), businessDate: v.businessDate,
+              posRef: short(v.posRef, 160), posPayoutId: short(v.posPayoutId, 120), billNo: short(v.billNo, 60),
+              note: short(v.receiptNote, 200), status: short(v.status || "POSTED", 20) });
+          }
+          for (const d of pay.docs) {
+            const v = d.data() || {};
+            entries.push({ id: `R:${d.id}`, entryType: v.entryType === "receipt" ? "receipt" : "payment", category: short(v.category, 40),
+              partyId: short(v.partyId, 80), partyName: short(v.partyName, 120), amount: Number(v.amount) || 0, mode: short(v.paymentMode, 20),
+              bankAccountId: short(v.bankAccountId, 80), bankName: short(v.bankAccountName, 80), businessDate: v.businessDate,
+              posRef: short(v.posRef, 160), posPayoutId: short(v.posPayoutId, 120), billNo: short(v.billNo, 60),
+              note: short(v.note, 200), status: short(v.status || "POSTED", 20) });
+          }
+        }
+        // Which POS bank each Analytics bank is linked to (links made on the Z-Report card).
+        const bankIds = [...new Set(entries.map((e) => e.bankAccountId).filter(Boolean))];
+        const posBank = {};
+        for (let i = 0; i < bankIds.length; i += 30) {
+          const links = await db.collection("pos_party_links").where("clientId", "==", clientId)
+            .where("partyId", "in", bankIds.slice(i, i + 30)).get();
+          for (const l of links.docs) {
+            const key = String(l.data()?.posCustomerId || "");
+            if (key.startsWith("bank:")) posBank[l.data().partyId] = key.slice(5);
+          }
+        }
+        for (const e of entries) e.posBankAccountId = posBank[e.bankAccountId] || "";
+        // Money count alerts the office sent to the shop admin (open ones only; usually none = 1 read).
+        const alertSnap = await db.collection("pos_count_reviews").where("clientId", "==", clientId).where("alertOpen", "==", true).get();
+        const alerts = alertSnap.docs.map((x) => {
+          const v = x.data() || {};
+          return {
+            shiftId: String(v.shiftId || ""), businessDate: String(v.businessDate || ""), status: String(v.status || ""),
+            lines: (Array.isArray(v.alert?.lines) ? v.alert.lines : []).slice(0, 20).map((l) => String(l).slice(0, 160)),
+            thread: (Array.isArray(v.thread) ? v.thread : []).slice(-30).map((t) => ({
+              from: t.from === "SHOP" ? "SHOP" : "OFFICE", text: String(t.text || "").slice(0, 500), at: Number(t.at) || 0, byName: String(t.byName || "").slice(0, 80) })),
+          };
+        });
+        const dates = {};
+        for (const d of changed) dates[d] = Number(versions[d]) || 0;
+        res.status(200).json({ ok: true, from, dates, entries, alerts, more: Object.keys(versions).filter((d) => d >= from && Number(seen[d]) !== Number(versions[d])).length > changed.length });
+        return;
+      }
+
+      /* Shop admin answers a money count alert from the office.
+       *   ?action=count-reply  JSON { clientId, shiftId, text, byName } */
+      if (action === "count-reply") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const text = String(body.text || "").trim().slice(0, 500);
+        const shiftId = String(body.shiftId || "");
+        if (!text || !/^[A-Za-z0-9_-]{4,80}$/.test(shiftId)) { res.status(400).json({ error: "Write your answer first." }); return; }
+        const ref = db.collection("pos_count_reviews").doc(`${auth.clientId}_${shiftId}`);
+        const snap = await ref.get();
+        if (!snap.exists || snap.data()?.clientId !== auth.clientId) { res.status(404).json({ error: "This alert is no longer open." }); return; }
+        if (snap.data()?.alertOpen !== true) { res.status(409).json({ error: "The office has closed this alert." }); return; }
+        await ref.update({
+          status: "ANSWERED",
+          thread: admin.firestore.FieldValue.arrayUnion({ from: "SHOP", text, at: Date.now(), byName: `${String(body.byName || "").trim().slice(0, 60) || "Shop admin"} (POS)` }),
+          updatedAt: Date.now(),
+        });
+        res.status(200).json({ ok: true });
         return;
       }
 

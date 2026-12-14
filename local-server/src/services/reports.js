@@ -12,6 +12,8 @@ import { previewCommissionAccrual } from "./deliveryCommissionAccruals.js";
 import { advanceReport, advanceBalances } from "./customerAdvances.js";
 import { listShopRiders } from "./deliveryShopAssign.js";
 import { openingBalances } from "./customerOpening.js";
+import { payoutTotals } from "./posPayouts.js";
+import { officeTotals } from "./officeSync.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -60,8 +62,20 @@ function moneyMeta(shopId) {
   }
 }
 
+/** The shop's working day: the open shift's business date (it can run past midnight), else the calendar date. */
+function workingDay(shopId) {
+  try {
+    const open = getDb().prepare(`SELECT business_date FROM shop_business_shifts
+      WHERE shop_id = ? AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1`).get(shopId);
+    if (open?.business_date) return open.business_date;
+  } catch {
+    // no shift table yet
+  }
+  return shopToday(shopId);
+}
+
 function parseFilters(shopId, query = {}) {
-  const today = shopToday(shopId);
+  const today = workingDay(shopId);
   const from = query.from ? requireDate(query.from, "From date") : today;
   const to = query.to ? requireDate(query.to, "To date") : from;
   if (from > to) fail(400, "From date must be on or before to date.", "INVALID_RANGE");
@@ -871,6 +885,8 @@ export function getShopReports(shopId, query = {}, options = {}) {
         receiptCents: 0,
         advanceCents: 0,
         totalCents: 0,
+        payoutCents: 0,
+        officeCents: 0,
         bills: [],
         riderTransfers: [],
         receipts: [],
@@ -1139,8 +1155,28 @@ export function getShopReports(shopId, query = {}, options = {}) {
     advanceOutCents: advance?.returnedCashCents || 0,
     riderBankCents,
   };
+  // Money paid out (Admin payouts): drawer cash leaves cash in hand; petty cash is its own pot;
+  // bank parts are shown per account (money in to the bank stays as it is).
+  let payouts = null;
+  try {
+    payouts = payoutTotals(shopId, { from: filters.from, to: filters.to, shiftId: filters.shiftId || "" });
+  } catch {
+    payouts = null;
+  }
+  cashInHand.payoutsCents = payouts?.cashCents || 0;
+  for (const [accountId, cents] of Object.entries(payouts?.byBank || {})) bankRow(accountId).payoutCents += cents;
+  // Money the office recorded for the shop (not from this POS), signed: out is negative.
+  let office = null;
+  try {
+    office = officeTotals(shopId, { from: filters.from, to: filters.to, shiftId: filters.shiftId || "" });
+  } catch {
+    office = null;
+  }
+  cashInHand.officeCents = office?.cashCents || 0;
+  for (const [accountId, cents] of Object.entries(office?.byBank || {})) if (accountId) bankRow(accountId).officeCents += cents;
   cashInHand.totalCents =
-    cashInHand.billsCents + cashInHand.creditCollectedCents + cashInHand.advanceInCents - cashInHand.advanceOutCents - riderBankCents;
+    cashInHand.billsCents + cashInHand.creditCollectedCents + cashInHand.advanceInCents - cashInHand.advanceOutCents - riderBankCents
+    - cashInHand.payoutsCents + cashInHand.officeCents;
   // Money actually received, by where it went (bills paid by bank + rider hand-over by bank).
   const receivedCashCents = payments.cashCents - riderBankCents;
   const receivedBankCents = payments.bankCents + riderBankCents;
@@ -1309,8 +1345,17 @@ export function getShopReports(shopId, query = {}, options = {}) {
       creditCollectedCents: creditCollected.totalCents,
       advanceReceivedCents: advance?.receivedCents || 0,
       cashInHandCents: cashInHand.totalCents,
+      payoutsCents: payouts?.totalCents || 0,
+      payoutsCashCents: payouts?.cashCents || 0,
+      payoutsPettyCents: payouts?.pettyCents || 0,
+      payoutsBankCents: payouts?.bankCents || 0,
+      officeCashCents: office?.cashCents || 0,
+      officePettyCents: office?.pettyCents || 0,
+      officeBankCents: office?.bankCents || 0,
     },
     cashInHand,
+    payouts,
+    office,
     advance,
     credit,
     daily: [...dailyMap.values()].sort((a, b) =>

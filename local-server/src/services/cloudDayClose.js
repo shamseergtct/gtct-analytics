@@ -21,6 +21,8 @@ import { formatCustomerCode } from "./customers.js";
 import { cloudSyncTarget } from "./cloudDeliveryBridge.js";
 import { BACKUP_PUBLIC_KEY_PEM, BACKUP_KEY_ID } from "../backup/backupPublicKey.js";
 import { sendPendingDocuments } from "./posDocuments.js";
+import { officePullDue, pullOfficeEntries } from "./officeSync.js";
+import { countsForDay } from "./shiftCounts.js";
 
 const PART_BYTES = 8 * 1024 * 1024;
 /** Cloud accepts up to 1024 parts of 8 MB (8 GB) per weekly backup. */
@@ -62,27 +64,27 @@ export function buildDaySummary(shopId, businessDate) {
   const db = getDb();
   // Credit given per customer (for the Z-report credit entries).
   const creditCustomers = db.prepare(`SELECT a.credit_customer_id AS cid, SUM(a.credit_cents) AS cents,
-        c.name, c.phone, c.customer_no
+        c.name, c.customer_no
       FROM order_payment_allocations a
       JOIN orders o ON o.order_id = a.order_id AND o.tenant_id = a.shop_id
       LEFT JOIN shop_customers c ON c.customer_id = a.credit_customer_id AND c.shop_id = a.shop_id
       WHERE a.shop_id = ? AND a.credit_cents > 0 AND o.status = 'OPEN' AND ${dateExpr} = ?
       GROUP BY a.credit_customer_id`).all(shopId, businessDate)
     .map((r) => ({ posCustomerId: r.cid || "", customerCode: r.customer_no != null ? formatCustomerCode(r.customer_no) : "",
-      name: r.name || "", phone: r.phone || "", cents: Number(r.cents || 0) }));
+      name: r.name || "", cents: Number(r.cents || 0) }));
   // Bills paid from a customer's advance, per customer (Analytics books them as credit
   // to that customer; the advance itself is posted as a receipt below).
   let advanceUsed = [];
   try {
     advanceUsed = db.prepare(`SELECT a.advance_customer_id AS cid, SUM(a.advance_cents) AS cents,
-          c.name, c.phone, c.customer_no
+          c.name, c.customer_no
         FROM order_payment_allocations a
         JOIN orders o ON o.order_id = a.order_id AND o.tenant_id = a.shop_id
         LEFT JOIN shop_customers c ON c.customer_id = a.advance_customer_id AND c.shop_id = a.shop_id
         WHERE a.shop_id = ? AND a.advance_cents > 0 AND o.status = 'OPEN' AND ${dateExpr} = ?
         GROUP BY a.advance_customer_id`).all(shopId, businessDate)
       .map((r) => ({ posCustomerId: r.cid || "", customerCode: r.customer_no != null ? formatCustomerCode(r.customer_no) : "",
-        name: r.name || "", phone: r.phone || "", cents: Number(r.cents || 0) }));
+        name: r.name || "", cents: Number(r.cents || 0) }));
   } catch {
     advanceUsed = [];
   }
@@ -92,13 +94,13 @@ export function buildDaySummary(shopId, businessDate) {
   for (const r of report.creditReceipts || []) {
     if (!(Number(r.cashCents) > 0 || Number(r.bankCents) > 0)) continue;
     money.push({ id: `RCPT:${r.receiptId || r.receiptNo}`, type: "RECEIPT", ref: r.receiptNo || "",
-      posCustomerId: r.customerId || "", customerCode: r.customerCode || "", name: r.customerName || "", phone: r.customerPhone || "",
+      posCustomerId: r.customerId || "", customerCode: r.customerCode || "", name: r.customerName || "",
       cashCents: Number(r.cashCents || 0), bankCents: Number(r.bankCents || 0), bankAccountId: r.bankAccountId || "",
       status: r.status || "ACTIVE" });
   }
   try {
     for (const r of db.prepare(`SELECT x.advance_id, x.kind, x.customer_id, x.cash_cents, x.bank_cents, x.bank_account_id,
-          COALESCE(x.status, 'ACTIVE') AS status, x.payment_no, o.order_number, c.name, c.phone, c.customer_no
+          COALESCE(x.status, 'ACTIVE') AS status, x.payment_no, o.order_number, c.name, c.customer_no
         FROM customer_advances x
         LEFT JOIN orders o ON o.order_id = x.source_order_id
         LEFT JOIN shop_customers c ON c.customer_id = x.customer_id AND c.shop_id = x.shop_id
@@ -108,7 +110,7 @@ export function buildDaySummary(shopId, businessDate) {
       money.push({ id: `ADV:${r.advance_id}`, type: isIn ? "ADVANCE_IN" : "ADVANCE_OUT",
         ref: isIn ? r.order_number || "" : r.payment_no != null ? `P-${String(r.payment_no).padStart(5, "0")}` : "",
         posCustomerId: r.customer_id || "", customerCode: r.customer_no != null ? formatCustomerCode(r.customer_no) : "",
-        name: r.name || "", phone: r.phone || "", cashCents: Number(r.cash_cents || 0), bankCents: Number(r.bank_cents || 0),
+        name: r.name || "", cashCents: Number(r.cash_cents || 0), bankCents: Number(r.bank_cents || 0),
         bankAccountId: r.bank_account_id || "", status: r.status });
     }
   } catch {
@@ -144,6 +146,15 @@ export function buildDaySummary(shopId, businessDate) {
     creditCustomers,
     advanceUsed,
     money,
+    // Money paid out at the shop (Admin). id = posRef for Analytics; names only, no contact details.
+    // Closing count / opening amounts of the day's shifts, with expected per account (Analytics only).
+    counts: safeCounts(shopId, businessDate),
+    payouts: (report.payouts?.list || []).map((p) => ({
+      id: `PO:${p.payoutId}`, no: p.payoutNo, kind: p.kind, totalCents: p.totalCents,
+      parts: p.parts.map((x) => ({ account: x.account, bankAccountId: x.bankAccountId || "", bankName: x.bankName || "", cents: x.amountCents })),
+      note: p.note, posDocId: p.docId || "", detailsStatus: p.detailsStatus, status: p.status, cancelReason: p.cancelReason || "",
+      by: p.createdByName || "", createdAt: p.createdAt,
+    })),
     creditCollected: report.creditCollected || null,
     advance: report.advance ? {
       openingCents: report.advance.openingCents, receivedCents: report.advance.receivedCents,
@@ -159,6 +170,24 @@ export function buildDaySummary(shopId, businessDate) {
 }
 
 /* -------------------------------- day file ------------------------------- */
+
+function safeCounts(shopId, businessDate) {
+  try {
+    return countsForDay(shopId, businessDate, (shiftId) => getShopReports(shopId, { from: businessDate, to: businessDate, shiftId }));
+  } catch {
+    return [];
+  }
+}
+
+/** Contact details never leave the shop: drop phone / address keys anywhere (names and POS IDs stay). */
+const CONTACT_KEY = /phone|mobile|whatsapp|address|^(building|flat|road|block|street|area)(_?(number|no))?$|landmark|location|lat$|lng$|latitude|longitude/i;
+export function withoutContacts(value) {
+  if (Array.isArray(value)) return value.map(withoutContacts);
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) if (!CONTACT_KEY.test(k)) out[k] = withoutContacts(v);
+  return out;
+}
 
 export function buildDayFile(shopId, businessDate) {
   const db = getDb();
@@ -195,9 +224,8 @@ export function buildDayFile(shopId, businessDate) {
       updatedAt: o.updated_at,
       customer: o.customer_id || o.customer_name ? {
         code: cust?.customer_no != null ? formatCustomerCode(cust.customer_no) : "",
-        name: o.customer_name || "", phone: o.customer_phone || "",
-        address: [o.building_number && `Bldg ${o.building_number}`, o.flat_number && `Flat ${o.flat_number}`,
-          o.road_number && `Road ${o.road_number}`, o.block_number && `Block ${o.block_number}`].filter(Boolean).join(" · "),
+        // Name and POS ID only: no phone number or address leaves the shop.
+        id: o.customer_id || "", name: o.customer_name || "",
       } : null,
       note: o.order_note || "",
       lines: lineStmt.all(o.order_id).map((l) => ({
@@ -225,7 +253,7 @@ export function buildDayFile(shopId, businessDate) {
       voided: voided ? { reason: voided.reason || "", at: voided.voided_at } : null,
     };
   });
-  return {
+  return withoutContacts({
     v: 1,
     kind: "GTCT_POS_DAY",
     businessDate,
@@ -240,7 +268,7 @@ export function buildDayFile(shopId, businessDate) {
     audit: report.opsAudit || null,
     byOrderType: report.byOrderType || [],
     items: report.items || [],
-  };
+  });
 }
 
 /* -------------------------------- upload --------------------------------- */
@@ -415,6 +443,8 @@ export async function runCloudOutbox(config) {
     }
     // Documents scanned at the shop for the office.
     await sendPendingDocuments(config, target);
+    // Days the office has checked and sent: only every few hours here (also on shift open, Money, Reports).
+    if (officePullDue(shopId)) await pullOfficeEntries(shopId, target, { post, syncUrl });
   } catch (err) {
     log.warn("Analytics outbox error", { error: err instanceof Error ? err.message : String(err) });
   } finally {

@@ -2284,6 +2284,37 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // POS money count review per shift (opening approvals, resolved, notes). Shop admin / super admin.
+    match /pos_count_reviews/{id} {
+      allow read: if canReadTenantResource();
+      allow create, update: if request.resource.data.clientId is string
+        && canManageClient(request.resource.data.clientId)
+        && id == request.resource.data.clientId + '_' + request.resource.data.shiftId
+        && request.resource.data.shiftId is string;
+      allow delete: if false;
+    }
+
+    // Owners of a shop (for alerts; the owner app reads them later). Shop admin / super admin.
+    match /shop_owners/{id} {
+      allow read: if canReadTenantResource();
+      allow create, update: if request.resource.data.clientId is string
+        && canManageClient(request.resource.data.clientId)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0;
+      allow delete: if canManageClient(resource.data.clientId);
+    }
+
+    // Messages to owners (e.g. money count mismatch), waiting for the owner app.
+    match /owner_messages/{id} {
+      allow read: if canReadTenantResource();
+      allow create: if request.resource.data.clientId is string
+        && canManageClient(request.resource.data.clientId)
+        && request.resource.data.ownerIds is list
+        && request.resource.data.ownerIds.size() > 0
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update, delete: if false;
+    }
+
     // Weekly encrypted POS backups (super admin only; files in Storage).
     match /pos_backups/{id} {
       allow read: if isSuperAdmin();

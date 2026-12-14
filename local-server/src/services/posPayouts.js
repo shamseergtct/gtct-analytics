@@ -1,0 +1,197 @@
+/**
+ * Money paid out at the shop (Admin only).
+ *
+ * Quick payout: amount, paid from one or more accounts (drawer cash, petty cash,
+ * operational bank accounts), what for, note, optional bill photo. The photo goes
+ * to the office Documents inbox (pos_documents) and the office completes the
+ * details (supplier, category, bill no.). Cash paid from the drawer leaves cash
+ * in hand at once; petty cash is its own pot; bank parts reduce that account.
+ * Nothing is deleted: Admin cancels with a reason (audited).
+ */
+import { getDb } from "../db/db.js";
+import { newId } from "../util/ids.js";
+import { nowIso } from "../util/time.js";
+import { recordAudit } from "./audit.js";
+import { getShopSettings } from "./shopSettings.js";
+import { createPosDocument } from "./posDocuments.js";
+import { queueDayClose } from "./cloudDayClose.js";
+
+export const PAYOUT_KINDS = ["PURCHASE", "EXPENSE", "SALARY", "OTHER"];
+const ACCOUNTS = ["CASH", "PETTY", "BANK"];
+
+function fail(status, message, code) {
+  throw Object.assign(new Error(message), { status, code });
+}
+
+export function hasPayoutTables(db = getDb()) {
+  try {
+    return Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='pos_payouts'`).get());
+  } catch {
+    return false;
+  }
+}
+
+function guardAdmin(auth) {
+  if (auth?.role !== "admin" || !auth?.userId) fail(403, "Only Admin can record money paid out.", "ADMIN_ONLY");
+}
+
+function bankNames(db, shopId) {
+  const map = new Map();
+  for (const b of db.prepare(`SELECT account_id, display_name, bank_name, account_type, is_active FROM shop_bank_accounts WHERE shop_id = ?`).all(shopId)) {
+    map.set(b.account_id, b);
+  }
+  return map;
+}
+
+function view(db, shopId, row, banks = bankNames(db, shopId)) {
+  const parts = db.prepare(`SELECT line_no, account, bank_account_id, amount_cents FROM pos_payout_parts WHERE payout_id = ? ORDER BY line_no`)
+    .all(row.payout_id)
+    .map((p) => ({
+      account: p.account,
+      bankAccountId: p.bank_account_id || "",
+      bankName: p.bank_account_id ? banks.get(p.bank_account_id)?.display_name || "Bank" : "",
+      amountCents: Number(p.amount_cents),
+    }));
+  return {
+    payoutId: row.payout_id,
+    payoutNo: Number(row.payout_no),
+    businessDate: row.business_date,
+    shiftId: row.shift_id || "",
+    kind: row.kind,
+    totalCents: Number(row.total_cents),
+    currencyCode: row.currency_code || "",
+    note: row.note || "",
+    docId: row.doc_id || "",
+    source: row.source,
+    detailsStatus: row.details_status,
+    partyName: row.party_name || "",
+    category: row.category || "",
+    billNo: row.bill_no || "",
+    status: row.status,
+    cancelReason: row.cancel_reason || "",
+    createdByName: row.created_by_name || "",
+    createdAt: row.created_at,
+    parts,
+  };
+}
+
+/** Admin: money paid now. input { submissionId, kind, totalCents, parts:[{account, bankAccountId, amountCents}], note, pages? } */
+export function createQuickPayout(config, input, auth) {
+  guardAdmin(auth);
+  const db = getDb();
+  if (!hasPayoutTables(db)) fail(503, "Update the POS database first (restart the POS).", "NO_TABLE");
+  const shopId = config.testTenantId;
+  const submissionId = String(input?.submissionId || "").trim();
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(submissionId)) fail(400, "Missing submission id.", "SUBMISSION_REQUIRED");
+  const kind = String(input?.kind || "").toUpperCase();
+  if (!PAYOUT_KINDS.includes(kind)) fail(400, "Choose what it was for.", "BAD_KIND");
+  const total = Number(input?.totalCents);
+  if (!Number.isSafeInteger(total) || total <= 0) fail(400, "Enter the amount.", "BAD_AMOUNT");
+  const raw = Array.isArray(input?.parts) ? input.parts : [];
+  if (!raw.length || raw.length > 6) fail(400, "Choose where the money was paid from.", "PARTS_REQUIRED");
+  const banks = bankNames(db, shopId);
+  const parts = raw.map((p) => {
+    const account = String(p?.account || "").toUpperCase();
+    const amount = Number(p?.amountCents);
+    if (!ACCOUNTS.includes(account)) fail(400, "Choose the account.", "BAD_ACCOUNT");
+    if (!Number.isSafeInteger(amount) || amount <= 0) fail(400, "Each account needs an amount.", "BAD_PART");
+    let bankAccountId = null;
+    if (account === "BANK") {
+      bankAccountId = String(p?.bankAccountId || "");
+      const b = banks.get(bankAccountId);
+      if (!b || b.account_type !== "OPERATIONAL" || Number(b.is_active) !== 1) fail(400, "Choose an active bank account.", "BAD_BANK");
+    }
+    return { account, bankAccountId, amount };
+  });
+  const keys = parts.map((p) => `${p.account}:${p.bankAccountId || ""}`);
+  if (new Set(keys).size !== keys.length) fail(400, "The same account is chosen twice.", "DUPLICATE_ACCOUNT");
+  if (parts.reduce((n, p) => n + p.amount, 0) !== total) fail(400, "The accounts must add up to the amount.", "PARTS_MISMATCH");
+  const note = String(input?.note || "").trim().slice(0, 200);
+
+  const existing = db.prepare(`SELECT * FROM pos_payouts WHERE shop_id = ? AND submission_id = ?`).get(shopId, submissionId);
+  if (existing) return { payout: view(db, shopId, existing, banks), replayed: true };
+
+  const shift = db.prepare(`SELECT shift_id, business_date FROM shop_business_shifts WHERE shop_id = ? AND status = 'OPEN'`).get(shopId);
+  if (!shift) fail(409, "Open a shift first: money paid out belongs to a shift.", "BUSINESS_SHIFT_CLOSED");
+
+  // Bill photo → office Documents inbox (sent with the next sync).
+  let docId = null;
+  const pages = Array.isArray(input?.pages) ? input.pages : [];
+  const payoutId = newId("po");
+  const run = db.transaction(() => {
+    const no = Number(db.prepare(`SELECT COALESCE(MAX(payout_no), 0) + 1 AS n FROM pos_payouts WHERE shop_id = ?`).get(shopId).n);
+    if (pages.length) {
+      docId = createPosDocument(config, { type: kind, note: `Quick payout #${no}${note ? ` · ${note}` : ""}`, pages }, auth).docId;
+    }
+    const ts = nowIso();
+    db.prepare(`INSERT INTO pos_payouts (payout_id, shop_id, payout_no, business_date, shift_id, kind, total_cents, currency_code,
+        note, doc_id, source, details_status, submission_id, created_by_user_id, created_by_name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'POS', 'NEEDS_DETAILS', ?, ?, ?, ?, ?)`)
+      .run(payoutId, shopId, no, shift.business_date, shift.shift_id, kind, total, getShopSettings(shopId).currencyCode,
+        note, docId, submissionId, auth.userId, String(auth.fullName || auth.username || "").slice(0, 80), ts, ts);
+    const ins = db.prepare(`INSERT INTO pos_payout_parts (payout_id, line_no, account, bank_account_id, amount_cents) VALUES (?, ?, ?, ?, ?)`);
+    parts.forEach((p, i) => ins.run(payoutId, i + 1, p.account, p.bankAccountId, p.amount));
+    recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: "payout.create", entityType: "pos_payout", entityId: payoutId,
+      detail: { shopId, payoutNo: no, kind, totalCents: total, parts, docId } });
+  });
+  run.immediate();
+  return { payout: view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId), banks), replayed: false };
+}
+
+/** Admin: cancel a payout (kept, marked cancelled, audited). */
+export function cancelPayout(config, payoutId, input, auth) {
+  guardAdmin(auth);
+  const db = getDb();
+  const shopId = config.testTenantId;
+  const reason = String(input?.reason || "").trim().slice(0, 200);
+  if (reason.length < 3) fail(400, "Write the reason for cancelling.", "REASON_REQUIRED");
+  const row = db.prepare(`SELECT * FROM pos_payouts WHERE shop_id = ? AND payout_id = ?`).get(shopId, payoutId);
+  if (!row) fail(404, "Payout not found.", "NOT_FOUND");
+  if (row.status === "CANCELLED") return { payout: view(db, shopId, row), alreadyCancelled: true };
+  const ts = nowIso();
+  db.prepare(`UPDATE pos_payouts SET status = 'CANCELLED', cancel_reason = ?, cancelled_by_user_id = ?, cancelled_at = ?, updated_at = ?
+    WHERE payout_id = ?`).run(reason, auth.userId, ts, ts, payoutId);
+  // That day was already sent to Analytics (shift closed): send it again with the cancellation.
+  const shiftClosed = row.shift_id && db.prepare(`SELECT 1 FROM shop_business_shifts WHERE shift_id = ? AND status != 'OPEN'`).get(row.shift_id);
+  if (shiftClosed) queueDayClose(shopId, row.business_date);
+  recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: "payout.cancel", entityType: "pos_payout", entityId: payoutId,
+    detail: { shopId, payoutNo: row.payout_no, totalCents: row.total_cents, reason } });
+  return { payout: view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId)) };
+}
+
+/** Payouts in a business-date range (or one shift). */
+export function listPayouts(shopId, { from, to, shiftId = "", includeCancelled = true } = {}) {
+  const db = getDb();
+  if (!hasPayoutTables(db)) return [];
+  const banks = bankNames(db, shopId);
+  const where = [`shop_id = ?`];
+  const args = [shopId];
+  if (from) { where.push(`business_date >= ?`); args.push(from); }
+  if (to) { where.push(`business_date <= ?`); args.push(to); }
+  if (shiftId) { where.push(`shift_id = ?`); args.push(shiftId); }
+  if (!includeCancelled) where.push(`status = 'ACTIVE'`);
+  return db.prepare(`SELECT * FROM pos_payouts WHERE ${where.join(" AND ")} ORDER BY business_date DESC, payout_no DESC LIMIT 500`)
+    .all(...args).map((r) => view(db, shopId, r, banks));
+}
+
+/** Totals of ACTIVE payouts for reports: drawer cash, petty cash, per bank, per kind. */
+export function payoutTotals(shopId, range) {
+  const list = listPayouts(shopId, { ...range, includeCancelled: true });
+  const out = { count: 0, totalCents: 0, cashCents: 0, pettyCents: 0, bankCents: 0, byBank: {}, byKind: {}, needsDetails: 0, list };
+  for (const p of list) {
+    if (p.status !== "ACTIVE") continue;
+    out.count += 1;
+    out.totalCents += p.totalCents;
+    out.byKind[p.kind] = (out.byKind[p.kind] || 0) + p.totalCents;
+    if (p.detailsStatus === "NEEDS_DETAILS") out.needsDetails += 1;
+    for (const part of p.parts) {
+      if (part.account === "CASH") out.cashCents += part.amountCents;
+      else if (part.account === "PETTY") out.pettyCents += part.amountCents;
+      else {
+        out.bankCents += part.amountCents;
+        out.byBank[part.bankAccountId] = (out.byBank[part.bankAccountId] || 0) + part.amountCents;
+      }
+    }
+  }
+  return out;
+}

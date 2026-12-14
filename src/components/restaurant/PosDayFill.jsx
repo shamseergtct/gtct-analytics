@@ -1,16 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { collection, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
-import { db } from "../../firebase";
+import { httpsCallable } from "firebase/functions";
+import { db, functions } from "../../firebase";
 import { formatMoney } from "../../utils/money.js";
 import { posMoney } from "../../utils/posDayLinks.js";
 import { normPhone, shopDialCode } from "../../utils/posPhone.js";
 import { findPostedPosRefs, posMoneyKind, posMoneyParts, postPosMoneyPart } from "./posMoneyPost.js";
+import PosPayouts from "./PosPayouts.jsx";
+import PosCounts from "./PosCounts.jsx";
 
 const norm = (s) => String(s || "").trim().toLowerCase();
 const rowId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `r${Date.now()}${Math.random()}`);
 const NEW_PARTY = "__new__";
 const nowMs = () => Date.now();
+const sendDayFn = httpsCallable(functions, "restaurantPosOfficeSendDay");
 
 /**
  * Rider cash handed over by bank: older POS versions counted it in Cash (and only
@@ -44,6 +48,7 @@ export default function PosDayFill({
   const [postedFor, setPostedFor] = useState({ key: "", set: null });
   const [posting, setPosting] = useState(false);
   const [noteFor, setNoteFor] = useState({ key: "", text: "" });
+  const [sentFor, setSentFor] = useState({ key: "", at: 0, busy: false });
   const setNote = (text) => setNoteFor({ key, text });
   const note = noteFor.key === key ? noteFor.text : "";
 
@@ -89,7 +94,11 @@ export default function PosDayFill({
 
   // ---- What each POS line is linked to (link first, then a safe automatic match) ----
   const money = s.money || [];
+  const payouts = Array.isArray(s.payouts) ? s.payouts : [];
   const moneyBankIds = new Set(money.filter((it) => Number(it.bankCents) > 0).map((it) => it.bankAccountId));
+  // Banks the shop paid payouts from need a link too.
+  for (const p of payouts) for (const x of p.parts || []) if (x.account === "BANK" && x.bankAccountId) moneyBankIds.add(x.bankAccountId);
+  const counts = Array.isArray(s.counts) ? s.counts : [];
   const bankRows = (s.banks || [])
     .map((b) => ({ ...b, salesCents: Number(b.billsCents || 0) + Number(b.riderCents || 0) }))
     .filter((b) => b.salesCents > 0 || moneyBankIds.has(b.accountId))
@@ -159,6 +168,21 @@ export default function PosDayFill({
     }
   }
 
+  // Office finished and checked this day: send it to the shop's POS (payout details, office entries).
+  async function sendToShop() {
+    setSentFor({ key, at: 0, busy: true });
+    setNote("");
+    try {
+      const out = await sendDayFn({ clientId, businessDate });
+      setSentFor({ key, at: Number(out?.data?.sentAt) || Date.now(), busy: false });
+      setNote(`Sent ${businessDate} to the shop. The POS picks it up at its next check (shift open, Money or Reports, or within a few hours).`);
+    } catch (err) {
+      setSentFor({ key, at: 0, busy: false });
+      setNote(err?.message || "Could not send the day to the shop.");
+    }
+  }
+  const sent = sentFor.key === key ? sentFor : { at: 0, busy: false };
+
   async function fill() {
     setBusy(true);
     setNote("");
@@ -180,7 +204,9 @@ export default function PosDayFill({
         partyName: r.id ? partyById.get(r.id)?.name || "" : r.pos?.name || "",
         amount: String(posMoney(r.cents, dec)), posCustomerId: r.key,
         posName: `${r.label}${r.pos?.advanceUsedCents ? ` (incl. ${m(r.pos.advanceUsedCents)} paid from advance)` : ""}` }));
-      onFill({ cash, bank, credit });
+      const drawer = counts.map((c) => c.close?.lines?.find((l) => l.key === "DRAWER")).filter(Boolean);
+      const closingCash = drawer.length ? String(posMoney(drawer.reduce((n, l) => n + Number(l.cents || 0), 0), dec)) : null;
+      onFill({ cash, bank, credit, closingCash });
       setNote(toLink
         ? `Filled. ${toLink} line${toLink === 1 ? " is" : "s are"} not linked yet: link ${toLink === 1 ? "it" : "them"} above or pick in the line below.`
         : "Filled from POS. Check the lines, enter cash counted, then save.");
@@ -277,6 +303,13 @@ export default function PosDayFill({
               View bills
             </Link>
           ) : null}
+          {canPost ? (
+            <button type="button" disabled={sent.busy} onClick={() => void sendToShop()}
+              title="When the day's entries are done and checked: send payout details and office entries to the shop's POS"
+              className="rounded-xl border border-sky-700 bg-sky-950/50 px-3 py-2 text-sm font-semibold text-sky-100 hover:bg-sky-900 disabled:opacity-60">
+              {sent.busy ? "Sending…" : sent.at ? "✓ Sent to shop · send again" : "✅ Day checked — send to shop"}
+            </button>
+          ) : null}
           <button type="button" disabled={busy} onClick={() => void fill()}
             className="rounded-xl bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60">
             {busy ? "Filling…" : "📥 Fill from POS"}
@@ -293,6 +326,7 @@ export default function PosDayFill({
           ["Paid from advance", m(s.advanceUsedCents)],
           ["Unpaid", m(s.outstandingCents)],
           ["Voids", `${s.voids?.count || 0} · ${m(s.voids?.cents)}`],
+          ...(payouts.length ? [["Payouts", m(payouts.filter((p) => p.status !== "CANCELLED").reduce((n, p) => n + Number(p.totalCents || 0), 0))]] : []),
         ].map(([k, v]) => (
           <div key={k} className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2">
             <div className="text-xs text-slate-400">{k}</div>
@@ -339,7 +373,7 @@ export default function PosDayFill({
             ))}
           </ul>
           <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
-            Linked once, remembered for this shop. Customers match automatically only by the exact same phone number{dial ? ` (without +${dial})` : ""}.
+            Linked once by the POS customer ID, remembered for this shop. The POS sends names and IDs only (no phone numbers or addresses).
             {!canCreateParty ? " A shop admin can create new parties." : ""}
           </p>
         </div>
@@ -378,6 +412,12 @@ export default function PosDayFill({
           </p>
         </div>
       ) : null}
+
+      <PosCounts clientId={clientId} businessDate={businessDate} counts={counts} bankAccounts={bankAccounts}
+        bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} decimals={dec} m={m} />
+
+      <PosPayouts clientId={clientId} businessDate={businessDate} payouts={payouts} bankAccounts={bankAccounts}
+        bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} decimals={dec} m={m} />
 
       {Array.isArray(s.advanceUsed) ? (
         Number(s.advanceUsedCents) > 0 ? (
