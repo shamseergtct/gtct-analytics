@@ -7,9 +7,11 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.44.exe` after build (from `ae25abd`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.45.exe` after build (from `00188f0`).
 
 Includes:
+- Reports: opening & closing amounts per shift
+- Receipts with many bills stay on screen
 - Money → Transfer between drawer, locker, petty cash and banks
 - Money → Opening amounts (check the shift's opening any time)
 - Money menu: quick payouts, closing count / opening amounts, office sync and alerts
