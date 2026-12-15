@@ -16,3 +16,8 @@
 .rc-cancelled td { color: #8a96a6; }
 .rc-cancelled td strong { text-decoration: line-through; }
 .rc-main { width: 100%; box-sizing: border-box; }
+
+/* Wide tables scroll inside their own card; the page never gets wider than the screen. */
+.rc-main > *, .rc-panel { min-width: 0; }
+.rc-main, .rc-panel { grid-template-columns: minmax(0, 1fr); }
+.rc-panel .reports-table-wrap { max-width: 100%; overflow-x: auto; }

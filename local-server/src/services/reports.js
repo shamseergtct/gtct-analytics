@@ -15,6 +15,7 @@ import { openingBalances } from "./customerOpening.js";
 import { payoutTotals } from "./posPayouts.js";
 import { officeTotals } from "./officeSync.js";
 import { transferTotals } from "./posTransfers.js";
+import { countsInRange } from "./shiftCounts.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -1371,6 +1372,13 @@ export function getShopReports(shopId, query = {}, options = {}) {
     payouts,
     office,
     transfers,
+    moneyCounts: (() => {
+      try {
+        return countsInRange(shopId, { from: filters.from, to: filters.to, shiftId: filters.shiftId || "" });
+      } catch {
+        return [];
+      }
+    })(),
     advance,
     credit,
     daily: [...dailyMap.values()].sort((a, b) =>

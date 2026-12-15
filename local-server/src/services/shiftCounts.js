@@ -187,3 +187,27 @@ export function countsForDay(shopId, businessDate, report) {
   }
   return out;
 }
+
+/**
+ * For POS Reports: opening amounts and closing counts of the shifts in a range.
+ * No expected amounts or differences here — the count stays blind at the shop.
+ */
+export function countsInRange(shopId, { from = "", to = "", shiftId = "" } = {}) {
+  const db = getDb();
+  if (!hasCountTables(db)) return [];
+  const where = ["shop_id = ?"];
+  const args = [shopId];
+  if (shiftId) { where.push("shift_id = ?"); args.push(shiftId); } else {
+    if (from) { where.push("business_date >= ?"); args.push(from); }
+    if (to) { where.push("business_date <= ?"); args.push(to); }
+  }
+  const shifts = db.prepare(`SELECT * FROM shop_business_shifts WHERE ${where.join(" AND ")} ORDER BY opened_at`).all(...args);
+  const out = [];
+  for (const s of shifts) {
+    const open = getCount(shopId, s.shift_id, "OPEN", db);
+    const close = getCount(shopId, s.shift_id, "CLOSE", db);
+    if (!open && !close) continue;
+    out.push({ shiftId: s.shift_id, businessDate: s.business_date, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at || null, open, close });
+  }
+  return out;
+}

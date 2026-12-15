@@ -375,6 +375,40 @@ function cashInHandHtml() {
     ])}`;
 }
 
+/** Opening amounts and closing counts per shift (no expected amounts: the count is blind). */
+function moneyCountsHtml() {
+  const list = state.report?.moneyCounts || [];
+  if (!list.length) return "";
+  const time = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "");
+  return `<h3 class="reports-subhead">Opening &amp; closing amounts</h3>
+    <p class="muted">What each shift started with and what was counted at close. The office compares them in GTCT Analytics.</p>
+    ${list.map((c) => {
+      const keys = [];
+      for (const l of [...(c.open?.lines || []), ...(c.close?.lines || [])]) if (!keys.some((k) => k.key === l.key)) keys.push({ key: l.key, label: l.label });
+      const openBy = new Map((c.open?.lines || []).map((l) => [l.key, l]));
+      const closeBy = new Map((c.close?.lines || []).map((l) => [l.key, l]));
+      const unchecked = c.open && c.open.source !== "ADMIN";
+      const head = `<p><strong>${escapeHtml(c.businessDate)}</strong> · shift ${escapeHtml(time(c.openedAt))}${c.closedAt ? `–${escapeHtml(time(c.closedAt))}` : " (open)"}
+        · Opening: ${c.open ? (unchecked ? `<span class="reports-warn">not checked by an Admin (${(c.open.lines || []).some((l) => l.lastCloseCents != null) ? "copied from the last close" : "no earlier close"})</span>` : `checked by ${escapeHtml(c.open.countedBy || "Admin")}`) : "—"}
+        · Closing count: ${c.close ? `by ${escapeHtml(c.close.countedBy || "Admin")}` : "not yet"}</p>`;
+      const rows = keys.map(({ key, label }) => {
+        const o = openBy.get(key);
+        const cl = closeBy.get(key);
+        const changed = o && o.lastCloseCents != null && o.cents !== o.lastCloseCents;
+        return [
+          escapeHtml(label),
+          o && o.lastCloseCents != null ? escapeHtml(formatMoney(o.lastCloseCents)) : "—",
+          o ? (changed ? `<span class="reports-warn">${escapeHtml(formatMoney(o.cents))}</span>` : escapeHtml(formatMoney(o.cents))) : "—",
+          changed ? escapeHtml(o.note || "") : "",
+          cl ? `<strong>${escapeHtml(formatMoney(cl.cents))}</strong>` : "—",
+        ];
+      });
+      const notes = [c.open?.note ? `Opening note: ${c.open.note}` : "", c.close?.note ? `Closing note: ${c.close.note}` : ""].filter(Boolean);
+      return head + tableHtml(["Account", "Last close", "Opening", "Why different", "Closing count"], rows)
+        + (notes.length ? `<p class="muted">${notes.map(escapeHtml).join(" · ")}</p>` : "");
+    }).join("")}`;
+}
+
 /** Transfers between the shop's own accounts. */
 function transfersHtml() {
   const list = state.report?.transfers?.list || [];
@@ -388,6 +422,13 @@ function transfersHtml() {
         escapeHtml(t.note || "") + (off ? `<br><small class="muted">Cancelled: ${escapeHtml(t.cancelReason || "")}</small>` : ""),
         off ? "Cancelled" : t.officePosted ? "Posted" : "Waiting", off ? `<s>${amt}</s>` : `<strong>${amt}</strong>`];
     }))}`;
+}
+
+/** Bill numbers of a receipt: short on the row ("19 bills · A …"), tap to see all (wraps). */
+function billsCellHtml(numbers, esc) {
+  const list = (numbers || []).filter(Boolean);
+  if (list.length <= 2) return esc(list.join(", ")) || "—";
+  return `<details class="bills-more"><summary>${list.length} bills · ${esc(list[0])} …</summary><div class="bills-list">${esc(list.join(", "))}</div></details>`;
 }
 
 const OFFICE_TYPE = { purchase: "Purchase", expense: "Expense", payment: "Payment", receipt: "Receipt" };
@@ -525,7 +566,7 @@ function creditReceiptsHtml() {
     escapeHtml(r.receiptNo),
     escapeHtml(r.businessDate || ""),
     `${r.customerCode ? `<span class="reports-cust-code">${escapeHtml(r.customerCode)}</span> ` : ""}${escapeHtml(r.customerName || "")}`,
-    escapeHtml(r.lines.map((l) => l.orderNumber).join(", ")),
+    billsCellHtml(r.lines.map((l) => l.orderNumber), escapeHtml),
     escapeHtml(formatMoney(r.cashCents)),
     r.bankCents ? `${escapeHtml(formatMoney(r.bankCents))}${r.bankShort ? ` <small class="reports-bank-name">${escapeHtml(r.bankShort)}</small>` : ""}` : escapeHtml(formatMoney(0)),
     r.advanceCents ? escapeHtml(formatMoney(r.advanceCents)) : "—",
@@ -592,6 +633,7 @@ function renderPayments() {
     ${filtered ? "" : payoutsHtml()}
     ${filtered ? "" : officeHtml()}
     ${filtered ? "" : transfersHtml()}
+    ${filtered ? "" : moneyCountsHtml()}
     ${filtered ? "" : creditReceiptsHtml()}
     <h3 class="reports-subhead">By status</h3>
     ${stdTable(
@@ -914,6 +956,7 @@ function renderShift() {
         ${payoutsHtml()}
         ${officeHtml()}
         ${transfersHtml()}
+        ${moneyCountsHtml()}
         ${(s.bankAccounts || []).length
           ? tableHtml(
               ["Bank account", "Counter", "Rider transfers", "Total"],

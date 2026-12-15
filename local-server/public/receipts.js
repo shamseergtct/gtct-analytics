@@ -99,6 +99,13 @@ function paintCustomers() {
   );
 }
 
+/** Bill numbers of a receipt: short on the row ("19 bills · A …"), tap to see all (wraps). */
+function billsCellHtml(numbers, esc) {
+  const list = (numbers || []).filter(Boolean);
+  if (list.length <= 2) return esc(list.join(", ")) || "—";
+  return `<details class="bills-more"><summary>${list.length} bills · ${esc(list[0])} …</summary><div class="bills-list">${esc(list.join(", "))}</div></details>`;
+}
+
 function paintReceipts() {
   const host = $("rc-receipts");
   if (!state.receipts.length) {
@@ -113,7 +120,7 @@ function paintReceipts() {
         <td><strong>${esc(r.receiptNo)}</strong>${r.status === "ACTIVE" ? "" : ` <span class="reports-warn">Cancelled</span>`}</td>
         <td>${esc(when(r.createdAt))}</td>
         <td>${r.customerCode ? `<span class="cust-code">${esc(r.customerCode)}</span> ` : ""}${esc(r.customerName)}</td>
-        <td>${esc(r.lines.map((l) => l.orderNumber).join(", "))}</td>
+        <td>${billsCellHtml(r.lines.map((l) => l.orderNumber), esc)}</td>
         <td class="num">${esc(fmt(r.cashCents))}</td>
         <td class="num">${esc(fmt(r.bankCents))}${r.bankShort ? ` <small class="reports-bank-name">${esc(r.bankShort)}</small>` : ""}</td>
         <td class="num">${r.advanceCents ? esc(fmt(r.advanceCents)) : "—"}</td>

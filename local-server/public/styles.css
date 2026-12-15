@@ -8996,3 +8996,10 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
   border-radius: 10px; background: #fef3f2; color: #b42318; font-weight: 600; }
 .review-error[hidden] { display: none; }
 .review-error span { flex: 1 1 220px; }
+
+/* Receipt bill numbers: one short line, tap to see all (no page-wide rows). */
+.reports-page .reports-table td .bills-more { white-space: normal; }
+.bills-more summary { cursor: pointer; white-space: nowrap; color: #1d4580; font-weight: 600; list-style: none; }
+.bills-more summary::-webkit-details-marker { display: none; }
+.bills-more[open] summary { margin-bottom: 4px; }
+.bills-more .bills-list { white-space: normal; max-width: 280px; font-size: 0.82rem; line-height: 1.45; color: #334155; overflow-wrap: anywhere; }
