@@ -2238,15 +2238,29 @@ exports.restaurantPosCloudSync = onRequest(
           .sort()
           .slice(0, 10);
         const entries = [];
+        const transfers = [];
         if (changed.length) {
-          const [buy, pay] = await Promise.all([
-            db.collection("purchases").where("clientId", "==", clientId).where("businessDate", "in", changed).get(),
-            db.collection("payment_receipts").where("clientId", "==", clientId).where("businessDate", "in", changed).get(),
-          ]);
+          // By business date (office entries) and by POS date (posted from the POS: cash can
+          // carry the office's open shift date). "day" = the POS day each entry belongs to.
+          const both = (coll) => Promise.all([
+            db.collection(coll).where("clientId", "==", clientId).where("businessDate", "in", changed).get(),
+            db.collection(coll).where("clientId", "==", clientId).where("posDate", "in", changed).get(),
+          ]).then(([a, b]) => {
+            const seen = new Map();
+            for (const d of [...a.docs, ...b.docs]) seen.set(d.id, d);
+            return { docs: [...seen.values()] };
+          });
+          const [buy, pay, moves] = await Promise.all([both("purchases"), both("payment_receipts"),
+            db.collection("internal_transfers").where("clientId", "==", clientId).where("posDate", "in", changed).get()]);
+          const dayOf = (v) => (v.posRef && changed.includes(v.posDate) ? v.posDate : v.businessDate);
+          for (const d of moves.docs) {
+            const v = d.data() || {};
+            if (String(v.posRef || "").startsWith("TR:") && v.status !== "VOID" && v.status !== "DELETED") transfers.push({ posRef: String(v.posRef), day: v.posDate });
+          }
           const short = (v, n) => String(v || "").slice(0, n);
           for (const d of buy.docs) {
             const v = d.data() || {};
-            entries.push({ id: `P:${d.id}`, entryType: v.entryType === "purchase" ? "purchase" : "expense", category: short(v.category, 40),
+            entries.push({ id: `P:${d.id}`, day: dayOf(v), entryType: v.entryType === "purchase" ? "purchase" : "expense", category: short(v.category, 40),
               partyId: short(v.partyId, 80), partyName: short(v.vendorName, 120), amount: Number(v.amount) || 0, mode: short(v.paymentMode, 20),
               bankAccountId: short(v.bankAccountId, 80), bankName: short(v.bankAccountName, 80), businessDate: v.businessDate,
               posRef: short(v.posRef, 160), posPayoutId: short(v.posPayoutId, 120), billNo: short(v.billNo, 60),
@@ -2254,7 +2268,7 @@ exports.restaurantPosCloudSync = onRequest(
           }
           for (const d of pay.docs) {
             const v = d.data() || {};
-            entries.push({ id: `R:${d.id}`, entryType: v.entryType === "receipt" ? "receipt" : "payment", category: short(v.category, 40),
+            entries.push({ id: `R:${d.id}`, day: dayOf(v), entryType: v.entryType === "receipt" ? "receipt" : "payment", category: short(v.category, 40),
               partyId: short(v.partyId, 80), partyName: short(v.partyName, 120), amount: Number(v.amount) || 0, mode: short(v.paymentMode, 20),
               bankAccountId: short(v.bankAccountId, 80), bankName: short(v.bankAccountName, 80), businessDate: v.businessDate,
               posRef: short(v.posRef, 160), posPayoutId: short(v.posPayoutId, 120), billNo: short(v.billNo, 60),
@@ -2286,7 +2300,7 @@ exports.restaurantPosCloudSync = onRequest(
         });
         const dates = {};
         for (const d of changed) dates[d] = Number(versions[d]) || 0;
-        res.status(200).json({ ok: true, from, dates, entries, alerts, more: Object.keys(versions).filter((d) => d >= from && Number(seen[d]) !== Number(versions[d])).length > changed.length });
+        res.status(200).json({ ok: true, from, dates, entries, transfers, alerts, more: Object.keys(versions).filter((d) => d >= from && Number(seen[d]) !== Number(versions[d])).length > changed.length });
         return;
       }
 

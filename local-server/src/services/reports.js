@@ -14,6 +14,7 @@ import { listShopRiders } from "./deliveryShopAssign.js";
 import { openingBalances } from "./customerOpening.js";
 import { payoutTotals } from "./posPayouts.js";
 import { officeTotals } from "./officeSync.js";
+import { transferTotals } from "./posTransfers.js";
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -887,6 +888,7 @@ export function getShopReports(shopId, query = {}, options = {}) {
         totalCents: 0,
         payoutCents: 0,
         officeCents: 0,
+        transferCents: 0,
         bills: [],
         riderTransfers: [],
         receipts: [],
@@ -1174,9 +1176,18 @@ export function getShopReports(shopId, query = {}, options = {}) {
   }
   cashInHand.officeCents = office?.cashCents || 0;
   for (const [accountId, cents] of Object.entries(office?.byBank || {})) if (accountId) bankRow(accountId).officeCents += cents;
+  // Transfers between the shop's own accounts (signed: money out of an account is negative).
+  let transfers = null;
+  try {
+    transfers = transferTotals(shopId, { from: filters.from, to: filters.to, shiftId: filters.shiftId || "" });
+  } catch {
+    transfers = null;
+  }
+  cashInHand.transfersCents = transfers?.drawerCents || 0;
+  for (const [accountId, cents] of Object.entries(transfers?.byBank || {})) if (accountId) bankRow(accountId).transferCents += cents;
   cashInHand.totalCents =
     cashInHand.billsCents + cashInHand.creditCollectedCents + cashInHand.advanceInCents - cashInHand.advanceOutCents - riderBankCents
-    - cashInHand.payoutsCents + cashInHand.officeCents;
+    - cashInHand.payoutsCents + cashInHand.officeCents + cashInHand.transfersCents;
   // Money actually received, by where it went (bills paid by bank + rider hand-over by bank).
   const receivedCashCents = payments.cashCents - riderBankCents;
   const receivedBankCents = payments.bankCents + riderBankCents;
@@ -1352,10 +1363,14 @@ export function getShopReports(shopId, query = {}, options = {}) {
       officeCashCents: office?.cashCents || 0,
       officePettyCents: office?.pettyCents || 0,
       officeBankCents: office?.bankCents || 0,
+      transfersDrawerCents: transfers?.drawerCents || 0,
+      transfersPettyCents: transfers?.pettyCents || 0,
+      transfersLockerCents: transfers?.lockerCents || 0,
     },
     cashInHand,
     payouts,
     office,
+    transfers,
     advance,
     credit,
     daily: [...dailyMap.values()].sort((a, b) =>

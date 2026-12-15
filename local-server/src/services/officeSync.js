@@ -12,6 +12,7 @@
 import { getDb } from "../db/db.js";
 import { nowIso } from "../util/time.js";
 import { getShopSettings } from "./shopSettings.js";
+import { markTransfersPosted } from "./posTransfers.js";
 import { log } from "../util/logger.js";
 
 const DONE = new Set(["POSTED", "APPROVED", "ACTIVE", ""]);
@@ -57,29 +58,41 @@ export function applyOfficePull(shopId, out) {
   const dec = Number(getShopSettings(shopId).currencyDecimals ?? 3);
   const dates = out?.dates && typeof out.dates === "object" ? out.dates : {};
   const byDate = new Map(Object.keys(dates).map((d) => [d, []]));
+  // An entry belongs to the POS day it was pulled for (cash posted from a POS payout can
+  // carry the office's open shift date): "day" from the cloud, else its business date.
   for (const e of Array.isArray(out?.entries) ? out.entries : []) {
-    if (byDate.has(e.businessDate)) byDate.get(e.businessDate).push(e);
+    const day = e.day || e.businessDate;
+    if (byDate.has(day)) byDate.get(day).push(e);
   }
   const ts = nowIso();
-  const del = db.prepare(`DELETE FROM office_entries WHERE shop_id = ? AND business_date = ?`);
+  const hasPullDay = db.prepare(`PRAGMA table_info(office_entries)`).all().some((c) => c.name === "pull_day");
+  const del = hasPullDay
+    ? db.prepare(`DELETE FROM office_entries WHERE shop_id = ? AND (pull_day = ? OR (pull_day = '' AND business_date = ?))`)
+    : db.prepare(`DELETE FROM office_entries WHERE shop_id = ? AND business_date = ?`);
   const ins = db.prepare(`INSERT OR REPLACE INTO office_entries (entry_id, shop_id, entry_type, category, party_name, amount_cents,
-      mode, bank_account_id, bank_name, business_date, pos_ref, pos_payout_id, bill_no, note, status, synced_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      mode, bank_account_id, bank_name, business_date, pos_ref, pos_payout_id, bill_no, note, status, synced_at${hasPullDay ? ", pull_day" : ""})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${hasPullDay ? ", ?" : ""})`);
   const seen = { ...st.seen };
   let rows = 0;
   db.transaction(() => {
     for (const [date, list] of byDate) {
-      del.run(shopId, date);
+      if (hasPullDay) del.run(shopId, date, date);
+      else del.run(shopId, date);
       for (const e of list) {
         const type = ["purchase", "expense", "payment", "receipt"].includes(e.entryType) ? e.entryType : null;
         const cents = toCents(e.amount, dec);
         if (!type || !(cents > 0) || !e.id) continue;
         ins.run(String(e.id), shopId, type, String(e.category || ""), String(e.partyName || ""), cents, String(e.mode || "").toUpperCase(),
           String(e.posBankAccountId || ""), String(e.bankName || ""), date, String(e.posRef || ""), String(e.posPayoutId || ""),
-          String(e.billNo || ""), String(e.note || ""), String(e.status || "POSTED").toUpperCase(), ts);
+          String(e.billNo || ""), String(e.note || ""), String(e.status || "POSTED").toUpperCase(), ts, ...(hasPullDay ? [date] : []));
         rows += 1;
       }
       seen[date] = Number(dates[date]) || 0;
+    }
+    // Transfers the office posted to Internal Transfers (posRef "TR:<id>") for these days.
+    if (Array.isArray(out?.transfers)) {
+      markTransfersPosted(db, shopId, [...byDate.keys()],
+        out.transfers.map((t) => String(t.posRef || "")).filter((r) => r.startsWith("TR:")).map((r) => r.slice(3)));
     }
     // Forget days that fell out of the office window.
     if (out?.from) for (const d of Object.keys(seen)) if (d < out.from) delete seen[d];

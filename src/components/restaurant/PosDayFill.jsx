@@ -9,6 +9,8 @@ import { normPhone, shopDialCode } from "../../utils/posPhone.js";
 import { findPostedPosRefs, posMoneyKind, posMoneyParts, postPosMoneyPart } from "./posMoneyPost.js";
 import PosPayouts from "./PosPayouts.jsx";
 import PosCounts from "./PosCounts.jsx";
+import PosTransfers from "./PosTransfers.jsx";
+import { findPostedTransferRefs, postTransfer, transferBlocker } from "./posTransferPost.js";
 
 const norm = (s) => String(s || "").trim().toLowerCase();
 const rowId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `r${Date.now()}${Math.random()}`);
@@ -49,6 +51,7 @@ export default function PosDayFill({
   const [posting, setPosting] = useState(false);
   const [noteFor, setNoteFor] = useState({ key: "", text: "" });
   const [sentFor, setSentFor] = useState({ key: "", at: 0, busy: false });
+  const [trPostedFor, setTrPostedFor] = useState({ key: "", set: null });
   const setNote = (text) => setNoteFor({ key, text });
   const note = noteFor.key === key ? noteFor.text : "";
 
@@ -82,6 +85,15 @@ export default function PosDayFill({
       .catch(() => { if (alive) setPostedFor({ key: `${key}|${moneyRefs}`, set: null }); });
     return () => { alive = false; };
   }, [clientId, key, moneyRefs]);
+  const trRefs = (day?.summary?.transfers || []).map((t) => t.id).join("|");
+  useEffect(() => {
+    if (!clientId || !trRefs) return undefined;
+    let alive = true;
+    findPostedTransferRefs(clientId, trRefs.split("|"))
+      .then((set) => { if (alive) setTrPostedFor({ key: `${key}|${trRefs}`, set }); })
+      .catch(() => { if (alive) setTrPostedFor({ key: `${key}|${trRefs}`, set: null }); });
+    return () => { alive = false; };
+  }, [clientId, key, trRefs]);
   if (!day?.summary) return null;
   const links = linksFor.key === key ? linksFor.map : new Map();
   const s = adjustRiderBank(day.summary);
@@ -99,6 +111,8 @@ export default function PosDayFill({
   // Banks the shop paid payouts from need a link too.
   for (const p of payouts) for (const x of p.parts || []) if (x.account === "BANK" && x.bankAccountId) moneyBankIds.add(x.bankAccountId);
   const counts = Array.isArray(s.counts) ? s.counts : [];
+  const transfers = Array.isArray(s.transfers) ? s.transfers : [];
+  for (const t of transfers) for (const side of [t.from, t.to]) if (side?.account === "BANK" && side.bankAccountId) moneyBankIds.add(side.bankAccountId);
   const bankRows = (s.banks || [])
     .map((b) => ({ ...b, salesCents: Number(b.billsCents || 0) + Number(b.riderCents || 0) }))
     .filter((b) => b.salesCents > 0 || moneyBankIds.has(b.accountId))
@@ -168,14 +182,30 @@ export default function PosDayFill({
     }
   }
 
-  // Office finished and checked this day: send it to the shop's POS (payout details, office entries).
+  // Office finished and checked this day: post the shop's transfers (once each), then send
+  // the day to the shop's POS (payout details, office entries, transfers posted).
   async function sendToShop() {
     setSentFor({ key, at: 0, busy: true });
     setNote("");
     try {
+      let postedNow = 0;
+      let waitingNote = "";
+      if (transfers.length) {
+        const already = await findPostedTransferRefs(clientId, transfers.map((t) => t.id));
+        const bankFor = (posId) => accountById.get(bankLink.get(posId)) || null;
+        for (const t of transfers) {
+          if (already.has(t.id) || transferBlocker(t, bankFor, openShift)) continue;
+          await postTransfer({ clientId, t, bankFor, openShift, posDate: businessDate, userId, decimals: dec });
+          postedNow += 1;
+        }
+        const left = transfers.filter((t) => t.status !== "CANCELLED" && !already.has(t.id) && transferBlocker(t, bankFor, openShift)).length;
+        if (left) waitingNote = ` ${left} transfer${left === 1 ? "" : "s"} still waiting (${openShift?.id ? "link the bank above" : "open a shift"}), then send again.`;
+        const set = await findPostedTransferRefs(clientId, transfers.map((t) => t.id)).catch(() => null);
+        setTrPostedFor({ key: `${key}|${trRefs}`, set });
+      }
       const out = await sendDayFn({ clientId, businessDate });
       setSentFor({ key, at: Number(out?.data?.sentAt) || Date.now(), busy: false });
-      setNote(`Sent ${businessDate} to the shop. The POS picks it up at its next check (shift open, Money or Reports, or within a few hours).`);
+      setNote(`Sent ${businessDate} to the shop.${postedNow ? ` ${postedNow} transfer${postedNow === 1 ? "" : "s"} posted to Internal Transfers.` : ""}${waitingNote} The POS picks it up at its next check (shift open, Money or Reports, or within a few hours).`);
     } catch (err) {
       setSentFor({ key, at: 0, busy: false });
       setNote(err?.message || "Could not send the day to the shop.");
@@ -415,6 +445,10 @@ export default function PosDayFill({
 
       <PosCounts clientId={clientId} businessDate={businessDate} counts={counts} bankAccounts={bankAccounts}
         bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} decimals={dec} m={m} />
+
+      <PosTransfers clientId={clientId} transfers={transfers} m={m}
+        posted={trPostedFor.key === `${key}|${trRefs}` ? trPostedFor.set : null}
+        blockerOf={(t) => transferBlocker(t, (posId) => accountById.get(bankLink.get(posId)) || null, openShift)} />
 
       <PosPayouts clientId={clientId} businessDate={businessDate} payouts={payouts} bankAccounts={bankAccounts}
         bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} decimals={dec} m={m} />

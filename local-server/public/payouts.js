@@ -29,6 +29,11 @@ const CSS = `
 .mo-reply{display:flex;gap:8px}
 .mo-reply input{flex:1;min-width:0;height:44px;border-radius:10px;border:1px solid #c9d3df;padding:0 10px;font:inherit}
 .mo-reply button{height:44px;padding:0 14px;border-radius:10px;border:0;background:#1d4580;color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.mo-quick{display:flex;flex-wrap:wrap;gap:8px}
+.mo-quick button{height:40px;padding:0 12px;border-radius:999px;border:1px solid #d7dee8;background:#fff;color:#0f1b2d;font:inherit;font-size:.85rem;font-weight:600;cursor:pointer}
+.mo-quick button.on{border-color:#1d4580;background:#eef3fb;color:#1d4580;font-weight:700}
+.mo-sel{height:52px;border-radius:12px;border:1px solid #c9d3df;padding:0 10px;font:inherit;font-size:1rem;font-weight:700;background:#fff;color:#0f1b2d}
+.mo-swap{align-self:center;width:40px;height:40px;border-radius:999px;border:1px solid #d7dee8;background:#fff;color:#1d4580;font-weight:700;cursor:pointer;margin:-6px 0}
 .mo-tile{display:flex;flex-direction:column;gap:2px;text-align:left;padding:14px 16px;border-radius:14px;border:2px solid #1d4580;background:#eef3fb;color:#0f1b2d;cursor:pointer;font:inherit}
 .mo-tile strong{font-size:1rem}.mo-tile span{font-size:.82rem;color:#4f5d70}
 .mo-label{margin:0;font-size:.78rem;font-weight:700;letter-spacing:.05em;color:#4f5d70;text-transform:uppercase}
@@ -167,6 +172,11 @@ export async function openMoney(opts) {
     tile.append(el("strong", "", "Quick payout"), el("span", "", "Photo + amount. The office completes the details."));
     tile.addEventListener("click", () => void showQuick());
     body.append(tile);
+    const trTile = el("button", "mo-tile");
+    trTile.type = "button";
+    trTile.append(el("strong", "", "Transfer"), el("span", "", "Move money: drawer, locker, petty cash, bank."));
+    trTile.addEventListener("click", () => void showTransfer());
+    body.append(trTile);
     if (opts.countMoney) {
       const count = el("button", "mo-tile");
       count.type = "button";
@@ -177,6 +187,25 @@ export async function openMoney(opts) {
         if (saved) window.alert("Closing count saved.");
       });
       body.append(count);
+      // Opening amounts of the open shift: check / correct them any time (Admin).
+      const opening = el("button", "mo-tile");
+      opening.type = "button";
+      const openSub = el("span", "", "Check the amounts the shift started with.");
+      opening.append(el("strong", "", "Opening amounts"), openSub);
+      opening.addEventListener("click", async () => {
+        dlg.close();
+        const saved = await opts.countMoney("OPEN", "Confirm opening");
+        if (saved) window.alert("Opening amounts saved.");
+      });
+      body.append(opening);
+      void api("/v1/shift-counts/form?kind=OPEN").then((r) => {
+        if (!r?.ok) { openSub.textContent = r?.json?.error || "Open a shift first."; return; }
+        const sv = r.json?.saved;
+        openSub.textContent = sv && sv.source === "ADMIN"
+          ? `Checked${sv.countedBy ? ` by ${sv.countedBy}` : ""}. Tap to change.`
+          : `⚠ Not checked yet — ${r.json?.lastCloseDate ? `filled from the close of ${r.json.lastCloseDate}` : "no earlier close"}.`;
+        if (!(sv && sv.source === "ADMIN")) openSub.style.color = "#8a4b00";
+      }).catch(() => {});
     }
     body.append(el("p", "mo-label", "Recent payouts"));
     const list = el("div", "");
@@ -218,6 +247,164 @@ export async function openMoney(opts) {
       row.append(left, right);
       list.append(row);
     }
+  }
+
+  // ---- Transfer between the shop's own accounts ----
+  const ALLOWED = new Set(["DRAWER>BANK", "BANK>DRAWER", "BANK>BANK", "DRAWER>PETTY", "PETTY>DRAWER", "BANK>PETTY", "PETTY>BANK", "DRAWER>LOCKER", "LOCKER>DRAWER"]);
+  async function showTransfer() {
+    const bankRes = await api("/v1/bank-accounts");
+    const banks = (bankRes.ok ? bankRes.json?.accounts || [] : []).filter((a) => a.isActive);
+    const accounts = [["DRAWER|", "Drawer cash", "Cash"], ["LOCKER|", "Locker", "Cash"], ["PETTY|", "Petty cash", "Cash"],
+      ...banks.map((b) => [`BANK|${b.accountId}`, b.displayName, b.accountType === "RESERVE" ? "Bank · Reserve" : "Bank · Operational"])];
+    const labelOf = (v) => accounts.find((a) => a[0] === v)?.[1] || "";
+    const opBank = banks.find((b) => b.accountType === "OPERATIONAL");
+    const panel = el("div", "mo-panel");
+    dlg.replaceChildren(panel);
+    header(panel, "Transfer", "Move money between the shop's own accounts", () => void showMenu());
+    const body = el("div", "mo-body");
+    panel.append(body);
+    const submissionId = newSubmission();
+    const pages = [];
+    const mkSelect = (id, label, value) => {
+      const f = el("div", "mo-field");
+      const lab = el("label", "", label);
+      lab.htmlFor = id;
+      const sel = el("select", "mo-sel");
+      sel.id = id;
+      const groups = new Map();
+      for (const [v, text, g] of accounts) {
+        if (!groups.has(g)) { const og = el("optgroup"); og.label = g; groups.set(g, og); sel.append(og); }
+        groups.get(g).append(new Option(text, v));
+      }
+      sel.value = value;
+      f.append(lab, sel);
+      return { f, sel };
+    };
+    const quick = el("div", "mo-quick");
+    const presets = [["Drawer → Locker", "DRAWER|", "LOCKER|"], ...(opBank ? [["Drawer → Bank deposit", "DRAWER|", `BANK|${opBank.accountId}`], ["Bank → Petty", `BANK|${opBank.accountId}`, "PETTY|"]] : []), ["Locker → Drawer", "LOCKER|", "DRAWER|"]];
+    const from = mkSelect("tr-from", "From", "DRAWER|");
+    const to = mkSelect("tr-to", "To", "LOCKER|");
+    for (const [label, a, b] of presets) {
+      const q = el("button", "", label);
+      q.type = "button";
+      q.addEventListener("click", () => { from.sel.value = a; to.sel.value = b; paint(); amount.focus(); });
+      quick.append(q);
+    }
+    const swap = el("button", "mo-swap", "⇅");
+    swap.type = "button";
+    swap.setAttribute("aria-label", "Swap from and to");
+    swap.addEventListener("click", () => { const v = from.sel.value; from.sel.value = to.sel.value; to.sel.value = v; paint(); });
+    const amtField = el("div", "mo-field");
+    const amtLab = el("label", "", "Amount");
+    amtLab.htmlFor = "tr-amount";
+    const amount = el("input", "mo-input mo-amount");
+    amount.id = "tr-amount";
+    amount.inputMode = "decimal";
+    amount.autocomplete = "off";
+    amount.placeholder = (0).toFixed(money.decimals);
+    amtField.append(amtLab, amount);
+    const scan = el("div", "mo-scan");
+    const scanBtn = el("button", "", "📷 Deposit slip (optional)");
+    scanBtn.type = "button";
+    const pagesBox = el("div", "mo-pages", "No photo");
+    const file = el("input");
+    file.type = "file";
+    file.accept = "image/*,application/pdf";
+    file.setAttribute("capture", "environment");
+    file.hidden = true;
+    scanBtn.addEventListener("click", () => file.click());
+    file.addEventListener("change", async () => {
+      for (const f of [...(file.files || [])]) {
+        const sh = await shrink(f);
+        pages.push({ contentType: sh.type === "application/pdf" ? "application/pdf" : "image/jpeg", name: f.name, data: await toBase64(sh) });
+      }
+      file.value = "";
+      pagesBox.textContent = `${pages.length} page${pages.length === 1 ? "" : "s"} added`;
+    });
+    scan.append(scanBtn, pagesBox, file);
+    const noteField = el("div", "mo-field");
+    const noteLab = el("label", "", "Note (optional)");
+    noteLab.htmlFor = "tr-note";
+    const note = el("input", "mo-input");
+    note.id = "tr-note";
+    note.maxLength = 200;
+    noteField.append(noteLab, note);
+    const hint = el("p", "mo-hint", "");
+    const err = el("p", "mo-err", "");
+    err.hidden = true;
+    const actions = el("div", "mo-actions");
+    const cancel = el("button", "mo-cancel", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => void showMenu());
+    const save = el("button", "mo-save", "Save");
+    save.type = "button";
+    actions.append(cancel, save);
+    body.append(quick, from.f, swap, to.f, amtField, scan, noteField, hint, err, actions);
+    const listLabel = el("p", "mo-label", "Recent transfers");
+    const list = el("div", "");
+    list.style.cssText = "display:flex;flex-direction:column;gap:8px";
+    body.append(listLabel, list);
+
+    const cents = () => { const t = String(amount.value || "").trim(); if (!t) return NaN; try { return money.parse(t); } catch { return NaN; } };
+    function paint() {
+      const [fa] = from.sel.value.split("|");
+      const [ta] = to.sel.value.split("|");
+      const same = from.sel.value === to.sel.value;
+      const allowed = ALLOWED.has(`${fa}>${ta}`) && !same;
+      const c = cents();
+      quick.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", presets[i][1] === from.sel.value && presets[i][2] === to.sel.value));
+      if (same) hint.textContent = "From and To must be different.";
+      else if (!allowed) hint.textContent = fa === "LOCKER" || ta === "LOCKER" ? "Locker money moves only to or from the drawer." : "Not possible directly — use the drawer in between.";
+      else hint.textContent = Number.isFinite(c) && c > 0
+        ? `${labelOf(from.sel.value)} − ${fmt(c)} → ${labelOf(to.sel.value)} + ${fmt(c)}`
+        : `${labelOf(from.sel.value)} → ${labelOf(to.sel.value)}`;
+      const ok = allowed && Number.isFinite(c) && c > 0;
+      save.disabled = !ok;
+      save.textContent = ok ? `Save · ${fmt(c)}` : "Save";
+    }
+    from.sel.addEventListener("change", paint);
+    to.sel.addEventListener("change", paint);
+    amount.addEventListener("input", paint);
+    paint();
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      err.hidden = true;
+      const side = (v) => { const [account, bankAccountId] = v.split("|"); return { account, ...(bankAccountId ? { bankAccountId } : {}) }; };
+      const r = await api("/v1/transfers", { method: "POST", body: JSON.stringify({ submissionId, from: side(from.sel.value), to: side(to.sel.value), amountCents: cents(), note: note.value, pages }) });
+      if (!r.ok) { err.textContent = r.json?.error || "Not saved. Try again."; err.hidden = false; paint(); return; }
+      await showMenu();
+    });
+
+    const lr = await api("/v1/transfers");
+    const rows = lr.ok ? lr.json?.transfers || [] : [];
+    if (!rows.length) list.append(el("p", "mo-sub", "No transfers yet."));
+    for (const t of rows.slice(0, 20)) {
+      const row = el("div", "mo-row");
+      const left = el("div", "");
+      left.append(el("strong", "", `#${t.transferNo} · ${t.from.label} → ${t.to.label}`),
+        el("small", "", `${t.businessDate}${t.createdByName ? ` · ${t.createdByName}` : ""}${t.note ? ` · ${t.note}` : ""}`));
+      const right = el("div", "");
+      right.style.cssText = "display:flex;flex-direction:column;align-items:flex-end;gap:4px";
+      const amt = el("strong", "", fmt(t.amountCents));
+      if (t.status === "CANCELLED") amt.style.textDecoration = "line-through";
+      right.append(amt, t.status === "CANCELLED" ? el("span", "mo-chip off", "Cancelled")
+        : t.officePosted ? el("span", "mo-chip ok", "Posted") : el("span", "mo-chip", "Waiting for office"));
+      if (t.status === "ACTIVE" && !t.officePosted) {
+        const c = el("button", "mo-link", "Cancel");
+        c.type = "button";
+        c.addEventListener("click", async () => {
+          const reason = window.prompt(`Cancel transfer #${t.transferNo} (${fmt(t.amountCents)})? Write the reason:`);
+          if (reason == null) return;
+          const rr = await api(`/v1/transfers/${encodeURIComponent(t.transferId)}/cancel`, { method: "POST", body: JSON.stringify({ reason }) });
+          if (!rr.ok) { window.alert(rr.json?.error || "Not cancelled."); return; }
+          await showTransfer();
+        });
+        right.append(c);
+      }
+      row.append(left, right);
+      list.append(row);
+    }
+    amount.focus();
   }
 
   async function showQuick() {

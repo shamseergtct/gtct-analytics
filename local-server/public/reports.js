@@ -280,12 +280,14 @@ function bankAccountsHtml(list) {
       advanceCents: t.advanceCents + Number(r.advanceCents || 0),
       payoutCents: t.payoutCents + Number(r.payoutCents || 0),
       officeCents: t.officeCents + Number(r.officeCents || 0),
+      transferCents: t.transferCents + Number(r.transferCents || 0),
       totalCents: t.totalCents + r.totalCents,
     }),
-    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, advanceCents: 0, payoutCents: 0, officeCents: 0, totalCents: 0 }
+    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, advanceCents: 0, payoutCents: 0, officeCents: 0, transferCents: 0, totalCents: 0 }
   );
   const paidOut = total.payoutCents > 0;
   const office = rows.some((r) => Number(r.officeCents || 0) !== 0);
+  const moved = rows.some((r) => Number(r.transferCents || 0) !== 0);
   const detail = (r) => {
     const bills = r.bills.map((b) => `<tr><td>${escapeHtml(paymentTokenLabel(b.tokenNumber))}</td><td>${escapeHtml(b.orderNumber || "")}</td><td>${escapeHtml(b.businessDate || "")}</td><td>${escapeHtml(b.customerName || "—")}</td><td class="num">${escapeHtml(formatMoney(b.cents))}</td></tr>`);
     const rider = r.riderTransfers.map((t) => `<tr><td>🛵 Rider</td><td>${escapeHtml(t.riderName || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>Rider settlement (bank)</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`);
@@ -298,7 +300,7 @@ function bankAccountsHtml(list) {
   return `<h3 class="reports-subhead">Bank accounts</h3>
     <p class="muted">Bank money per account: counter bills and rider bank transfers. Tap an account to see every payment.</p>
     ${tableHtml(
-      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Advance (in − back)", "Total in", ...(paidOut ? ["Paid out"] : []), ...(office ? ["Office (in − out)"] : [])],
+      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Advance (in − back)", "Total in", ...(paidOut ? ["Paid out"] : []), ...(office ? ["Office (in − out)"] : []), ...(moved ? ["Transfers (in − out)"] : [])],
       [
         ...rows.map((r) => [
           `<strong>${escapeHtml(r.label)}</strong>`,
@@ -310,6 +312,7 @@ function bankAccountsHtml(list) {
           `<strong>${escapeHtml(formatMoney(r.totalCents))}</strong>`,
           ...(paidOut ? [escapeHtml(formatMoney(r.payoutCents || 0))] : []),
           ...(office ? [escapeHtml(formatMoney(r.officeCents || 0))] : []),
+          ...(moved ? [escapeHtml(formatMoney(r.transferCents || 0))] : []),
         ]),
         [
           "<strong>All banks</strong>",
@@ -321,6 +324,7 @@ function bankAccountsHtml(list) {
           `<strong>${escapeHtml(formatMoney(total.totalCents))}</strong>`,
           ...(paidOut ? [`<strong>${escapeHtml(formatMoney(total.payoutCents))}</strong>`] : []),
           ...(office ? [`<strong>${escapeHtml(formatMoney(total.officeCents))}</strong>`] : []),
+          ...(moved ? [`<strong>${escapeHtml(formatMoney(total.transferCents))}</strong>`] : []),
         ],
       ]
     )}
@@ -366,8 +370,24 @@ function cashInHandHtml() {
       ...(c.riderBankCents ? [["− Rider cash paid into bank", escapeHtml(formatMoney(c.riderBankCents))]] : []),
       ...(c.payoutsCents ? [["− Payouts (drawer cash)", escapeHtml(formatMoney(c.payoutsCents))]] : []),
       ...(c.officeCents ? [[c.officeCents < 0 ? "− Office entries (cash)" : "+ Office entries (cash)", escapeHtml(formatMoney(Math.abs(c.officeCents)))]] : []),
+      ...(c.transfersCents ? [[c.transfersCents < 0 ? "− Transfers out of the drawer" : "+ Transfers into the drawer", escapeHtml(formatMoney(Math.abs(c.transfersCents)))]] : []),
       ["<strong>= Cash in hand</strong>", `<strong>${escapeHtml(formatMoney(c.totalCents))}</strong>`],
     ])}`;
+}
+
+/** Transfers between the shop's own accounts. */
+function transfersHtml() {
+  const list = state.report?.transfers?.list || [];
+  if (!list.length) return "";
+  return `<h3 class="reports-subhead">Transfers</h3>
+    <p class="muted">Money moved between the shop's own accounts (drawer, locker, petty cash, banks).</p>
+    ${tableHtml(["No.", "Date", "From → To", "Note", "Office", "Amount"], list.map((t) => {
+      const off = t.status === "CANCELLED";
+      const amt = escapeHtml(formatMoney(t.amountCents));
+      return [`#${escapeHtml(String(t.transferNo))}`, escapeHtml(t.businessDate), `${escapeHtml(t.from.label)} → ${escapeHtml(t.to.label)}`,
+        escapeHtml(t.note || "") + (off ? `<br><small class="muted">Cancelled: ${escapeHtml(t.cancelReason || "")}</small>` : ""),
+        off ? "Cancelled" : t.officePosted ? "Posted" : "Waiting", off ? `<s>${amt}</s>` : `<strong>${amt}</strong>`];
+    }))}`;
 }
 
 const OFFICE_TYPE = { purchase: "Purchase", expense: "Expense", payment: "Payment", receipt: "Receipt" };
@@ -571,6 +591,7 @@ function renderPayments() {
     ${filtered ? "" : bankAccountsHtml(state.report?.bankAccounts)}
     ${filtered ? "" : payoutsHtml()}
     ${filtered ? "" : officeHtml()}
+    ${filtered ? "" : transfersHtml()}
     ${filtered ? "" : creditReceiptsHtml()}
     <h3 class="reports-subhead">By status</h3>
     ${stdTable(
@@ -892,6 +913,7 @@ function renderShift() {
         ${cashInHandHtml()}
         ${payoutsHtml()}
         ${officeHtml()}
+        ${transfersHtml()}
         ${(s.bankAccounts || []).length
           ? tableHtml(
               ["Bank account", "Counter", "Rider transfers", "Total"],

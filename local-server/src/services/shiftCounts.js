@@ -171,10 +171,12 @@ export function countsForDay(shopId, businessDate, report) {
     let expected = null;
     if (open) {
       const r = report(s.shift_id);
-      const move = { DRAWER: Number(r?.cashInHand?.totalCents || 0), LOCKER: 0,
-        PETTY: -Number(r?.payouts?.pettyCents || 0) + Number(r?.office?.pettyCents || 0) };
+      const move = { DRAWER: Number(r?.cashInHand?.totalCents || 0), LOCKER: Number(r?.transfers?.lockerCents || 0),
+        PETTY: -Number(r?.payouts?.pettyCents || 0) + Number(r?.office?.pettyCents || 0) + Number(r?.transfers?.pettyCents || 0) };
       for (const b of r?.bankAccounts || []) {
-        if (b.accountId) move[`BANK:${b.accountId}`] = Number(b.totalCents || 0) - Number(b.payoutCents || 0) + Number(b.officeCents || 0);
+        if (b.accountId) {
+          move[`BANK:${b.accountId}`] = Number(b.totalCents || 0) - Number(b.payoutCents || 0) + Number(b.officeCents || 0) + Number(b.transferCents || 0);
+        }
       }
       expected = {};
       const keys = new Set([...open.lines.map((l) => l.key), ...(close?.lines || []).map((l) => l.key)]);

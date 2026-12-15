@@ -12,6 +12,7 @@ import { getOpeningBalance, setOpeningBalance } from "../services/customerOpenin
 import { createQuickPayout, cancelPayout, listPayouts } from "../services/posPayouts.js";
 import { syncOfficeNow, listCountAlerts, replyCountAlert } from "../services/officeSync.js";
 import { autoOpening, countForm, saveCount } from "../services/shiftCounts.js";
+import { createTransfer, cancelTransfer, listTransfers } from "../services/posTransfers.js";
 import { printOrderNow } from "../services/printNow.js";
 import { getPaymentEditInfo, editOrderPayment, markOrderUnpaid, findOverpaidBills, fixOverpaidBill } from "../services/paymentEdit.js";
 import { quickAddItems } from "../services/quickAdd.js";
@@ -1393,6 +1394,27 @@ export function createServer(config) {
       const docReplyRoute = path.match(/^\/v1\/documents\/([^/]+)\/reply$/);
       // Money paid out at the shop (Admin only): Quick payout, list, cancel.
       const payoutCancelRoute = path.match(/^\/v1\/payouts\/([^/]+)\/cancel$/);
+      // Transfers between the shop's own accounts (Admin).
+      const transferCancel = method === "POST" ? path.match(/^\/v1\/transfers\/([A-Za-z0-9_-]{4,80})\/cancel$/) : null;
+      if ((path === "/v1/transfers" && (method === "GET" || method === "POST")) || transferCancel) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Only Admin can move money between accounts.", code: "ADMIN_ONLY" }); return; }
+        try {
+          if (method === "GET") {
+            sendJson(res, 200, { transfers: listTransfers(config.testTenantId, { from: String(url.searchParams.get("from") || ""), to: String(url.searchParams.get("to") || "") }) });
+          } else if (transferCancel) {
+            const body = await readBody(req);
+            sendJson(res, 200, cancelTransfer(config, transferCancel[1], body, auth));
+          } else {
+            const body = await readBody(req, { maxBytes: 45 * 1024 * 1024 });
+            const out = createTransfer(config, body, auth);
+            if (out.transfer?.docId) setTimeout(() => { void sendPendingDocuments(config).catch(() => {}); }, 300);
+            sendJson(res, out.replayed ? 200 : 201, out);
+          }
+        } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
+        return;
+      }
       // Closing count / opening amounts for the open shift (Admin). CLOSE is blind.
       if ((method === "GET" && path === "/v1/shift-counts/form") || (method === "POST" && path === "/v1/shift-counts")) {
         const auth = requireAuth(req, res, config);
