@@ -461,6 +461,11 @@ export function saveCloudBridgeSecret(envConfig, rawSecret) {
   return cloudBridgeSecretStatus(envConfig);
 }
 
+/** Dev / test switch: GTCT_CLOUD_SYNC=off keeps this POS away from the live cloud (bridge, Analytics, office). */
+export function cloudSyncOff() {
+  return ["off", "0", "false", "no"].includes(String(process.env.GTCT_CLOUD_SYNC || "").trim().toLowerCase());
+}
+
 function bridgeConfig(shopId, envConfig = {}) {
   const shop = getShopSettings(shopId);
   const clientId =
@@ -482,7 +487,8 @@ function bridgeConfig(shopId, envConfig = {}) {
   const device = readBridgeDevice(envConfig);
   return {
     clientId: device ? device.clientId : clientId,
-    enabled,
+    // GTCT_CLOUD_SYNC=off (dev / test machines): no call to GTCT Analytics at all.
+    enabled: enabled && !cloudSyncOff(),
     url,
     secret,
     device,

@@ -24,6 +24,7 @@ export function printOrderNow(shopId, orderId, input, config) {
   if (kitchen) {
     const plan = takeEditPrintPlan(db, orderId);
     if (plan) {
+      const before = jobs.length;
       for (const j of enqueuePrintJobsForOrder(orderId, Number(plan.ticketRevision || 1), config, {
         unmapped: plan.unmapped || [],
         orderEdited: true,
@@ -32,8 +33,9 @@ export function printOrderNow(shopId, orderId, input, config) {
         includeKitchen: true,
         includeCashier: false,
       }) || []) jobs.push(j.job_id || j.jobId || j);
+      if (jobs.length === before) kitchenNote = "No new items for the kitchen.";
     } else {
-      kitchenNote = "No kitchen changes to print.";
+      kitchenNote = "No new items for the kitchen.";
     }
   }
   if (bill) {

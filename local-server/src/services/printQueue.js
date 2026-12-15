@@ -834,6 +834,67 @@ export function enqueueCashierReceiptAfterPayment(orderId, paymentSummary, confi
  * Reprint helper: the bill/receipt as the order stands NOW (items, note,
  * customer, address, totals), not the copy saved at first print.
  */
+/**
+ * Kitchen reprint: the station's ticket as the order is NOW (every current item for
+ * that station), not the copy saved at the first print — after an edit the old copy
+ * misses the new items. Returns null when the station has no items any more (the
+ * caller then keeps the saved copy).
+ */
+export function rebuildKitchenPayload(orderId, stationId, oldPayload = {}) {
+  const db = getDb();
+  const order = db.prepare(`SELECT * FROM orders WHERE order_id = ?`).get(orderId);
+  if (!order || !stationId) return null;
+  let shopSettings = null;
+  try {
+    shopSettings = getShopSettings(order.tenant_id);
+  } catch {
+    shopSettings = null;
+  }
+  const lines = db.prepare(`SELECT * FROM order_lines WHERE order_id = ? AND station_id = ? ORDER BY line_index`).all(orderId, stationId);
+  if (!lines.length) return null;
+  const instrStmt = db.prepare(`SELECT label FROM order_line_instructions WHERE line_id = ? ORDER BY sort_index`);
+  const addonStmt = db.prepare(`SELECT addon_name, quantity, unit_price_cents, line_price_cents
+     FROM order_line_addons WHERE line_id = ? ORDER BY sort_index`);
+  const station = db.prepare(`SELECT * FROM stations WHERE station_id = ?`).get(stationId);
+  const items = lines.map((l) => ({
+    name: l.item_name,
+    quantity: l.quantity,
+    instructions: instrStmt.all(l.line_id).map((r) => r.label),
+    addons: addonStmt.all(l.line_id).map((r) => ({
+      name: r.addon_name,
+      quantity: Number(r.quantity),
+      unitPriceCents: Number(r.unit_price_cents),
+      linePriceCents: Number(r.line_price_cents),
+    })),
+    variantId: l.variant_id || null,
+    variantName: l.variant_name || "",
+    unitBasePriceCents: Number(l.unit_base_price_cents || 0),
+    unitAddonsCents: Number(l.unit_addons_cents || 0),
+    unitTotalCents: Number(l.unit_total_cents || 0),
+    lineTotalCents: Number(l.line_total_cents || 0),
+    stationName: station?.name || null,
+  }));
+  const { warning: _oldWarning, ...rest } = oldPayload || {};
+  return {
+    ...rest,
+    restaurantDisplayName: order.shop_display_name || shopSettings?.displayName || rest.restaurantDisplayName,
+    shopDisplayName: order.shop_display_name || shopSettings?.displayName || rest.shopDisplayName,
+    orderNumber: order.order_number,
+    tokenNumber: order.token_number == null ? null : Number(order.token_number),
+    businessDate: order.business_date || null,
+    stationName: station?.name || rest.stationName || stationId,
+    orderType: order.order_type,
+    destination: order.destination,
+    ...serviceFields(order),
+    ...kitchenMoneyFields(order, shopSettings),
+    updatedAt: order.updated_at,
+    // The whole current ticket for this station (not "changes only").
+    orderEdited: false,
+    removedItems: [],
+    items,
+  };
+}
+
 export function rebuildCashierPayload(orderId, paymentSummary, options = {}) {
   const db = getDb();
   const src = loadCashierSource(db, orderId, loadConfig({ mode: "script" }));

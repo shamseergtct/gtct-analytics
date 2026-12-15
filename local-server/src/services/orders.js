@@ -929,6 +929,18 @@ export function createTestOrder(
         logUnmapped(db, orderId, unmapped);
       }
 
+      // Edited bill with a payment row: keep its total / balance / status in step with the
+      // new total (the delivery and settlement screens read this table).
+      if (replacing) {
+        db.prepare(`UPDATE order_payment_balances
+            SET order_total_cents = (SELECT total_cents FROM orders WHERE order_id = ?),
+                balance_cents = MAX(0, (SELECT total_cents FROM orders WHERE order_id = ?) - paid_cents),
+                payment_status = CASE WHEN paid_cents >= (SELECT total_cents FROM orders WHERE order_id = ?) THEN 'PAID' ELSE 'UNPAID' END,
+                updated_at = ?
+            WHERE order_id = ? AND order_total_cents <> (SELECT total_cents FROM orders WHERE order_id = ?)`)
+          .run(orderId, orderId, orderId, nowIso(), orderId, orderId);
+      }
+
       if (replacing) {
         const row = db
           .prepare(
@@ -1301,8 +1313,33 @@ export function clearTestOrders(tenantId, { role = "device", confirm = false } =
 /** Kitchen-change ticket data kept from the last edit until the cashier answers "Print?". */
 const EDIT_PRINT_KEY = "gtct.edit_print_plan.v1:";
 function saveEditPrintPlan(db, orderId, plan) {
+  // A later save before the kitchen printed must not lose the earlier changes: keep
+  // what the kitchen last had (the first waiting plan's lines) as the base, so the
+  // next kitchen ticket shows everything new since the last kitchen ticket.
+  let next = { ...plan };
+  const row = db.prepare(`SELECT value FROM meta WHERE key = ?`).get(EDIT_PRINT_KEY + orderId);
+  if (row) {
+    try {
+      const prev = JSON.parse(row.value);
+      if (Array.isArray(prev?.previousLines)) {
+        const seen = new Set();
+        next = {
+          ...plan,
+          previousLines: prev.previousLines,
+          fulfillmentChanged: Boolean(prev.fulfillmentChanged || plan.fulfillmentChanged),
+          unmapped: [...(prev.unmapped || []), ...(plan.unmapped || [])].filter((u) => {
+            const k = u?.itemId || JSON.stringify(u);
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          }),
+          firstAt: prev.firstAt || prev.at,
+        };
+      }
+    } catch { /* broken old plan: the new one replaces it */ }
+  }
   db.prepare(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
-    .run(EDIT_PRINT_KEY + orderId, JSON.stringify({ ...plan, at: nowIso() }));
+    .run(EDIT_PRINT_KEY + orderId, JSON.stringify({ ...next, at: nowIso() }));
 }
 export function takeEditPrintPlan(db, orderId) {
   const row = db.prepare(`SELECT value FROM meta WHERE key = ?`).get(EDIT_PRINT_KEY + orderId);

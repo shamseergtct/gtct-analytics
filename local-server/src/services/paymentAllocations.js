@@ -213,6 +213,7 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
       (shop_id,order_id,currency_code,order_total_cents,paid_cents,balance_cents,payment_status,updated_at)
       VALUES (?,?,?,?,?,?,?,?)
       ON CONFLICT(shop_id,order_id) DO UPDATE SET
+        order_total_cents=excluded.order_total_cents,
         paid_cents=excluded.paid_cents,balance_cents=excluded.balance_cents,
         payment_status=excluded.payment_status,updated_at=excluded.updated_at`)
       .run(shopId,orderId,order.currency_code,Number(order.total_cents),after.paidCents,

@@ -201,10 +201,14 @@ function renderDaily() {
   const bills = billsAll().filter((b) => !f.type || b.orderType === f.type);
   const days = new Map();
   for (const b of bills) {
-    const d = days.get(b.businessDate) || { businessDate: b.businessDate, orderCount: 0, goodsCents: 0, discountCents: 0, taxCents: 0, totalCents: 0, paidCents: 0, creditCents: 0, outstandingCents: 0 };
+    const d = days.get(b.businessDate) || { businessDate: b.businessDate, orderCount: 0, itemsCents: 0, discountCents: 0, deliveryCents: 0, addedTaxCents: 0, taxCents: 0, totalCents: 0, paidCents: 0, creditCents: 0, outstandingCents: 0 };
     d.orderCount += 1;
     d.discountCents += Number(b.discountCents || 0);
-    d.goodsCents += Number(b.goodsCents || 0);
+    // Saved goods are after the discount: Items = goods + discount, so that
+    // Items − Discount + Delivery (+ tax added on top) = Total on every row.
+    d.itemsCents += Number(b.goodsCents || 0) + Number(b.discountCents || 0);
+    d.deliveryCents += Number(b.deliveryCents || 0);
+    d.addedTaxCents += Math.max(0, Number(b.totalCents || 0) - Number(b.goodsCents || 0) - Number(b.deliveryCents || 0));
     d.taxCents += Number(b.taxCents || 0);
     d.totalCents += Number(b.totalCents || 0);
     d.paidCents += paidOf(b);
@@ -213,18 +217,21 @@ function renderDaily() {
     days.set(b.businessDate, d);
   }
   const list = [...days.values()].sort((a, b) => String(a.businessDate).localeCompare(String(b.businessDate)));
+  const t = (k) => sumBy(list, k);
+  const taxAdded = t("addedTaxCents") > 0;
   const rows = list.map((d) => [
     escapeHtml(d.businessDate),
     String(d.orderCount),
-    escapeHtml(formatMoney(d.goodsCents)),
+    escapeHtml(formatMoney(d.itemsCents)),
     d.discountCents ? `<span class="reports-warn">−${escapeHtml(formatMoney(d.discountCents))}</span>` : "—",
-    escapeHtml(formatMoney(d.taxCents)),
+    d.deliveryCents ? escapeHtml(formatMoney(d.deliveryCents)) : "—",
+    ...(taxAdded ? [escapeHtml(formatMoney(d.addedTaxCents))] : []),
     escapeHtml(formatMoney(d.totalCents)),
+    `<small class="muted">${escapeHtml(formatMoney(d.taxCents))}</small>`,
     escapeHtml(formatMoney(d.paidCents)),
     escapeHtml(formatMoney(d.creditCents)),
     escapeHtml(formatMoney(d.outstandingCents)),
   ]);
-  const t = (k) => sumBy(list, k);
   $("panel-daily").innerHTML = `
     <h2>Daily sales</h2>
     ${stdFilterRow(selectHtml("f-daily-type", "Order type", typeOptions(), f.type || ""))}
@@ -237,10 +244,13 @@ function renderDaily() {
       ["Outstanding", formatMoney(t("outstandingCents")), t("outstandingCents") > 0 ? "is-warn" : ""],
     ])}
     ${stdTable(
-      ["Date", "Orders", "Goods", "Discount", "Tax", "Total", "Cash/Bank", "Credit", "Outstanding"],
+      ["Date", "Orders", "Items", "Discount", "Delivery", ...(taxAdded ? ["Tax added"] : []), "Total", taxAdded ? "Tax" : "Tax (in total)", "Cash/Bank", "Credit", "Outstanding"],
       rows,
-      ["Total", String(t("orderCount")), escapeHtml(formatMoney(t("goodsCents"))), t("discountCents") ? `−${escapeHtml(formatMoney(t("discountCents")))}` : "—", escapeHtml(formatMoney(t("taxCents"))), escapeHtml(formatMoney(t("totalCents"))), escapeHtml(formatMoney(t("paidCents"))), escapeHtml(formatMoney(t("creditCents"))), escapeHtml(formatMoney(t("outstandingCents")))]
-    )}`;
+      ["Total", String(t("orderCount")), escapeHtml(formatMoney(t("itemsCents"))), t("discountCents") ? `−${escapeHtml(formatMoney(t("discountCents")))}` : "—",
+        t("deliveryCents") ? escapeHtml(formatMoney(t("deliveryCents"))) : "—", ...(taxAdded ? [escapeHtml(formatMoney(t("addedTaxCents")))] : []),
+        escapeHtml(formatMoney(t("totalCents"))), escapeHtml(formatMoney(t("taxCents"))), escapeHtml(formatMoney(t("paidCents"))), escapeHtml(formatMoney(t("creditCents"))), escapeHtml(formatMoney(t("outstandingCents")))]
+    )}
+    <p class="muted">Items − Discount + Delivery${taxAdded ? " + Tax added" : ""} = Total.${taxAdded ? "" : " Tax is included in the prices."}</p>`;
   bindTabFilter("f-daily-type", "daily", "type", renderDaily);
 }
 

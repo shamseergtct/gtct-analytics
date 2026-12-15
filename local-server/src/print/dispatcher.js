@@ -3,7 +3,7 @@ import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { log } from "../util/logger.js";
 import { renderTicketText } from "./ticketFormat.js";
-import { applyCashierCategories, rebuildCashierPayload } from "../services/printQueue.js";
+import { applyCashierCategories, rebuildCashierPayload, rebuildKitchenPayload } from "../services/printQueue.js";
 import { readAllocationSummary } from "../services/paymentAllocations.js";
 import {
   getPrintSettings,
@@ -495,6 +495,17 @@ export function requestReprint(jobId) {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+    }
+  }
+  if (job.job_type === "KITCHEN" && job.station_id) {
+    // Kitchen ticket as the order is now (items added or changed after the first print included).
+    try {
+      payload = rebuildKitchenPayload(job.order_id, job.station_id, payload) || payload;
+    } catch (err) {
+      log.warn("Reprint: could not rebuild kitchen ticket, using saved copy", {
+        jobId: job.job_id,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
   payload = {

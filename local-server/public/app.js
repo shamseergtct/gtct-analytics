@@ -8063,8 +8063,10 @@ async function askPrintAfterSave(orderId, title, { kitchen = false, bill = true,
       body: JSON.stringify({ kitchen: Boolean(want.kitchen), bill: Boolean(want.bill) }),
     });
     if (!res.ok) setStatus(res.json?.error || "Could not print.", false);
-    else if (res.json?.kitchenNote && want.kitchen && !want.bill) setStatus(res.json.kitchenNote, false);
-    else setStatus("Sent to printer.", true);
+    else if (res.json?.kitchenNote && want.kitchen) {
+      setStatus(want.bill ? `Bill sent to printer. ${res.json.kitchenNote}` : res.json.kitchenNote, false);
+      showToast(res.json.kitchenNote, { duration: 3500 });
+    } else setStatus("Sent to printer.", true);
   } catch {
     setStatus("Could not print.", false);
   }

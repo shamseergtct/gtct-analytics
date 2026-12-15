@@ -8,7 +8,7 @@ import { seedIfEmpty } from "./seed/sampleData.js";
 import { repairStations } from "./services/stations.js";
 import { startTestAutoBackups } from "./backup/testBackup.js";
 import { recordTestBackupAttempt } from "./backup/testBackupManagement.js";
-import { startCloudDeliveryBridgeLoop } from "./services/cloudDeliveryBridge.js";
+import { cloudSyncOff, startCloudDeliveryBridgeLoop } from "./services/cloudDeliveryBridge.js";
 import { startCloudOutboxLoop } from "./services/cloudDayClose.js";
 import { startPrintJobCleanupLoop } from "./services/printQueue.js";
 import { startCallerIdAgent } from "./services/callerIdAgent.js";
@@ -64,10 +64,6 @@ async function boot() {
   }
 
   const server = createServer(config);
-  const dispatcher = startDispatchLoop(config);
-  const cloudBridge = startCloudDeliveryBridgeLoop(config);
-  startCloudOutboxLoop(config);
-  startPrintJobCleanupLoop(config);
 
   await new Promise((resolve, reject) => {
     // Port taken = another GTCT POS copy is already serving. Say so once and stop
@@ -78,6 +74,8 @@ async function boot() {
           host: config.host,
           port: config.port,
         });
+        // Exit 3 even if nothing else keeps this copy alive (the launcher reads it).
+        process.exitCode = 3;
         setTimeout(() => process.exit(3), 200).unref();
         return;
       }
@@ -88,6 +86,14 @@ async function boot() {
       else resolve();
     });
   });
+
+  // Background work starts only once this copy owns the port: a second copy (double
+  // start, old launcher) stops above without printing or calling the cloud.
+  const dispatcher = startDispatchLoop(config);
+  const cloudBridge = startCloudDeliveryBridgeLoop(config);
+  startCloudOutboxLoop(config);
+  startPrintJobCleanupLoop(config);
+  if (cloudSyncOff()) log.warn("GTCT_CLOUD_SYNC=off: this POS does not talk to GTCT Analytics (dev / test).");
 
   // When serving the restaurant network, also serve THIS computer on loopback
   // (http://127.0.0.1) with the normal loopback-only rules, so the cashier PC keeps
