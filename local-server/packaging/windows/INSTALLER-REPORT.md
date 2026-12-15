@@ -7,9 +7,12 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.42.exe` after build (from `30aafdd`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.43.exe` after build (from `d1b8e78`).
 
 Includes:
+- Money menu: quick payouts, closing count / opening amounts, office sync and alerts
+- Kitchen ticket fixes after edits; payment totals after edits; daily report adds up
+- Safer start-up (a second copy never calls the cloud)
 - POS documents, customer opening balances, floating bill, shop-paid review
 - Print queue hardening and day-close sync improvements
 - Lighter POS–cloud delivery bridge (inbox signal + caches)
