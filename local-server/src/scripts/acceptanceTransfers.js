@@ -83,6 +83,23 @@ try {
   must(c.expected[`BANK:${bank}`] === 100000 + 1500 - 200 + 50000 && c.expected[`BANK:${reserve}`] === 250000, 'banks expected');
   pass('money-count-expects-transfers');
 
+  // Reports → Bank accounts: Opening (first shift) and Balance = opening + in − paid out ± office ± transfers.
+  const rb = getShopReports(shop, {}).bankAccounts;
+  const ben = rb.find((b) => b.accountId === bank);
+  const nbb = rb.find((b) => b.accountId === reserve);
+  must(ben.openingCents === 100000 && ben.balanceCents === c.expected[`BANK:${bank}`], 'Benefit balance ' + JSON.stringify({ o: ben.openingCents, b: ben.balanceCents, e: c.expected[`BANK:${bank}`] }));
+  must(nbb && nbb.openingCents === 300000 && nbb.balanceCents === 250000, 'reserve bank with only an opening + transfer shows its balance');
+  pass('bank-opening-and-balance');
+
+  // Reports → Cash accounts: drawer / locker / petty balance = opening + movements = what the count expects.
+  const ca = getShopReports(shop, {}).cashAccounts;
+  for (const k of ['DRAWER', 'LOCKER', 'PETTY']) {
+    const a = ca.find((x) => x.key === k);
+    must(a && a.openingCents === openAmt[k] && a.balanceCents === c.expected[k], k + ' balance ' + JSON.stringify(a));
+    must(a.inCents - a.outCents === a.movementCents && a.inCents >= 0 && a.outCents >= 0, k + ' in − out ' + JSON.stringify(a));
+  }
+  pass('cash-opening-and-balance');
+
   // Day summary for Analytics.
   const sum = buildDaySummary(shop, day);
   const st = sum.transfers.find((x) => x.id === `TR:${dep.transferId}`);

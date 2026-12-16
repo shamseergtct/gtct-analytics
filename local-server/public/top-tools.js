@@ -159,7 +159,10 @@
     return tools;
   }
 
-  /** Menu dropdown like Sales: reuse the page's own, or add one. Adds the narrow-screen quick links. */
+  /**
+   * Menu dropdown: the same full list as Sales on every page, by the login's role (not by the page).
+   * The page's own short list is kept (hidden) so its scripts can still find their links.
+   */
   function ensureMenu(appNav) {
     let menu = appNav.querySelector("#settings-menu");
     if (!menu) {
@@ -169,7 +172,19 @@
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 7h16v2H4V7zm0 4h16v2H4v-2zm0 4h16v2H4v-2z"/></svg>
           <span>Menu</span></summary>
         <div class="nav-dropdown" role="menu"></div>`;
-      const dropdown = menu.querySelector(".nav-dropdown");
+      const account = appNav.querySelector("#account-menu");
+      if (account) appNav.insertBefore(menu, account);
+      else appNav.appendChild(menu);
+    }
+    const dropdown = menu.querySelector(".nav-dropdown");
+    if (dropdown && !dropdown.querySelector(".tt-full-menu")) {
+      const old = el("div", "tt-page-menu");
+      old.hidden = true;
+      while (dropdown.firstChild) old.appendChild(dropdown.firstChild);
+      const full = el("div", "tt-full-menu");
+      const staffRole = Boolean(me?.staff && ["admin", "cashier"].includes(me?.role));
+      const canCash = staffRole && has("sales.payment.receive");
+      const canCommission = isAdmin() && has("staff.manage");
       const links = [
         ["Setup", null, true],
         ["Menu Setup", "/menu.html", isAdmin()],
@@ -177,30 +192,41 @@
         ["Printer Settings", "/settings.html", isAdmin()],
         ["Reports", "/reports.html", isAdmin() || has("sales.orders.view") || has("sales.payment.receive")],
         ["Customers", "/customers.html", isAdmin() || has("customers.manage")],
-        ["Receipts", "/receipts.html", ["admin", "cashier"].includes(me?.role) && has("sales.payment.receive")],
+        ["Receipts", "/receipts.html", canCash],
         ["User Management", "/users.html", has("staff.manage")],
         ["Terminals", "/terminals.html", has("staff.manage")],
-        ["Delivery", null, ["admin", "cashier"].includes(me?.role) && has("sales.payment.receive")],
-        ["Rider Cash", "/delivery-cash.html", ["admin", "cashier"].includes(me?.role) && has("sales.payment.receive")],
+        ["Delivery", null, canCash || canCommission],
+        ["Rider Cash", "/delivery-cash.html", canCash],
+        ["Commission Setup", "/delivery-commission.html", canCommission],
+        ["Commission Reports · soon", "", canCash || canCommission],
+        ["Office", null, staffRole],
+        ["📄 Send document", "/?sendDocument=1", staffRole],
+        ["💵 Money", "/?money=1", staffRole && isAdmin()],
       ];
       for (const [label, href, show] of links) {
         if (!show) continue;
-        if (!href) dropdown.appendChild(el("p", "nav-dropdown-heading", label));
-        else {
+        if (href === null) full.appendChild(el("p", "nav-dropdown-heading", label));
+        else if (href === "") {
+          const soon = el("span", "nav-dropdown-muted", label);
+          soon.setAttribute("aria-disabled", "true");
+          full.appendChild(soon);
+        } else {
           const a = el("a", "nav-dropdown-link", label);
           a.href = href;
           if (location.pathname === href) a.setAttribute("aria-current", "page");
-          dropdown.appendChild(a);
+          full.appendChild(a);
         }
       }
-      if (dropdown.querySelectorAll("a").length === 0) menu.hidden = true;
-      const account = appNav.querySelector("#account-menu");
-      if (account) appNav.insertBefore(menu, account);
-      else appNav.appendChild(menu);
+      // Drop a heading with nothing under it.
+      for (const h of [...full.querySelectorAll(".nav-dropdown-heading")]) {
+        const next = h.nextElementSibling;
+        if (!next || next.classList.contains("nav-dropdown-heading")) h.remove();
+      }
+      dropdown.appendChild(full);
+      dropdown.appendChild(old);
+      menu.hidden = !full.querySelector("a");
     }
-    menu.hidden = false;
-    const dropdown = menu.querySelector(".nav-dropdown");
-    if (dropdown && tools) addQuickLinks(dropdown);
+    if (dropdown && tools && !menu.hidden) addQuickLinks(dropdown);
   }
 
   /** Shift / Caller / Unpaid inside Menu: shown only when the bar is too narrow for them. */

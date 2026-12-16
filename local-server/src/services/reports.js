@@ -1192,7 +1192,61 @@ export function getShopReports(shopId, query = {}, options = {}) {
   // Money actually received, by where it went (bills paid by bank + rider hand-over by bank).
   const receivedCashCents = payments.cashCents - riderBankCents;
   const receivedBankCents = payments.bankCents + riderBankCents;
+  // Opening per bank = the first shift's opening amounts in this range; balance = opening + money in
+  // − paid out ± office entries ± transfers. Banks with only an opening still get a row.
+  const moneyCounts = (() => {
+    try {
+      return countsInRange(shopId, { from: filters.from, to: filters.to, shiftId: filters.shiftId || "" });
+    } catch {
+      return [];
+    }
+  })();
+  const firstOpen = moneyCounts.find((c) => c.open);
+  if (firstOpen) {
+    for (const l of firstOpen.open.lines || []) {
+      if (!String(l.key).startsWith("BANK:")) continue;
+      const row = bankRow(l.key.slice(5));
+      row.openingCents = Number(l.cents || 0);
+    }
+  }
+  for (const row of bankMap.values()) {
+    row.openingFrom = firstOpen && row.openingCents != null ? firstOpen.businessDate : "";
+    row.balanceCents = row.openingCents == null ? null
+      : row.openingCents + row.totalCents - Number(row.payoutCents || 0) + Number(row.officeCents || 0) + Number(row.transferCents || 0);
+  }
   const bankAccounts = [...bankMap.values()].sort((a, b) => b.totalCents - a.totalCents);
+  // Drawer / locker / petty: opening (first shift) + this range's movements = balance (same sums as the count).
+  const cashAccounts = (() => {
+    if (!firstOpen) return [];
+    const openBy = new Map((firstOpen.open.lines || []).map((l) => [l.key, Number(l.cents || 0)]));
+    const move = {
+      DRAWER: cashInHand.totalCents,
+      LOCKER: Number(transfers?.lockerCents || 0),
+      PETTY: -Number(payouts?.pettyCents || 0) + Number(office?.pettyCents || 0) + Number(transfers?.pettyCents || 0),
+    };
+    // Money in and money out shown apart (In − Out = the movement above).
+    const gross = { DRAWER: { in: 0, out: 0 }, LOCKER: { in: 0, out: 0 }, PETTY: { in: 0, out: 0 } };
+    for (const t of transfers?.list || []) {
+      if (t.status !== "ACTIVE") continue;
+      if (gross[t.from?.account]) gross[t.from.account].out += Number(t.amountCents || 0);
+      if (gross[t.to?.account]) gross[t.to.account].in += Number(t.amountCents || 0);
+    }
+    for (const e of office?.list || []) {
+      const k = e.where === "cash" ? "DRAWER" : e.where === "petty" ? "PETTY" : "";
+      if (!k) continue;
+      if (e.signedCents > 0) gross[k].in += e.signedCents;
+      else gross[k].out -= e.signedCents;
+    }
+    gross.DRAWER.in += cashInHand.billsCents - riderBankCents + cashInHand.creditCollectedCents + cashInHand.advanceInCents;
+    gross.DRAWER.out += cashInHand.advanceOutCents + cashInHand.payoutsCents;
+    gross.PETTY.out += Number(payouts?.pettyCents || 0);
+    const labels = { DRAWER: "Drawer cash", LOCKER: "Locker", PETTY: "Petty cash" };
+    return Object.keys(labels).filter((k) => openBy.has(k) || move[k]).map((k) => {
+      const openingCents = openBy.has(k) ? openBy.get(k) : null;
+      return { key: k, label: labels[k], openingCents, movementCents: move[k], inCents: gross[k].in, outCents: gross[k].out,
+        balanceCents: openingCents == null ? null : openingCents + move[k], openingFrom: firstOpen.businessDate };
+    });
+  })();
   const credit = buildCreditReport(db, shopId, filters, creditCollected, creditReceipts);
 
   // Customers tab: receipts in range, credit due now, and the shop's master name/code.
@@ -1369,16 +1423,11 @@ export function getShopReports(shopId, query = {}, options = {}) {
       transfersLockerCents: transfers?.lockerCents || 0,
     },
     cashInHand,
+    cashAccounts,
     payouts,
     office,
     transfers,
-    moneyCounts: (() => {
-      try {
-        return countsInRange(shopId, { from: filters.from, to: filters.to, shiftId: filters.shiftId || "" });
-      } catch {
-        return [];
-      }
-    })(),
+    moneyCounts,
     advance,
     credit,
     daily: [...dailyMap.values()].sort((a, b) =>

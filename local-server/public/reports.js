@@ -281,13 +281,18 @@ function bankAccountsHtml(list) {
       payoutCents: t.payoutCents + Number(r.payoutCents || 0),
       officeCents: t.officeCents + Number(r.officeCents || 0),
       transferCents: t.transferCents + Number(r.transferCents || 0),
+      openingCents: t.openingCents + Number(r.openingCents || 0),
+      balanceCents: t.balanceCents + Number(r.balanceCents || 0),
       totalCents: t.totalCents + r.totalCents,
     }),
-    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, advanceCents: 0, payoutCents: 0, officeCents: 0, transferCents: 0, totalCents: 0 }
+    { counterBills: 0, counterCents: 0, riderCents: 0, receiptCents: 0, advanceCents: 0, payoutCents: 0, officeCents: 0, transferCents: 0, openingCents: 0, balanceCents: 0, totalCents: 0 }
   );
   const paidOut = total.payoutCents > 0;
   const office = rows.some((r) => Number(r.officeCents || 0) !== 0);
   const moved = rows.some((r) => Number(r.transferCents || 0) !== 0);
+  // Opening (first shift's opening amounts) and Balance = Opening + Total in − Paid out ± Office ± Transfers.
+  const opened = rows.some((r) => r.openingCents != null);
+  const money = (c) => (c == null ? "—" : escapeHtml(formatMoney(c)));
   const detail = (r) => {
     const bills = r.bills.map((b) => `<tr><td>${escapeHtml(paymentTokenLabel(b.tokenNumber))}</td><td>${escapeHtml(b.orderNumber || "")}</td><td>${escapeHtml(b.businessDate || "")}</td><td>${escapeHtml(b.customerName || "—")}</td><td class="num">${escapeHtml(formatMoney(b.cents))}</td></tr>`);
     const rider = r.riderTransfers.map((t) => `<tr><td>🛵 Rider</td><td>${escapeHtml(t.riderName || "")}</td><td>${escapeHtml(t.businessDate || "")}</td><td>Rider settlement (bank)</td><td class="num">${escapeHtml(formatMoney(t.cents))}</td></tr>`);
@@ -298,12 +303,15 @@ function bankAccountsHtml(list) {
       <tbody>${[...bills, ...rider].join("")}</tbody></table></div></details>`;
   };
   return `<h3 class="reports-subhead">Bank accounts</h3>
-    <p class="muted">Bank money per account: counter bills and rider bank transfers. Tap an account to see every payment.</p>
+    <p class="muted">Bank money per account: counter bills and rider bank transfers. Tap an account to see every payment.${opened
+      ? ` Opening = the shift's opening amounts${rows.find((r) => r.openingFrom)?.openingFrom ? ` (${escapeHtml(rows.find((r) => r.openingFrom).openingFrom)})` : ""}; Balance = Opening + Total in − Paid out ± Office ± Transfers.`
+      : ""}</p>
     ${tableHtml(
-      ["Account", "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Advance (in − back)", "Total in", ...(paidOut ? ["Paid out"] : []), ...(office ? ["Office (in − out)"] : []), ...(moved ? ["Transfers (in − out)"] : [])],
+      ["Account", ...(opened ? ["Opening"] : []), "Counter bills", "Counter amount", "Rider transfers", "Credit collected", "Advance (in − back)", "Total in", ...(paidOut ? ["Paid out"] : []), ...(office ? ["Office (in − out)"] : []), ...(moved ? ["Transfers (in − out)"] : []), ...(opened ? ["Balance"] : [])],
       [
         ...rows.map((r) => [
           `<strong>${escapeHtml(r.label)}</strong>`,
+          ...(opened ? [money(r.openingCents)] : []),
           String(r.counterBills),
           escapeHtml(formatMoney(r.counterCents)),
           escapeHtml(formatMoney(r.riderCents)),
@@ -313,9 +321,11 @@ function bankAccountsHtml(list) {
           ...(paidOut ? [escapeHtml(formatMoney(r.payoutCents || 0))] : []),
           ...(office ? [escapeHtml(formatMoney(r.officeCents || 0))] : []),
           ...(moved ? [escapeHtml(formatMoney(r.transferCents || 0))] : []),
+          ...(opened ? [r.balanceCents == null ? "—" : `<strong>${money(r.balanceCents)}</strong>`] : []),
         ]),
         [
           "<strong>All banks</strong>",
+          ...(opened ? [`<strong>${money(total.openingCents)}</strong>`] : []),
           `<strong>${total.counterBills}</strong>`,
           `<strong>${escapeHtml(formatMoney(total.counterCents))}</strong>`,
           `<strong>${escapeHtml(formatMoney(total.riderCents))}</strong>`,
@@ -325,6 +335,7 @@ function bankAccountsHtml(list) {
           ...(paidOut ? [`<strong>${escapeHtml(formatMoney(total.payoutCents))}</strong>`] : []),
           ...(office ? [`<strong>${escapeHtml(formatMoney(total.officeCents))}</strong>`] : []),
           ...(moved ? [`<strong>${escapeHtml(formatMoney(total.transferCents))}</strong>`] : []),
+          ...(opened ? [`<strong>${money(total.balanceCents)}</strong>`] : []),
         ],
       ]
     )}
@@ -372,6 +383,23 @@ function cashInHandHtml() {
       ...(c.officeCents ? [[c.officeCents < 0 ? "− Office entries (cash)" : "+ Office entries (cash)", escapeHtml(formatMoney(Math.abs(c.officeCents)))]] : []),
       ...(c.transfersCents ? [[c.transfersCents < 0 ? "− Transfers out of the drawer" : "+ Transfers into the drawer", escapeHtml(formatMoney(Math.abs(c.transfersCents)))]] : []),
       ["<strong>= Cash in hand</strong>", `<strong>${escapeHtml(formatMoney(c.totalCents))}</strong>`],
+    ])}${cashAccountsHtml()}`;
+}
+
+/** Drawer / locker / petty: Opening + money in − out (this range) = Balance. */
+function cashAccountsHtml() {
+  const list = state.report?.cashAccounts || [];
+  if (!list.some((a) => a.openingCents != null)) return "";
+  const money = (c) => (c == null ? "—" : escapeHtml(formatMoney(c)));
+  const sum = (k) => list.reduce((n, a) => n + Number(a[k] || 0), 0);
+  return `<h3 class="reports-subhead">Cash accounts</h3>
+    <p class="muted">Opening = the shift's opening amounts (${escapeHtml(list[0].openingFrom || "")}); Balance = Opening + In − Out.</p>
+    ${tableHtml(["Account", "Opening", "In", "Out", "Balance"], [
+      ...list.map((a) => [`<strong>${escapeHtml(a.label)}</strong>`, money(a.openingCents),
+        escapeHtml(formatMoney(a.inCents || 0)), escapeHtml(formatMoney(a.outCents || 0)),
+        a.balanceCents == null ? "—" : `<strong>${money(a.balanceCents)}</strong>`]),
+      ["<strong>All cash</strong>", `<strong>${money(sum("openingCents"))}</strong>`,
+        `<strong>${money(sum("inCents"))}</strong>`, `<strong>${money(sum("outCents"))}</strong>`, `<strong>${money(sum("balanceCents"))}</strong>`],
     ])}`;
 }
 

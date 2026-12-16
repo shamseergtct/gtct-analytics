@@ -416,6 +416,12 @@ function showMain() {
     const url = new URL(window.location.href);
     // Top bar on other pages: Shift / Unpaid / Print open here with the panel ready.
     const openPanel = { printJobs: () => window.GTCTPrintHost?.open(),
+      // Menu → Office on other pages opens here.
+      sendDocument: () => $("send-document-btn")?.click(),
+      money: (tries = 0) => {
+        if (state.money || tries >= 10) $("money-btn")?.click();
+        else setTimeout(() => openPanel.money(tries + 1), 300);
+      },
       unpaid: () => $("pending-payments-btn")?.click(),
       shift: (tries = 0) => {
         const m = $("shift-menu");
@@ -426,7 +432,7 @@ function showMain() {
       if (url.searchParams.get(key) !== "1") continue;
       url.searchParams.delete(key);
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-      setTimeout(openPanel[key], key === "shift" ? 900 : 300);
+      setTimeout(() => openPanel[key](), key === "shift" || key === "money" ? 900 : 300);
     }
   } catch {
     /* ignore */
