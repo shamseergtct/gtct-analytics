@@ -830,12 +830,20 @@ async function consumeCallerQueryParam() {
 async function refreshMoneyBadge() {
   const btn = $("money-btn");
   if (!btn || state.role !== "admin") return;
-  const r = await api("/v1/count-alerts").catch(() => null);
+  const [r, d] = await Promise.all([api("/v1/count-alerts").catch(() => null), api("/v1/fixed-bills/due").catch(() => null)]);
   const waiting = r?.ok ? (r.json?.alerts || []).filter((a) => a.waiting).length : 0;
-  btn.textContent = waiting ? `💵 Money · ⚠ ${waiting} from office` : "💵 Money";
+  const due = d?.ok ? d.json?.bills || [] : [];
+  btn.textContent = waiting ? `💵 Money · ⚠ ${waiting} from office` : due.length ? `💵 Money · ⏰ ${due.length} bill${due.length === 1 ? "" : "s"} due` : "💵 Money";
   if (waiting && !state._moneyAlertTold) {
     state._moneyAlertTold = true;
     showToast(`The office has ${waiting === 1 ? "a question" : `${waiting} questions`} about the money count — Menu → Money.`, { duration: 6000 });
+  }
+  // Fixed bills (rent, electricity…) due within 3 days or overdue: tell the Admin once per session.
+  if (due.length && !state._billsDueTold) {
+    state._billsDueTold = true;
+    const first = due[0];
+    const when = first.status === "OVERDUE" ? "is overdue" : first.daysLeft === 0 ? "is due today" : `is due in ${first.daysLeft} day${first.daysLeft === 1 ? "" : "s"}`;
+    setTimeout(() => showToast(`${first.name} ${when}${due.length > 1 ? ` (+${due.length - 1} more)` : ""} — Menu → Money → Pay out.`, { duration: 7000 }), waiting ? 6500 : 0);
   }
 }
 
@@ -10458,7 +10466,7 @@ function bindUi() {
   $("money-btn")?.addEventListener("click", async () => {
     const menu = $("settings-menu");
     if (menu) menu.open = false;
-    const { openMoney } = await import("./payouts.js?v=tr1");
+    const { openMoney } = await import("./payouts.js?v=po3");
     void openMoney({ api, money: state.money, countMoney, onAlertsChanged: () => void refreshMoneyBadge() });
   });
   $("shift-analytics-btn")?.addEventListener("click", () => {

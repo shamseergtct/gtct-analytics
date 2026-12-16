@@ -10,7 +10,8 @@ import { queueDayClose, runCloudOutbox, cloudOutboxStatus } from "../services/cl
 import { createPosDocument, listPosDocuments, replyPosDocument, sendPendingDocuments } from "../services/posDocuments.js";
 import { getOpeningBalance, setOpeningBalance } from "../services/customerOpening.js";
 import { createQuickPayout, cancelPayout, listPayouts } from "../services/posPayouts.js";
-import { syncOfficeNow, listCountAlerts, replyCountAlert } from "../services/officeSync.js";
+import { syncOfficeNow, listCountAlerts, replyCountAlert, listDues } from "../services/officeSync.js";
+import { listBills, saveBill, removeBill, billsDue, BILL_CATEGORIES } from "../services/fixedBills.js";
 import { autoOpening, countForm, saveCount } from "../services/shiftCounts.js";
 import { createTransfer, cancelTransfer, listTransfers } from "../services/posTransfers.js";
 import { printOrderNow } from "../services/printNow.js";
@@ -1455,6 +1456,25 @@ export function createServer(config) {
           const out = await syncOfficeNow(config, { minGapMs: 60000 });
           sendJson(res, 200, { ok: true, days: out?.days || 0, completed: out?.completed || 0, skipped: Boolean(out?.skipped), error: out?.error || "" });
         } catch (err) { sendJson(res, 200, { ok: false, days: 0, error: err?.message || "Office not reachable." }); }
+        return;
+      }
+      // Pay out (Admin): supplier dues and staff from the office, fixed bills set up here.
+      const billRemove = method === "POST" ? path.match(/^\/v1\/fixed-bills\/([A-Za-z0-9_-]{4,80})\/remove$/) : null;
+      if ((method === "GET" && (path === "/v1/pay-out" || path === "/v1/fixed-bills/due")) || (method === "POST" && path === "/v1/fixed-bills") || billRemove) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Only Admin can pay out money.", code: "ADMIN_ONLY" }); return; }
+        try {
+          if (path === "/v1/pay-out") {
+            sendJson(res, 200, { dues: listDues(config.testTenantId), bills: listBills(config.testTenantId), billCategories: BILL_CATEGORIES });
+          } else if (path === "/v1/fixed-bills/due") {
+            sendJson(res, 200, { bills: billsDue(config.testTenantId) });
+          } else if (billRemove) {
+            sendJson(res, 200, removeBill(config, billRemove[1], auth));
+          } else {
+            sendJson(res, 200, saveBill(config, await readBody(req), auth));
+          }
+        } catch (err) { sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) }); }
         return;
       }
       if ((path === "/v1/payouts" && (method === "GET" || method === "POST")) || (method === "POST" && payoutCancelRoute)) {

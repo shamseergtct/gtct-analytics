@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { collection, getDoc, getDocs, query, where, doc } from "firebase/firestore";
+import { collection, getDoc, getDocs, query, where, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { db } from "../../firebase";
 import { useAuth } from "../../context/AuthContext";
 import { markDoc } from "../../utils/clientDocs.js";
 import { openBill } from "../../utils/billFloat.js";
 import { isOperationalBankAccount } from "../../utils/bankAccountTypes.js";
 import {
-  EXPENSE_CATEGORIES, PURCHASE_CATEGORIES, findPostedPayoutRefs, payoutDefaults, payoutPartRef, postPayout,
+  EXPENSE_CATEGORIES, POS_PAY_LABEL, PURCHASE_CATEGORIES, findPostedPayoutRefs, payoutDefaults, payoutPartRef, postPayout,
 } from "./posPayoutPost.js";
 
 const KIND = { PURCHASE: "Purchase", EXPENSE: "Expense", SALARY: "Salary", OTHER: "Other" };
@@ -17,7 +17,9 @@ const ACCOUNT = { CASH: "Drawer cash", PETTY: "Petty cash" };
  * category (and bill no.) from the photo, then posts each payout once to
  * Purchases & Expenses; the photo in Documents is marked entered.
  */
-export default function PosPayouts({ clientId, businessDate, payouts, bankAccounts, bankLink, openShift, userId, canPost, decimals, m }) {
+const normName = (s) => String(s || "").trim().replace(/\s+/g, " ").toLowerCase();
+
+export default function PosPayouts({ clientId, businessDate, payouts, bankAccounts, bankLink, openShift, userId, canPost, canCreateParty = false, decimals, m }) {
   const { user, displayName } = useAuth();
   const [parties, setParties] = useState({ clientId: "", list: [] });
   const [postedFor, setPostedFor] = useState({ key: "", map: null });
@@ -55,7 +57,31 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
     const a = accountById.get(bankLink.get(posId));
     return a && a.isActive !== false && isOperationalBankAccount(a) ? a : null;
   };
-  const formOf = (p) => ({ ...payoutDefaults(p.kind), partyId: "", billNo: "", ...(form[p.id] || {}) });
+  // A supplier the shop paid that is not in Parties yet (name only): same name already there → use it.
+  const matchNew = (p) => (p.payTo?.isNew
+    ? partyList.find((x) => normName(x.name) === normName(p.payTo.name) && ["supplier", "vendor", "both"].includes(normName(x.type)))
+      || partyList.find((x) => normName(x.name) === normName(p.payTo.name))
+    : null);
+  // Pay out from the POS: party, type and category come pre-filled (the office can change them).
+  const formOf = (p) => ({ partyId: "", billNo: "", ...payoutDefaults(p.kind, p), ...(matchNew(p) ? { partyId: matchNew(p).id } : {}), ...(form[p.id] || {}) });
+  async function createSupplier(p) {
+    const name = String(p.payTo?.name || "").trim().replace(/\s+/g, " ");
+    const by = userId || user?.uid || "";
+    if (!name || !by) { setNote({ id: p.id, text: "Sign in again to add the supplier.", bad: true }); return; }
+    setBusy(p.id);
+    setNote({ id: "", text: "", bad: false });
+    try {
+      const ref = doc(collection(db, "parties"));
+      await setDoc(ref, { clientId, name, contact: "", type: "Supplier", taxNumber: "", createdBy: by, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      setParties((cur) => ({ clientId, list: [...(cur.clientId === clientId ? cur.list : []), { id: ref.id, clientId, name, contact: "", type: "Supplier" }] }));
+      setForm((cur) => ({ ...cur, [p.id]: { ...formOf(p), ...(cur[p.id] || {}), partyId: ref.id } }));
+      setNote({ id: p.id, text: `Added supplier “${name}” to Parties. Check and post.`, bad: false });
+    } catch (err) {
+      setNote({ id: p.id, text: err?.message || "Could not add the supplier.", bad: true });
+    } finally {
+      setBusy("");
+    }
+  }
   // Vendor payments: suppliers first.
   const partiesFor = (f) => (f.postAs === "payment"
     ? [...partyList.filter((x) => x.type === "Supplier"), ...partyList.filter((x) => x.type !== "Supplier")]
@@ -135,8 +161,34 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className={`text-slate-100 ${p.status === "CANCELLED" ? "line-through opacity-70" : ""}`}>
-                    #{p.no} · {KIND[p.kind] || p.kind} · <span className="font-semibold">{m(p.totalCents)}</span>
+                    #{p.no} · {POS_PAY_LABEL[p.payType] || KIND[p.kind] || p.kind} · <span className="font-semibold">{m(p.totalCents)}</span>
                   </div>
+                  {p.payTo?.name ? (
+                    <div className="text-xs text-sky-200">
+                      {p.payType === "BILL" ? "Bill: " : "To: "}{p.payTo.name}{p.payTo.code ? ` (${p.payTo.code})` : ""}
+                      {p.payMonth ? ` · ${p.payType === "BILL" ? "month" : "salary for"} ${p.payMonth}` : ""}
+                      {p.billNo ? ` · bill ${p.billNo}` : ""}
+                      {p.payTo.id && !partyById.has(p.payTo.id) && p.payType !== "BILL" ? " · not found in Parties — choose the party" : ""}
+                    </div>
+                  ) : null}
+                  {p.payTo?.isNew ? (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                      {matchNew(p) ? (
+                        <span className="text-emerald-300">New supplier from the shop · matched “{matchNew(p).name}” in Parties</span>
+                      ) : (
+                        <>
+                          <span className="rounded bg-amber-900/50 px-2 py-0.5 text-amber-200">New supplier from the shop: not in Parties</span>
+                          {canPost && canCreateParty && ["ready", "part", "link-bank", "no-shift"].includes(st.s) ? (
+                            <button type="button" disabled={busy === p.id} onClick={() => void createSupplier(p)}
+                              className="rounded-lg border border-sky-600 px-2 py-0.5 font-semibold text-sky-200 hover:bg-sky-900/40 disabled:opacity-50">
+                              + Create “{p.payTo.name}” in Parties
+                            </button>
+                          ) : null}
+                          <span className="text-slate-400">or choose an existing party below if it is the same supplier.</span>
+                        </>
+                      )}
+                    </div>
+                  ) : null}
                   <div className="text-xs text-slate-400">
                     {(p.parts || []).map((x) => ((p.parts || []).length > 1 ? `${placeOf(x)} ${m(x.cents)}` : placeOf(x))).join(" + ")}
                     {p.note ? ` · ${p.note}` : ""}{p.by ? ` · by ${p.by}` : ""}

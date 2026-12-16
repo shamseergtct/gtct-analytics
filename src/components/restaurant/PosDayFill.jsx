@@ -451,7 +451,7 @@ export default function PosDayFill({
         blockerOf={(t) => transferBlocker(t, (posId) => accountById.get(bankLink.get(posId)) || null, openShift)} />
 
       <PosPayouts clientId={clientId} businessDate={businessDate} payouts={payouts} bankAccounts={bankAccounts}
-        bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} decimals={dec} m={m} />
+        bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} canCreateParty={canCreateParty} decimals={dec} m={m} />
 
       {Array.isArray(s.advanceUsed) ? (
         Number(s.advanceUsedCents) > 0 ? (

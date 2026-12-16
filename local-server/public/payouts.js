@@ -1,7 +1,10 @@
 /**
  * Money (Admin): Quick payout — money paid now from one or more accounts,
  * with a bill photo; the office completes the details. Today's list with cancel.
- * Server: GET/POST /v1/payouts, POST /v1/payouts/:id/cancel
+ * Pay out — a supplier's due, staff salary / advance, fixed bills (rent, electricity…):
+ * the same payment form, with who it is paid to already chosen.
+ * Server: GET/POST /v1/payouts, POST /v1/payouts/:id/cancel, GET /v1/pay-out,
+ *         POST /v1/fixed-bills, POST /v1/fixed-bills/:id/remove
  */
 function el(tag, className, text) {
   const n = document.createElement(tag);
@@ -62,7 +65,22 @@ const CSS = `
 .mo-actions{display:flex;gap:10px}
 .mo-actions button{height:52px;border-radius:12px;font:inherit;font-size:1rem;font-weight:700;cursor:pointer}
 .mo-cancel{flex:1;border:1px solid #d7dee8;background:#fff;color:#1d4580}
-.mo-save{flex:2;border:0;background:#1d4580;color:#fff}.mo-save:disabled{opacity:.5;cursor:default}`;
+.mo-save{flex:2;border:0;background:#1d4580;color:#fff}.mo-save:disabled{opacity:.5;cursor:default}
+.mo-pick{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:10px 12px;border-radius:12px;border:1px solid #e3e8ef;background:#fff;color:#0f1b2d;font:inherit;text-align:left;cursor:pointer}
+.mo-pick small{display:block;color:#4f5d70;font-size:.78rem}
+.mo-pick strong.due{color:#8a4b00}.mo-pick strong.adv{color:#1d4580}
+.mo-to{border-radius:12px;background:#eef3fb;border:1px solid #c9d8ee;padding:10px 12px;font-size:.9rem}
+.mo-to small{display:block;color:#4f5d70;font-size:.78rem}
+.mo-due{border:2px solid #c77700;background:#fff8ec;border-radius:14px;padding:10px 12px;font-size:.88rem;color:#8a4b00}`;
+const PAY_LABEL = { SUPPLIER: "Supplier payment", SALARY: "Salary", ADVANCE: "Staff advance", BILL: "Bill" };
+const BILL_STATUS = { PAID: ["Paid", "ok"], OVERDUE: ["Overdue", "off"], DUE_SOON: ["Due soon", ""], NOT_DUE: ["Not due", "ok"] };
+const monthName = (m) => { const [y, mm] = String(m || "").split("-").map(Number); return y ? new Date(y, mm - 1, 1).toLocaleString([], { month: "short", year: "numeric" }) : ""; };
+function dueText(b) {
+  if (b.status === "PAID") return `Paid ${monthName(b.month)}${b.paid ? ` · #${b.paid.payoutNo}` : ""}`;
+  if (b.status === "OVERDUE") return `Overdue since ${b.dueDate}`;
+  if (b.daysLeft === 0) return "Due today";
+  return `Due ${b.dueDate}${b.daysLeft <= 3 ? ` · in ${b.daysLeft} day${b.daysLeft === 1 ? "" : "s"}` : ""}`;
+}
 
 async function shrink(file) {
   if (!file.type.startsWith("image/")) return file;
@@ -167,6 +185,20 @@ export async function openMoney(opts) {
       box.append(reply, err);
       body.append(box);
     }
+    // Fixed bills due within 3 days or overdue (not paid this month).
+    const dueRes = await api("/v1/fixed-bills/due").catch(() => null);
+    const dueBills = dueRes?.ok ? dueRes.json?.bills || [] : [];
+    if (dueBills.length) {
+      const box = el("div", "mo-due");
+      box.append(el("strong", "", `⏰ ${dueBills.length === 1 ? "A bill is" : `${dueBills.length} bills are`} due`));
+      for (const b of dueBills) box.append(el("div", "", `${b.name} · ${fmt(b.amountCents)} · ${dueText(b)}`));
+      body.append(box);
+    }
+    const payTile = el("button", "mo-tile");
+    payTile.type = "button";
+    payTile.append(el("strong", "", "Pay out"), el("span", "", "Supplier dues, staff salary or advance, fixed bills."));
+    payTile.addEventListener("click", () => void showPayOut());
+    body.append(payTile);
     const tile = el("button", "mo-tile");
     tile.type = "button";
     tile.append(el("strong", "", "Quick payout"), el("span", "", "Photo + amount. The office completes the details."));
@@ -222,7 +254,8 @@ export async function openMoney(opts) {
       const row = el("div", "mo-row");
       const left = el("div", "");
       const where = p.parts.map((x) => (x.account === "CASH" ? "Drawer cash" : x.account === "PETTY" ? "Petty cash" : x.bankName || "Bank")).join(" + ");
-      left.append(el("strong", "", `#${p.payoutNo} · ${KIND_LABEL[p.kind] || p.kind}${p.partyName ? ` · ${p.partyName}` : ""}`));
+      const who = p.partyName || p.payTo?.name || "";
+      left.append(el("strong", "", `#${p.payoutNo} · ${p.payType ? PAY_LABEL[p.payType] : KIND_LABEL[p.kind] || p.kind}${who ? ` · ${who}` : ""}${p.payMonth ? ` · ${monthName(p.payMonth)}` : ""}`));
       left.append(el("small", "", `${p.businessDate} · ${where}${p.note ? ` · ${p.note}` : ""}`));
       const right = el("div", "");
       right.style.cssText = "display:flex;flex-direction:column;align-items:flex-end;gap:4px";
@@ -407,23 +440,99 @@ export async function openMoney(opts) {
     amount.focus();
   }
 
-  async function showQuick() {
+  /**
+   * Payment form. preset (Pay out): { payType, party: {id, code, name, balanceCents}, bill, back }
+   * — who it is paid to is fixed; without preset it is a Quick payout.
+   */
+  async function showQuick(preset = null) {
     const bankRes = await api("/v1/bank-accounts");
     const banks = (bankRes.ok ? bankRes.json?.accounts || [] : []).filter((a) => a.accountType === "OPERATIONAL" && a.isActive);
     const options = [["CASH|", "Drawer cash", "Cash"], ["PETTY|", "Petty cash", "Cash"],
       ...banks.map((b) => [`BANK|${b.accountId}`, b.displayName, "Bank · Operational"])];
+    const back = () => void (preset ? showPayOut(preset.tab) : showMenu());
     const panel = el("div", "mo-panel");
     dlg.replaceChildren(panel);
-    header(panel, "Quick payout", "Money paid now, from one or more accounts.", () => void showMenu());
+    let payType = preset?.payType || "";
+    const title = !preset ? "Quick payout"
+      : preset.payType === "BILL" ? `Pay bill · ${preset.bill.name}`
+        : preset.payType === "SUPPLIER" ? "Pay supplier" : "Pay staff";
+    header(panel, title, preset ? "Money paid now, from one or more accounts." : "Money paid now, from one or more accounts.", back);
     const body = el("div", "mo-body");
     panel.append(body);
     const submissionId = newSubmission();
     let kind = "PURCHASE";
     const pages = [];
+    let payMonth = "";
+    let newName = null;
+
+    // Pay out: who it is paid to (and salary / advance, month).
+    if (preset) {
+      const to = el("div", "mo-to");
+      if (preset.payType === "BILL") {
+        const b = preset.bill;
+        to.append(el("strong", "", b.name), el("small", "", `Usual ${fmt(b.amountCents)} · ${dueText(b)}${b.partyName ? ` · to ${b.partyName}` : ""}`));
+        payMonth = b.month;
+      } else if (preset.newSupplier) {
+        const lab = el("label", "", "Supplier name (not on the office's list)");
+        lab.htmlFor = "mo-newsup";
+        lab.style.cssText = "display:block;font-weight:700;margin-bottom:6px";
+        newName = el("input", "mo-input");
+        newName.id = "mo-newsup";
+        newName.maxLength = 120;
+        newName.placeholder = "Name only";
+        newName.style.width = "100%";
+        newName.addEventListener("input", () => paint());
+        to.append(lab, newName, el("small", "", "The office adds this supplier to Parties when it posts the payment."));
+      } else {
+        const p = preset.party;
+        to.append(el("strong", "", `${p.name}${p.code ? ` · ${p.code}` : ""}`));
+        const bal = Number(p.balanceCents || 0);
+        to.append(el("small", "", preset.payType === "SUPPLIER"
+          ? `Due ${fmt(Math.max(0, bal))} as of the office's last check${preset.asOf ? ` (${preset.asOf})` : ""}`
+          : bal < 0 ? `Advance taken ${fmt(-bal)} (as of ${preset.asOf || "the office's last check"})`
+            : bal > 0 ? `Salary due ${fmt(bal)} (as of ${preset.asOf || "the office's last check"})` : "No advance or salary due on the office's list"));
+      }
+      body.append(to);
+      if (preset.payType !== "SUPPLIER" && preset.payType !== "BILL") {
+        const typeField = el("div", "mo-field");
+        typeField.append(el("span", "", "Paying"));
+        const types = el("div", "mo-kinds");
+        types.style.gridTemplateColumns = "repeat(2,minmax(0,1fr))";
+        const monthBox = el("div", "mo-field");
+        const monthLab = el("label", "", "Salary for");
+        monthLab.htmlFor = "mo-month";
+        const monthSel = el("select", "mo-sel");
+        monthSel.id = "mo-month";
+        const now = new Date();
+        for (let i = 0; i < 3; i += 1) {
+          const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+          const v = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+          monthSel.append(new Option(monthName(v), v));
+        }
+        monthSel.value = (() => { const d = new Date(now.getFullYear(), now.getMonth() - 1, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; })();
+        monthSel.addEventListener("change", () => { payMonth = monthSel.value; });
+        monthBox.append(monthLab, monthSel);
+        for (const [t, label] of [["SALARY", "Salary"], ["ADVANCE", "Advance"]]) {
+          const b = el("button", t === payType ? "on" : "", label);
+          b.type = "button";
+          b.addEventListener("click", () => {
+            payType = t;
+            types.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+            monthBox.hidden = t !== "SALARY";
+            payMonth = t === "SALARY" ? monthSel.value : "";
+          });
+          types.append(b);
+        }
+        typeField.append(types);
+        body.append(typeField, monthBox);
+        monthBox.hidden = payType !== "SALARY";
+        payMonth = payType === "SALARY" ? monthSel.value : "";
+      }
+    }
 
     // Photo
     const scan = el("div", "mo-scan");
-    const scanBtn = el("button", "", "📷 Scan bill");
+    const scanBtn = el("button", "", preset ? "📷 Bill or slip (optional)" : "📷 Scan bill");
     scanBtn.type = "button";
     const pagesBox = el("div", "mo-pages", "No photo");
     const file = el("input");
@@ -454,6 +563,14 @@ export async function openMoney(opts) {
     amount.placeholder = (0).toFixed(money.decimals);
     amtField.append(amtLabel, amount);
     body.append(amtField);
+    if (preset?.payType === "SUPPLIER" && Number(preset.party?.balanceCents) > 0) {
+      const full = el("button", "mo-link", `Pay the full due · ${fmt(preset.party.balanceCents)}`);
+      full.type = "button";
+      full.style.alignSelf = "flex-start";
+      full.addEventListener("click", () => { amount.value = (preset.party.balanceCents / 10 ** money.decimals).toFixed(money.decimals); paint(); });
+      amtField.append(full);
+    }
+    if (preset?.payType === "BILL") amount.value = (preset.bill.amountCents / 10 ** money.decimals).toFixed(money.decimals);
 
     // Paid from (one or more accounts)
     const fromField = el("div", "mo-field");
@@ -523,7 +640,19 @@ export async function openMoney(opts) {
       kinds.append(b);
     }
     kindField.append(kinds);
-    body.append(kindField);
+    if (!preset) body.append(kindField);
+    // Supplier: bill number (optional) so the office matches the payment to the bill.
+    let billNo = null;
+    if (preset?.payType === "SUPPLIER") {
+      const f = el("div", "mo-field");
+      const lab = el("label", "", "Bill no. (optional)");
+      lab.htmlFor = "mo-billno";
+      billNo = el("input", "mo-input");
+      billNo.id = "mo-billno";
+      billNo.maxLength = 60;
+      f.append(lab, billNo);
+      body.append(f);
+    }
 
     // Note
     const noteField = el("div", "mo-field");
@@ -535,7 +664,7 @@ export async function openMoney(opts) {
     note.placeholder = "e.g. Vegetables — Al Noor";
     noteField.append(noteLabel, note);
     body.append(noteField);
-    body.append(el("p", "mo-hint", "The office adds supplier and category from the photo."));
+    body.append(el("p", "mo-hint", preset ? "The office sees who it was paid to and posts it." : "The office adds supplier and category from the photo."));
     const err = el("p", "mo-err", "");
     err.hidden = true;
     body.append(err);
@@ -543,7 +672,7 @@ export async function openMoney(opts) {
     const actions = el("div", "mo-actions");
     const cancel = el("button", "mo-cancel", "Cancel");
     cancel.type = "button";
-    cancel.addEventListener("click", () => void showMenu());
+    cancel.addEventListener("click", back);
     const save = el("button", "mo-save", "Save");
     save.type = "button";
     actions.append(cancel, save);
@@ -571,7 +700,7 @@ export async function openMoney(opts) {
       const keys = parts.map((p) => p.sel.value);
       const dup = new Set(keys).size !== keys.length;
       const sum = placed();
-      const ok = Number.isFinite(t) && t > 0 && !bad && !dup && sum === t;
+      const ok = Number.isFinite(t) && t > 0 && !bad && !dup && sum === t && (!newName || newName.value.trim().length >= 2);
       match.className = ok ? "mo-match" : "mo-match bad";
       match.textContent = !Number.isFinite(t) || t <= 0 ? "" : dup ? "Same account twice"
         : bad ? "Check the amounts" : sum === t ? `✓ ${fmt(sum)} matches` : `${fmt(Math.abs(t - sum))} ${sum < t ? "still to place" : "too much"}`;
@@ -590,6 +719,8 @@ export async function openMoney(opts) {
         method: "POST",
         body: JSON.stringify({
           submissionId, kind, totalCents: cents(amount.value), note: note.value,
+          ...(preset ? { payType, partyId: preset.party?.id || "", billId: preset.bill?.billId || "", payMonth, billNo: billNo?.value || "",
+            ...(newName ? { newSupplierName: newName.value } : {}) } : {}),
           parts: parts.map((p) => {
             const [account, bankAccountId] = p.sel.value.split("|");
             return { account, bankAccountId: bankAccountId || undefined, amountCents: cents(p.inp.value) };
@@ -603,9 +734,203 @@ export async function openMoney(opts) {
         paint();
         return;
       }
-      await showMenu();
+      if (preset) await showPayOut(preset.tab);
+      else await showMenu();
     });
-    amount.focus();
+    if (preset?.payType === "BILL" && preset.bill.account) {
+      parts[0].sel.value = `${preset.bill.account}|${preset.bill.bankAccountId || ""}`;
+      if (!parts[0].sel.value) parts[0].sel.value = "CASH|";
+      paint();
+    }
+    if (newName) newName.focus();
+    else amount.focus();
+  }
+
+  // ---- Pay out: suppliers, staff, fixed bills ----
+  async function showPayOut(tab = "SUPPLIER") {
+    const panel = el("div", "mo-panel");
+    dlg.replaceChildren(panel);
+    header(panel, "Pay out", "Supplier dues, staff, fixed bills", () => void showMenu());
+    const body = el("div", "mo-body");
+    panel.append(body);
+    body.append(el("p", "mo-sub", "Loading…"));
+    if (!dlg.open) dlg.showModal();
+    const r = await api("/v1/pay-out");
+    body.replaceChildren();
+    if (!r.ok) { body.append(el("p", "mo-err", r.json?.error || "Could not load.")); return; }
+    const { dues, bills } = r.json;
+    const tabs = el("div", "mo-kinds");
+    tabs.style.gridTemplateColumns = "repeat(3,minmax(0,1fr))";
+    const list = el("div", "");
+    list.style.cssText = "display:flex;flex-direction:column;gap:8px";
+    const asOf = dues.asOf;
+    const stale = !asOf ? "The office has not sent the list yet. It comes with the next “Day checked”."
+      : `Balances as of the office's check on ${asOf}. Payments made since then are not in them yet.`;
+    function people(kind) {
+      const rows = kind === "SUPPLIER" ? dues.suppliers : dues.staff;
+      list.replaceChildren(el("p", "mo-hint", stale));
+      const search = el("input", "mo-input");
+      search.placeholder = kind === "SUPPLIER" ? "Search supplier" : "Search staff";
+      search.setAttribute("aria-label", search.placeholder);
+      const box = el("div", "");
+      box.style.cssText = "display:flex;flex-direction:column;gap:8px";
+      const draw = () => {
+        const q = search.value.trim().toLowerCase();
+        box.replaceChildren();
+        const shown = rows.filter((p) => !q || `${p.name} ${p.code}`.toLowerCase().includes(q))
+          .sort((a, b) => (kind === "SUPPLIER" ? b.balanceCents - a.balanceCents : 0) || a.name.localeCompare(b.name));
+        if (!shown.length) box.append(el("p", "mo-sub", rows.length ? "No match." : kind === "SUPPLIER" ? "No suppliers on the office's list." : "No staff on the office's list."));
+        for (const p of shown.slice(0, 200)) {
+          const b = el("button", "mo-pick");
+          b.type = "button";
+          const left = el("span", "");
+          left.append(el("strong", "", p.name), el("small", "", p.code || ""));
+          const bal = Number(p.balanceCents || 0);
+          const right = kind === "SUPPLIER"
+            ? el("strong", bal > 0 ? "due" : "", bal > 0 ? `Due ${fmt(bal)}` : "Nothing due")
+            : el("strong", bal < 0 ? "adv" : bal > 0 ? "due" : "", bal < 0 ? `Advance ${fmt(-bal)}` : bal > 0 ? `Salary due ${fmt(bal)}` : "—");
+          b.append(left, right);
+          b.addEventListener("click", () => void showQuick({ payType: kind === "SUPPLIER" ? "SUPPLIER" : "SALARY", party: p, asOf, tab: kind }));
+          box.append(b);
+        }
+      };
+      search.addEventListener("input", draw);
+      list.append(search, box);
+      if (kind === "SUPPLIER") {
+        const add = el("button", "mo-link", "+ Supplier not on the list");
+        add.type = "button";
+        add.style.alignSelf = "flex-start";
+        add.addEventListener("click", () => void showQuick({ payType: "SUPPLIER", newSupplier: true, tab: "SUPPLIER" }));
+        list.append(add);
+      }
+      draw();
+    }
+    function billList() {
+      list.replaceChildren();
+      if (!bills.length) list.append(el("p", "mo-hint", "Add the bills the shop pays every month (rent, electricity, internet…). The Admin gets a reminder when one is due."));
+      for (const b of bills) {
+        const row = el("div", "mo-pick");
+        row.setAttribute("role", "group");
+        row.setAttribute("aria-label", b.name);
+        const left = el("span", "");
+        left.append(el("strong", "", b.name), el("small", "", `${fmt(b.amountCents)} · day ${b.dayOfMonth} · ${b.account === "CASH" ? "Drawer cash" : b.account === "PETTY" ? "Petty cash" : b.bankName || "Bank"}`));
+        const right = el("span", "");
+        right.style.cssText = "display:flex;flex-direction:column;align-items:flex-end;gap:4px";
+        const [label, cls] = BILL_STATUS[b.status] || ["", ""];
+        const chip = el("span", `mo-chip ${cls}`, b.status === "NOT_DUE" ? dueText(b) : label);
+        right.append(chip);
+        const acts = el("span", "");
+        if (b.status !== "PAID") {
+          const pay = el("button", "mo-link", "Pay");
+          pay.type = "button";
+          pay.addEventListener("click", () => void showQuick({ payType: "BILL", bill: b, tab: "BILL" }));
+          acts.append(pay);
+        }
+        const edit = el("button", "mo-link", "Edit");
+        edit.type = "button";
+        edit.addEventListener("click", () => void showBillForm(b, dues));
+        acts.append(edit);
+        right.append(acts);
+        if (b.status !== "NOT_DUE") right.prepend(el("small", "", dueText(b)));
+        row.append(left, right);
+        list.append(row);
+      }
+      const add = el("button", "mo-tile");
+      add.type = "button";
+      add.append(el("strong", "", "+ Add fixed bill"), el("span", "", "Name, day of the month, usual amount."));
+      add.addEventListener("click", () => void showBillForm(null, dues));
+      list.append(add);
+    }
+    const views = { SUPPLIER: () => people("SUPPLIER"), STAFF: () => people("STAFF"), BILL: billList };
+    for (const [k, label] of [["SUPPLIER", "Suppliers"], ["STAFF", "Staff"], ["BILL", "Fixed bills"]]) {
+      const b = el("button", k === tab ? "on" : "", label);
+      b.type = "button";
+      b.addEventListener("click", () => {
+        tabs.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+        views[k]();
+      });
+      tabs.append(b);
+    }
+    body.append(tabs, list);
+    (views[tab] || views.SUPPLIER)();
+  }
+
+  async function showBillForm(bill, dues) {
+    const bankRes = await api("/v1/bank-accounts");
+    const banks = (bankRes.ok ? bankRes.json?.accounts || [] : []).filter((a) => a.accountType === "OPERATIONAL" && a.isActive);
+    const panel = el("div", "mo-panel");
+    dlg.replaceChildren(panel);
+    header(panel, bill ? `Edit · ${bill.name}` : "Add fixed bill", "Paid once a month. Reminder 3 days before.", () => void showPayOut("BILL"));
+    const body = el("div", "mo-body");
+    panel.append(body);
+    const field = (label, input) => {
+      const f = el("div", "mo-field");
+      const lab = el("label", "", label);
+      input.id = `fb-${Math.random().toString(36).slice(2, 8)}`;
+      lab.htmlFor = input.id;
+      f.append(lab, input);
+      body.append(f);
+      return input;
+    };
+    const name = field("Name", el("input", "mo-input"));
+    name.maxLength = 60;
+    name.placeholder = "Rent";
+    const day = field("Due on day of the month", el("select", "mo-sel"));
+    for (let i = 1; i <= 31; i += 1) day.append(new Option(String(i), String(i)));
+    const amount = field("Usual amount", el("input", "mo-input mo-amount"));
+    amount.inputMode = "decimal";
+    amount.placeholder = (0).toFixed(money.decimals);
+    const from = field("Usually paid from", el("select", "mo-sel"));
+    from.append(new Option("Drawer cash", "CASH|"), new Option("Petty cash", "PETTY|"));
+    for (const b of banks) from.append(new Option(b.displayName, `BANK|${b.accountId}`));
+    const cat = field("Office category", el("select", "mo-sel"));
+    for (const c of ["RENT", "UTILITY BILL", "MAINTENANCE", "WAGE", "OTHER"]) cat.append(new Option(c[0] + c.slice(1).toLowerCase(), c));
+    const to = field("Paid to (optional)", el("select", "mo-sel"));
+    to.append(new Option("—", ""));
+    for (const p of dues?.suppliers || []) to.append(new Option(`${p.name}${p.code ? ` · ${p.code}` : ""}`, p.id));
+    if (bill) {
+      name.value = bill.name;
+      day.value = String(bill.dayOfMonth);
+      amount.value = (bill.amountCents / 10 ** money.decimals).toFixed(money.decimals);
+      from.value = `${bill.account}|${bill.bankAccountId || ""}`;
+      if (!from.value) from.value = "CASH|";
+      cat.value = bill.category;
+      to.value = bill.partyId || "";
+    } else day.value = "1";
+    const err = el("p", "mo-err", "");
+    err.hidden = true;
+    body.append(err);
+    const actions = el("div", "mo-actions");
+    if (bill) {
+      const rm = el("button", "mo-cancel", "Remove");
+      rm.type = "button";
+      rm.addEventListener("click", async () => {
+        if (!window.confirm(`Remove the fixed bill “${bill.name}”? Payments already made stay.`)) return;
+        const r = await api(`/v1/fixed-bills/${encodeURIComponent(bill.billId)}/remove`, { method: "POST", body: "{}" });
+        if (!r.ok) { err.textContent = r.json?.error || "Not removed."; err.hidden = false; return; }
+        await showPayOut("BILL");
+      });
+      actions.append(rm);
+    }
+    const save = el("button", "mo-save", "Save");
+    save.type = "button";
+    actions.append(save);
+    body.append(actions);
+    save.addEventListener("click", async () => {
+      err.hidden = true;
+      let c = NaN;
+      try { c = money.parse(String(amount.value || "").trim()); } catch { c = NaN; }
+      const [account, bankAccountId] = from.value.split("|");
+      save.disabled = true;
+      const r = await api("/v1/fixed-bills", { method: "POST", body: JSON.stringify({
+        billId: bill?.billId || "", name: name.value, dayOfMonth: Number(day.value), amountCents: c,
+        account, bankAccountId: bankAccountId || "", category: cat.value, partyId: to.value,
+      }) });
+      save.disabled = false;
+      if (!r.ok) { err.textContent = r.json?.error || "Not saved."; err.hidden = false; return; }
+      await showPayOut("BILL");
+    });
+    name.focus();
   }
 
   await showMenu();

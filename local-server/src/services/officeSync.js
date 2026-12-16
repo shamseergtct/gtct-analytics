@@ -99,6 +99,8 @@ export function applyOfficePull(shopId, out) {
     db.prepare(`UPDATE office_sync_state SET seen_json = ?, last_pull_at = ?, last_ok_at = ?, last_error = NULL WHERE shop_id = ?`)
       .run(JSON.stringify(seen), ts, ts, shopId);
   })();
+  // Supplier dues and staff balances (sent with "Day checked"): only when the office's list changed.
+  if (out?.dues && typeof out.dues === "object") saveDues(db, shopId, out.dues, dec);
   // Office alerts about money counts: the cloud always sends the open ones (replace them all).
   if (Array.isArray(out?.alerts)) saveAlerts(db, shopId, out.alerts, ts);
   const completed = refreshPayoutDetails(shopId);
@@ -159,7 +161,7 @@ export async function pullOfficeEntries(shopId, target, { post, syncUrl }) {
     let out;
     try {
       out = await post(syncUrl(target.url, "office-pull"), target.headers,
-        JSON.stringify({ clientId: target.clientId, seen: st.seen }), "application/json", 20000);
+        JSON.stringify({ clientId: target.clientId, seen: st.seen, seenDues: Number(st.dues_version || 0) }), "application/json", 20000);
     } catch (err) {
       db.prepare(`UPDATE office_sync_state SET last_pull_at = ?, last_error = ? WHERE shop_id = ?`)
         .run(nowIso(), String(err?.message || err).slice(0, 300), shopId);
@@ -282,6 +284,46 @@ function hasAlertTable(db) {
   } catch {
     return false;
   }
+}
+
+function hasDuesTable(db) {
+  try {
+    return Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_dues'`).get());
+  } catch {
+    return false;
+  }
+}
+
+/** Replace the shop's supplier / staff balances with the office's list (name, code, amount). */
+function saveDues(db, shopId, dues, dec) {
+  if (!hasDuesTable(db)) return;
+  const version = Number(dues.version) || 0;
+  const asOf = String(dues.asOf || "").slice(0, 10);
+  const rows = [];
+  for (const [kind, key] of [["SUPPLIER", "suppliers"], ["STAFF", "staff"]]) {
+    for (const p of (Array.isArray(dues[key]) ? dues[key] : []).slice(0, 1000)) {
+      const id = String(p?.id || "").slice(0, 120);
+      const name = String(p?.name || "").trim().slice(0, 120);
+      if (!id || !name) continue;
+      rows.push([shopId, kind, id, String(p.code || "").slice(0, 40), name, toCents(p.balance, dec)]);
+    }
+  }
+  db.transaction(() => {
+    db.prepare(`DELETE FROM office_dues WHERE shop_id = ?`).run(shopId);
+    const ins = db.prepare(`INSERT OR REPLACE INTO office_dues (shop_id, kind, party_id, code, name, balance_cents) VALUES (?, ?, ?, ?, ?, ?)`);
+    for (const r of rows) ins.run(...r);
+    db.prepare(`UPDATE office_sync_state SET dues_version = ?, dues_as_of = ? WHERE shop_id = ?`).run(version, asOf, shopId);
+  })();
+}
+
+/** Supplier dues and staff balances as of the office's last "Day checked". */
+export function listDues(shopId) {
+  const db = getDb();
+  if (!hasDuesTable(db)) return { asOf: "", suppliers: [], staff: [] };
+  const st = db.prepare(`SELECT dues_as_of FROM office_sync_state WHERE shop_id = ?`).get(shopId);
+  const rows = db.prepare(`SELECT * FROM office_dues WHERE shop_id = ? ORDER BY name COLLATE NOCASE`).all(shopId)
+    .map((r) => ({ kind: r.kind, id: r.party_id, code: r.code, name: r.name, balanceCents: Number(r.balance_cents) }));
+  return { asOf: st?.dues_as_of || "", suppliers: rows.filter((r) => r.kind === "SUPPLIER"), staff: rows.filter((r) => r.kind === "STAFF") };
 }
 
 function saveAlerts(db, shopId, alerts, ts) {

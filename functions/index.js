@@ -1630,9 +1630,65 @@ exports.restaurantPosOfficeSendDay = onCall({ region: "asia-south1" }, async (re
     sent: { [date]: { at: Date.now(), by: uid, byName: String(profile.displayName || profile.name || profile.email || "").slice(0, 80) } },
     updatedAt: Date.now(),
   }, { merge: true });
+  // Supplier dues and staff balances for the shop's Pay out screen (name, code, amount only).
+  // Read once per "Day checked": the shop's supplier / staff parties and their transactions.
+  let duesNote = "";
+  try {
+    const dues = await posPartyDues(clientId);
+    await ref.set({ duesVersion: admin.firestore.FieldValue.increment(1), dues }, { merge: true });
+  } catch (err) {
+    duesNote = "Supplier dues were not updated.";
+    console.warn("restaurantPosOfficeSendDay dues failed", clientId, err?.message || err);
+  }
   const snap = await ref.get();
-  return { ok: true, version: Number(snap.data()?.d?.[date] || 0), sentAt: Date.now() };
+  return { ok: true, version: Number(snap.data()?.d?.[date] || 0), sentAt: Date.now(), duesNote };
 });
+
+/**
+ * Party balances like Analytics' partyBalance.js (computePartyBalances):
+ * payable = credit purchases + credit expenses − payments (loans apart). For staff a negative
+ * balance is advance taken. Suppliers (Supplier / Vendor / Both) and Employees, active only.
+ */
+async function posPartyDues(clientId) {
+  const partiesSnap = await db.collection("parties").where("clientId", "==", clientId).get();
+  const want = [];
+  for (const d of partiesSnap.docs) {
+    const p = d.data() || {};
+    const type = String(p.type || "").trim().toLowerCase();
+    if (p.isActive === false || String(p.status || "").toUpperCase() === "INACTIVE") continue;
+    const kind = ["supplier", "vendor", "both"].includes(type) ? "suppliers" : type === "employee" ? "staff" : "";
+    if (!kind) continue;
+    want.push({ kind, id: d.id, code: String(p.partyCode || p.code || "").trim().slice(0, 40), name: String(p.name || "").trim().slice(0, 120) });
+  }
+  const pay = new Map(want.map((w) => [w.id, 0]));
+  const ids = want.map((w) => w.id);
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  for (let i = 0; i < ids.length; i += 30) {
+    const txns = await db.collection("transactions").where("clientId", "==", clientId).where("partyId", "in", ids.slice(i, i + 30)).get();
+    for (const t of txns.docs) {
+      const v = t.data() || {};
+      const status = String(v.status || "POSTED").toUpperCase();
+      if (["DRAFT", "VOID", "CANCELLED", "REVERSED", "DELETED"].includes(status) || v.internalTransfer === true) continue;
+      if (String(v.category || "").toLowerCase().includes("loan") || String(v.liabilityType || "").toUpperCase() === "LOAN") continue;
+      const type = String(v.type || "").trim().toLowerCase();
+      const mode = String(v.mode || v.paymentMode || "").trim().toLowerCase().replaceAll(" ", "_");
+      const amount = num(v.amountIn) > 0 ? num(v.amountIn) : num(v.amountOut) > 0 ? num(v.amountOut) : num(v.totalAmount);
+      let delta = 0;
+      if ((type.startsWith("pur") || type.startsWith("exp")) && mode === "credit") delta = amount;
+      else if (type.startsWith("pay")) delta = -amount;
+      if (delta && pay.has(v.partyId)) pay.set(v.partyId, pay.get(v.partyId) + delta);
+    }
+  }
+  const round = (n) => Math.round(n * 1000) / 1000;
+  const out = { asOf: new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10), suppliers: [], staff: [] };
+  for (const w of want) {
+    if (!w.name) continue;
+    out[w.kind].push({ id: w.id, code: w.code, name: w.name, balance: round(pay.get(w.id) || 0) });
+  }
+  out.suppliers = out.suppliers.slice(0, 1000);
+  out.staff = out.staff.slice(0, 1000);
+  return out;
+}
 
 /**
  * Super admin: create a one-time activation code for a shop's POS.
@@ -2233,6 +2289,10 @@ exports.restaurantPosCloudSync = onRequest(
         const from = new Date(Date.now() - OFFICE_DAYS * 86400000).toISOString().slice(0, 10);
         const snap = await db.collection(POS_OFFICE).doc(clientId).get();
         const versions = snap.exists ? snap.data()?.d || {} : {};
+        // Supplier dues / staff balances (Pay out): only when the office's list changed since the POS's copy.
+        const duesVersion = Number(snap.exists ? snap.data()?.duesVersion || 0 : 0);
+        const duesOut = duesVersion && duesVersion !== Number(body.seenDues || 0) && snap.data()?.dues
+          ? { version: duesVersion, ...snap.data().dues } : null;
         const changed = Object.keys(versions)
           .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= from && Number(seen[d]) !== Number(versions[d]))
           .sort()
@@ -2300,7 +2360,8 @@ exports.restaurantPosCloudSync = onRequest(
         });
         const dates = {};
         for (const d of changed) dates[d] = Number(versions[d]) || 0;
-        res.status(200).json({ ok: true, from, dates, entries, transfers, alerts, more: Object.keys(versions).filter((d) => d >= from && Number(seen[d]) !== Number(versions[d])).length > changed.length });
+        res.status(200).json({ ok: true, from, dates, entries, transfers, alerts, ...(duesOut ? { dues: duesOut } : {}),
+          more: Object.keys(versions).filter((d) => d >= from && Number(seen[d]) !== Number(versions[d])).length > changed.length });
         return;
       }
 

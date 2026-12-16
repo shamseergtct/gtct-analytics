@@ -484,6 +484,7 @@ function officeHtml() {
 
 const PAYOUT_KIND = { PURCHASE: "Purchase", EXPENSE: "Expense", SALARY: "Salary", OTHER: "Other" };
 /** Quick payouts (Money menu): what was paid, from which accounts, and whether the office has the details. */
+const PAY_TYPE_LABEL = { SUPPLIER: "Supplier payment", SALARY: "Salary", ADVANCE: "Staff advance", BILL: "Bill" };
 function payoutsHtml() {
   const p = state.report?.payouts;
   const list = p?.list || [];
@@ -499,7 +500,9 @@ function payoutsHtml() {
         return [
           `#${escapeHtml(String(x.payoutNo))}`,
           escapeHtml(x.businessDate || ""),
-          escapeHtml(PAYOUT_KIND[x.kind] || x.kind) + (x.partyName ? `<br><small class="muted">${escapeHtml(x.partyName)}</small>` : ""),
+          escapeHtml(PAY_TYPE_LABEL[x.payType] || PAYOUT_KIND[x.kind] || x.kind)
+            + ((x.partyName || x.payTo?.name) ? `<br><small>${escapeHtml(x.partyName || x.payTo.name)}${x.payTo?.code ? ` · ${escapeHtml(x.payTo.code)}` : ""}</small>` : "")
+            + (x.payMonth ? `<br><small>${escapeHtml(x.payMonth)}</small>` : ""),
           escapeHtml(x.parts.map((y) => (x.parts.length > 1 ? `${where(y)} ${formatMoney(y.amountCents)}` : where(y))).join(" + ")),
           escapeHtml(x.note || "") + (off ? `<br><small class="muted">Cancelled: ${escapeHtml(x.cancelReason || "")}</small>` : ""),
           off ? "Cancelled" : x.detailsStatus === "COMPLETE" ? "Complete" : "Needs details",

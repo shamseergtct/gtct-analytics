@@ -34,6 +34,16 @@ function hasOutbox(db) {
 }
 
 /** Queue (or re-queue) something to send. A day sent again replaces the cloud copy. */
+/** Expense category of a fixed bill (RENT, UTILITY BILL…) for the office's posting. */
+function billCategoryOf(billId) {
+  if (!billId) return "";
+  try {
+    return getDb().prepare(`SELECT category FROM fixed_bills WHERE bill_id = ?`).get(billId)?.category || "";
+  } catch {
+    return "";
+  }
+}
+
 export function queueCloudItem(shopId, kind, ref) {
   const db = getDb();
   if (!hasOutbox(db)) return;
@@ -160,6 +170,10 @@ export function buildDaySummary(shopId, businessDate) {
       parts: p.parts.map((x) => ({ account: x.account, bankAccountId: x.bankAccountId || "", bankName: x.bankName || "", cents: x.amountCents })),
       note: p.note, posDocId: p.docId || "", detailsStatus: p.detailsStatus, status: p.status, cancelReason: p.cancelReason || "",
       by: p.createdByName || "", createdAt: p.createdAt,
+      // Pay out: who it was paid to (Analytics party id, code, name only), salary / bill month, fixed bill.
+      ...(p.payType ? { payType: p.payType, payTo: p.payTo, payMonth: p.payMonth, billName: p.payType === "BILL" ? p.payTo?.name || "" : "",
+        billCategory: p.payType === "BILL" ? billCategoryOf(p.billId) : "" } : {}),
+      ...(p.billNoGiven ? { billNo: p.billNoGiven } : {}),
     })),
     creditCollected: report.creditCollected || null,
     advance: report.advance ? {

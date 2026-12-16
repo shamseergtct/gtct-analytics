@@ -19,8 +19,22 @@ import { buildTransactionPayload, toBusinessDate } from "../../utils/transaction
 export const PURCHASE_CATEGORIES = ["COMMODITY", "CONSUMABLES", "ASSET"];
 export const EXPENSE_CATEGORIES = ["UTILITY BILL", "WAGE", "SALARY", "RENT", "MAINTENANCE", "OTHER"];
 
-/** Suggested entry for a POS payout kind (the office can change it). */
-export function payoutDefaults(kind) {
+export const POS_PAY_LABEL = { SUPPLIER: "Supplier payment", SALARY: "Salary", ADVANCE: "Staff advance", BILL: "Fixed bill" };
+
+/**
+ * Suggested entry for a POS payout (the office can change it). A POS "Pay out" already says
+ * who it was paid to (payTo = Analytics party) and what for: supplier due → payment to the
+ * vendor; staff advance → payment to the employee; salary → SALARY expense; fixed bill → its category.
+ */
+export function payoutDefaults(kind, payout = null) {
+  const type = payout?.payType || "";
+  const partyId = payout?.payTo?.id || "";
+  if (type === "SUPPLIER") return { postAs: "payment", entryType: "purchase", category: "COMMODITY", partyId, billNo: String(payout.billNo || "") };
+  if (type === "ADVANCE") return { postAs: "payment", entryType: "expense", category: "SALARY", partyId };
+  if (type === "SALARY") return { postAs: "expense", entryType: "expense", category: "SALARY", partyId };
+  if (type === "BILL") {
+    return { postAs: "expense", entryType: "expense", category: EXPENSE_CATEGORIES.includes(payout.billCategory) ? payout.billCategory : "OTHER", partyId };
+  }
   if (kind === "PURCHASE") return { postAs: "payment", entryType: "purchase", category: "COMMODITY" };
   if (kind === "SALARY") return { postAs: "expense", entryType: "expense", category: "SALARY" };
   return { postAs: "expense", entryType: "expense", category: "OTHER" };
@@ -81,7 +95,9 @@ export async function postPayout({ clientId, payout, entry, party, bankFor, open
     if (!bank?.id) throw new Error(`Link the POS bank “${p.bankName || "Bank"}” above first.`);
     return { p, amount, paymentMode: "BANK", shiftId: "", businessDate: posDate, bank };
   });
-  const note = (entry.noteText || [`POS payout #${payout.no}`, entry.billNo ? `bill ${entry.billNo}` : "", payout.note || "", posDate]
+  const note = (entry.noteText || [`POS payout #${payout.no}`, POS_PAY_LABEL[payout.payType] || "",
+    payout.payType === "BILL" && payout.billName ? payout.billName : "", payout.payMonth ? `for ${payout.payMonth}` : "",
+    entry.billNo ? `bill ${entry.billNo}` : "", payout.note || "", posDate]
     .filter(Boolean).join(" · ")).slice(0, 300);
   const payCategory = asReceipt ? "OTHER" : entry.payCategory || "SETTLEMENT";
   const payType = asReceipt ? "receipt" : "payment";

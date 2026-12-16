@@ -17,6 +17,8 @@ import { createPosDocument } from "./posDocuments.js";
 import { queueDayClose } from "./cloudDayClose.js";
 
 export const PAYOUT_KINDS = ["PURCHASE", "EXPENSE", "SALARY", "OTHER"];
+/** Pay out types (Money → Pay out). '' = Quick payout. Each maps to a payout kind. */
+export const PAY_TYPES = { SUPPLIER: "PURCHASE", SALARY: "SALARY", ADVANCE: "SALARY", BILL: "EXPENSE" };
 const ACCOUNTS = ["CASH", "PETTY", "BANK"];
 
 function fail(status, message, code) {
@@ -65,6 +67,14 @@ function view(db, shopId, row, banks = bankNames(db, shopId)) {
     source: row.source,
     detailsStatus: row.details_status,
     partyName: row.party_name || "",
+    payType: row.pay_type || "",
+    payTo: row.pay_party_id || row.pay_party_name
+      ? { id: row.pay_party_id || "", code: row.pay_party_code || "", name: row.pay_party_name || "",
+        // A supplier not on the office's list (name only): the office adds it to Parties.
+        ...(row.pay_type === "SUPPLIER" && !row.pay_party_id ? { isNew: true } : {}) } : null,
+    payMonth: row.pay_month || "",
+    billId: row.bill_id || "",
+    billNoGiven: row.bill_no_given || "",
     category: row.category || "",
     billNo: row.bill_no || "",
     status: row.status,
@@ -83,7 +93,8 @@ export function createQuickPayout(config, input, auth) {
   const shopId = config.testTenantId;
   const submissionId = String(input?.submissionId || "").trim();
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(submissionId)) fail(400, "Missing submission id.", "SUBMISSION_REQUIRED");
-  const kind = String(input?.kind || "").toUpperCase();
+  const pay = payDetails(db, shopId, input);
+  const kind = pay.type ? PAY_TYPES[pay.type] : String(input?.kind || "").toUpperCase();
   if (!PAYOUT_KINDS.includes(kind)) fail(400, "Choose what it was for.", "BAD_KIND");
   const total = Number(input?.totalCents);
   if (!Number.isSafeInteger(total) || total <= 0) fail(400, "Enter the amount.", "BAD_AMOUNT");
@@ -107,12 +118,19 @@ export function createQuickPayout(config, input, auth) {
   if (new Set(keys).size !== keys.length) fail(400, "The same account is chosen twice.", "DUPLICATE_ACCOUNT");
   if (parts.reduce((n, p) => n + p.amount, 0) !== total) fail(400, "The accounts must add up to the amount.", "PARTS_MISMATCH");
   const note = String(input?.note || "").trim().slice(0, 200);
+  const billNoGiven = String(input?.billNo || "").trim().slice(0, 60);
 
   const existing = db.prepare(`SELECT * FROM pos_payouts WHERE shop_id = ? AND submission_id = ?`).get(shopId, submissionId);
   if (existing) return { payout: view(db, shopId, existing, banks), replayed: true };
 
   const shift = db.prepare(`SELECT shift_id, business_date FROM shop_business_shifts WHERE shop_id = ? AND status = 'OPEN'`).get(shopId);
   if (!shift) fail(409, "Open a shift first: money paid out belongs to a shift.", "BUSINESS_SHIFT_CLOSED");
+  if (pay.type === "BILL") {
+    if (!pay.month) pay.month = shift.business_date.slice(0, 7);
+    const paid = db.prepare(`SELECT payout_no FROM pos_payouts WHERE shop_id = ? AND bill_id = ? AND pay_month = ? AND status = 'ACTIVE'`)
+      .get(shopId, pay.billId, pay.month);
+    if (paid) fail(409, `This bill is already paid for ${pay.month} (payout #${paid.payout_no}).`, "BILL_ALREADY_PAID");
+  }
 
   // Bill photo → office Documents inbox (sent with the next sync).
   let docId = null;
@@ -121,7 +139,8 @@ export function createQuickPayout(config, input, auth) {
   const run = db.transaction(() => {
     const no = Number(db.prepare(`SELECT COALESCE(MAX(payout_no), 0) + 1 AS n FROM pos_payouts WHERE shop_id = ?`).get(shopId).n);
     if (pages.length) {
-      docId = createPosDocument(config, { type: kind, note: `Quick payout #${no}${note ? ` · ${note}` : ""}`, pages }, auth).docId;
+      const what = pay.type ? `${PAY_LABEL[pay.type]} #${no}${pay.name ? ` · ${pay.name}` : ""}` : `Quick payout #${no}`;
+      docId = createPosDocument(config, { type: kind, note: `${what}${note ? ` · ${note}` : ""}`, pages }, auth).docId;
     }
     const ts = nowIso();
     db.prepare(`INSERT INTO pos_payouts (payout_id, shop_id, payout_no, business_date, shift_id, kind, total_cents, currency_code,
@@ -129,13 +148,56 @@ export function createQuickPayout(config, input, auth) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'POS', 'NEEDS_DETAILS', ?, ?, ?, ?, ?)`)
       .run(payoutId, shopId, no, shift.business_date, shift.shift_id, kind, total, getShopSettings(shopId).currencyCode,
         note, docId, submissionId, auth.userId, String(auth.fullName || auth.username || "").slice(0, 80), ts, ts);
+    if (pay.type || billNoGiven) {
+      db.prepare(`UPDATE pos_payouts SET pay_type = ?, pay_party_id = ?, pay_party_code = ?, pay_party_name = ?, pay_month = ?, bill_id = ?, bill_no_given = ?
+        WHERE payout_id = ?`).run(pay.type, pay.partyId, pay.code, pay.name, pay.month, pay.billId, billNoGiven, payoutId);
+    }
     const ins = db.prepare(`INSERT INTO pos_payout_parts (payout_id, line_no, account, bank_account_id, amount_cents) VALUES (?, ?, ?, ?, ?)`);
     parts.forEach((p, i) => ins.run(payoutId, i + 1, p.account, p.bankAccountId, p.amount));
     recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: "payout.create", entityType: "pos_payout", entityId: payoutId,
-      detail: { shopId, payoutNo: no, kind, totalCents: total, parts, docId } });
+      detail: { shopId, payoutNo: no, kind, totalCents: total, parts, docId, ...(pay.type ? { payType: pay.type, payTo: pay.name, month: pay.month, billId: pay.billId } : {}) } });
   });
   run.immediate();
   return { payout: view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId), banks), replayed: false };
+}
+
+const PAY_LABEL = { SUPPLIER: "Supplier payment", SALARY: "Salary", ADVANCE: "Staff advance", BILL: "Bill" };
+
+function hasPayColumns(db) {
+  return db.prepare(`PRAGMA table_info(pos_payouts)`).all().some((c) => c.name === "pay_type");
+}
+
+/**
+ * Who / what a Pay out is for. Suppliers and staff come from the office's list (office_dues);
+ * a fixed bill from fixed_bills. Returns { type, partyId, code, name, month, billId } ('' = Quick payout).
+ */
+function payDetails(db, shopId, input) {
+  const type = String(input?.payType || "").toUpperCase();
+  const none = { type: "", partyId: "", code: "", name: "", month: "", billId: "" };
+  if (!type) return none;
+  if (!PAY_TYPES[type]) fail(400, "Unknown payment type.", "BAD_PAY_TYPE");
+  if (!hasPayColumns(db)) fail(503, "Update the POS database first (restart the POS).", "NO_TABLE");
+  const month = String(input?.payMonth || "");
+  if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail(400, "Choose the month.", "BAD_MONTH");
+  if (type === "BILL") {
+    const bill = db.prepare(`SELECT * FROM fixed_bills WHERE shop_id = ? AND bill_id = ? AND is_active = 1`).get(shopId, String(input?.billId || ""));
+    if (!bill) fail(404, "Fixed bill not found.", "BILL_NOT_FOUND");
+    return { type, partyId: bill.party_id || "", code: "", name: bill.name, month, billId: bill.bill_id };
+  }
+  const kind = type === "SUPPLIER" ? "SUPPLIER" : "STAFF";
+  const partyId = String(input?.partyId || "");
+  // Supplier not on the office's list yet: name only (no phone / address). Same name on the list → use that one.
+  const newName = String(input?.newSupplierName || "").trim().replace(/\s+/g, " ").slice(0, 120);
+  if (type === "SUPPLIER" && !partyId && newName) {
+    if (newName.length < 2) fail(400, "Enter the supplier's name.", "NAME_REQUIRED");
+    const same = db.prepare(`SELECT name FROM office_dues WHERE shop_id = ? AND kind = 'SUPPLIER' AND lower(name) = lower(?)`).get(shopId, newName);
+    if (same) fail(409, `${same.name} is already on the list — choose it there.`, "SUPPLIER_ON_LIST");
+    return { type, partyId: "", code: "", name: newName, month: "", billId: "" };
+  }
+  const p = partyId && db.prepare(`SELECT * FROM office_dues WHERE shop_id = ? AND kind = ? AND party_id = ?`).get(shopId, kind, partyId);
+  if (!p) fail(400, type === "SUPPLIER" ? "Choose the supplier." : "Choose the staff member.", "PARTY_REQUIRED");
+  if (type === "SALARY" && !month) fail(400, "Choose the salary month.", "MONTH_REQUIRED");
+  return { type, partyId: p.party_id, code: p.code || "", name: p.name, month: type === "SALARY" ? month : "", billId: "" };
 }
 
 /** Admin: cancel a payout (kept, marked cancelled, audited). */
