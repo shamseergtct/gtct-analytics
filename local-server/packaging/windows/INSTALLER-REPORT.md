@@ -7,9 +7,12 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.45.exe` after build (from `00188f0`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.46.exe` after build (from `a7edab5`).
 
 Includes:
+- Reports: opening and balance for each bank account
+- Reports: Cash accounts (drawer, locker, petty) with opening, in, out and balance
+- Menu shows the same full list on every page, by login role
 - Reports: opening & closing amounts per shift
 - Receipts with many bills stay on screen
 - Money → Transfer between drawer, locker, petty cash and banks
