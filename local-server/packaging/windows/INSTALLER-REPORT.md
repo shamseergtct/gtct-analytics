@@ -7,9 +7,12 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.46.exe` after build (from `a7edab5`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.47.exe` after build (from `dd4df95`).
 
 Includes:
+- Money → Pay out: pay supplier dues (list from the office), staff salary or advance, fixed bills
+- Fixed bills (rent, electricity…) with a reminder when one is due
+- Pay a supplier not on the office's list (office adds it to Parties)
 - Reports: opening and balance for each bank account
 - Reports: Cash accounts (drawer, locker, petty) with opening, in, out and balance
 - Menu shows the same full list on every page, by login role
