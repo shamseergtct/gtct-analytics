@@ -5,6 +5,8 @@ import { useAuth } from "../../context/AuthContext";
 import { markDoc } from "../../utils/clientDocs.js";
 import { openBill } from "../../utils/billFloat.js";
 import { isOperationalBankAccount } from "../../utils/bankAccountTypes.js";
+import { useClient } from "../../context/ClientContext.jsx";
+import PurchaseBillModal from "../purchase/PurchaseBillModal.jsx";
 import {
   EXPENSE_CATEGORIES, POS_PAY_LABEL, PURCHASE_CATEGORIES, findPostedPayoutRefs, payoutDefaults, payoutPartRef, postPayout,
 } from "./posPayoutPost.js";
@@ -26,6 +28,28 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState({ id: "", text: "", bad: false });
+  const { activeClientData } = useClient();
+  // Purchase payouts with their bill entered (purchases.posPayoutId): id → { poNumber, total }.
+  const [billed, setBilled] = useState({ key: "", map: new Map() });
+  const [billFor, setBillFor] = useState(null);
+  const payoutIds = useMemo(() => payouts.map((p) => p.id).join("|"), [payouts]);
+  useEffect(() => {
+    const ids = payoutIds ? payoutIds.split("|") : [];
+    if (!clientId || !ids.length) return undefined;
+    let alive = true;
+    (async () => {
+      const map = new Map();
+      for (let i = 0; i < ids.length; i += 30) {
+        const snap = await getDocs(query(collection(db, "purchases"), where("clientId", "==", clientId), where("posPayoutId", "in", ids.slice(i, i + 30))));
+        for (const d of snap.docs) {
+          const v = d.data() || {};
+          if (v.source === "purchase_bill" && v.status !== "VOID") map.set(v.posPayoutId, { poNumber: v.poNumber || "", total: Number(v.amount) || 0, purchaseId: d.id });
+        }
+      }
+      if (alive) setBilled({ key: payoutIds, map });
+    })().catch(() => {});
+    return () => { alive = false; };
+  }, [clientId, payoutIds]);
   const refs = useMemo(() => payouts.flatMap((p) => (p.parts || []).map((x) => payoutPartRef(p, x))), [payouts]);
   const key = `${clientId}|${refs.join("|")}`;
 
@@ -102,6 +126,35 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
     if (needBank) return { s: "link-bank", bank: needBank.bankName, done };
     if (parts.some((x) => x.account === "CASH") && !openShift?.id) return { s: "no-shift", done };
     return { s: done.length ? "part" : "ready", done };
+  }
+
+  /** Bill confirmed: post this payout as Payment to vendor for that supplier, mark the photo entered. */
+  async function afterBill(p, out, { supplier, billNo }) {
+    setBillFor(null);
+    setBilled((cur) => ({ key: cur.key, map: new Map(cur.map).set(p.id, { poNumber: out.poNumber, total: out.total, purchaseId: out.purchaseId }) }));
+    setParties((cur) => (cur.list.some((x) => x.id === supplier.id) ? cur : { clientId, list: [...cur.list, supplier] }));
+    let paid = "";
+    try {
+      const fresh = await findPostedPayoutRefs(clientId, (p.parts || []).map((x) => payoutPartRef(p, x)));
+      if ((p.parts || []).every((x) => fresh.has(payoutPartRef(p, x)))) paid = " The payout was already posted.";
+      else {
+        await postPayout({ clientId, payout: p, entry: { postAs: "payment", entryType: "purchase", category: "COMMODITY", billNo }, party: supplier, bankFor, openShift,
+          posDate: businessDate, userId, decimals, already: new Set(fresh.keys()) });
+        paid = " Payout posted as Payment to vendor.";
+      }
+    } catch (e) {
+      paid = ` Payout not posted yet (${e?.message || "error"}) — use Post below.`;
+    }
+    if (p.posDocId) {
+      try {
+        const docId = `${clientId}_${p.posDocId}`;
+        const snap = await getDoc(doc(db, "client_documents", docId));
+        if (snap.exists()) await markDoc(docId, "ENTERED", user, displayName, { amount: out.total, entries: 1, purchaseIds: [out.purchaseId], posPayoutId: p.id, poNumber: out.poNumber });
+      } catch (e) { console.warn("Could not mark the bill photo entered", e); }
+    }
+    setNote({ id: p.id, text: `Bill ${out.poNumber} saved (${out.stockAdded} item${out.stockAdded === 1 ? "" : "s"} into stock).${paid}`, bad: paid.includes("not posted") });
+    const map = await findPostedPayoutRefs(clientId, refs).catch(() => null);
+    setPostedFor({ key, map });
   }
 
   async function post(p) {
@@ -216,10 +269,25 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
                   }[st.s]}
                 </span>
               </div>
+              {p.kind === "PURCHASE" && !p.payType && p.status !== "CANCELLED" ? (
+                billed.map.get(p.id) ? (
+                  <div className="mt-2 text-xs text-emerald-300">
+                    🧾 Bill entered · {billed.map.get(p.id).poNumber} · {m(Math.round(billed.map.get(p.id).total * 10 ** decimals))}
+                  </div>
+                ) : canPost ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={() => setBillFor(p)} disabled={Boolean(busy)}
+                      className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50">
+                      🧾 Enter bill items
+                    </button>
+                    <span className="text-xs text-slate-400">Items into stock, bill to the supplier, then this payout pays it.</span>
+                  </div>
+                ) : null
+              ) : null}
               {open ? (
                 <>
                 <div className="mt-2 flex flex-wrap gap-1" role="radiogroup" aria-label={`Post payout ${p.no} as`}>
-                  {[["payment", "Payment to vendor"], ["expense", "Direct expense"]].map(([v, label]) => (
+                  {[["payment", "Payment to vendor"], ...(billed.map.get(p.id) ? [] : [["expense", "Direct expense"]])].map(([v, label]) => (
                     <button key={v} type="button" role="radio" aria-checked={f.postAs === v} onClick={() => setField(p, "postAs", v)}
                       className={`rounded-lg border px-3 py-1 text-xs font-semibold ${f.postAs === v ? "border-sky-500 bg-sky-900/50 text-sky-100" : "border-slate-700 text-slate-300 hover:bg-slate-800"}`}>
                       {label}
@@ -258,6 +326,12 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
           );
         })}
       </ul>
+      {billFor ? (
+        <PurchaseBillModal clientId={clientId} client={activeClientData} user={user} displayName={displayName} activeShift={openShift}
+          source={{ payout: billFor, date: businessDate }}
+          onClose={(msg) => { if (msg) setNote({ id: billFor.id, text: msg, bad: false }); setBillFor(null); }}
+          onConfirmed={(out, info) => afterBill(billFor, out, info)} />
+      ) : null}
       <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
         The money already left the shop; each payout is posted once — as a payment to the vendor (pays the bill entered from the inbox) or as a direct purchase / expense. Drawer cash goes on the open shift, petty cash as Petti, bank on the linked account on the POS date.
         {!canPost ? " A shop admin posts these." : ""}

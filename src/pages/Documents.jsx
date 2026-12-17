@@ -8,6 +8,7 @@ import {
 } from "../utils/clientDocs.js";
 import { downloadDocPdf } from "../utils/docPdf.js";
 import { openBill } from "../utils/billFloat.js";
+import PurchaseBillModal from "../components/purchase/PurchaseBillModal.jsx";
 
 const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
 const statusClass = {
@@ -62,6 +63,7 @@ export default function Documents() {
 
   // ---- viewer ----
   const [open, setOpen] = useState(null);
+  const [billDoc, setBillDoc] = useState(null);
   const [urlsFor, setUrlsFor] = useState({ id: "", urls: [] });
   const [question, setQuestion] = useState("");
   const [reply, setReply] = useState("");
@@ -298,6 +300,10 @@ export default function Documents() {
             {office && (open.status === "WAITING" || open.status === "QUERY") ? (
               <div className="mt-4 space-y-3">
                 <div className="flex flex-wrap gap-2">
+                  {open.type === "PURCHASE" ? (
+                    <button type="button" onClick={() => setBillDoc(open)}
+                      className="rounded-xl bg-emerald-700 px-4 py-2 font-semibold text-white hover:bg-emerald-600">🧾 Enter bill items</button>
+                  ) : null}
                   {open.type === "PURCHASE" || open.type === "EXPENSE" ? (
                     <button type="button" onClick={() => enterNow(open)}
                       className="rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-500">Enter as purchase / expense</button>
@@ -333,6 +339,18 @@ export default function Documents() {
             {actMsg ? <p className="mt-2 text-sm text-rose-300">{actMsg}</p> : null}
           </div>
         </div>
+      ) : null}
+      {billDoc ? (
+        <PurchaseBillModal clientId={billDoc.clientId} client={billDoc.clientId === activeClientId ? activeClientData : (clients || []).find((c) => c.id === billDoc.clientId)}
+          user={user} displayName={displayName} activeShift={null}
+          source={{ docId: billDoc.id, date: billDoc.businessDate || "" }}
+          onClose={() => setBillDoc(null)}
+          onConfirmed={async (out) => {
+            const d = billDoc;
+            setBillDoc(null);
+            // Bill entered with its items: the document is done.
+            await act(() => markDoc(d.id, "ENTERED", user, displayName, { amount: out.total, entries: 1, purchaseIds: [out.purchaseId], poNumber: out.poNumber }));
+          }} />
       ) : null}
     </div>
   );

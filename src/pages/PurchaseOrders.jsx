@@ -61,6 +61,8 @@ import {
   downloadPurchaseOrderExcel,
   downloadPurchaseOrderPdf,
 } from "../utils/purchaseOrderExport.js";
+import PurchaseBillModal from "../components/purchase/PurchaseBillModal.jsx";
+import { voidPurchaseBill } from "../utils/purchaseBill.js";
 import ListPagination from "../components/ListPagination.jsx";
 import { usePagination } from "../hooks/usePagination.js";
 import { useUrgentStockNotifications } from "../hooks/useUrgentStockNotifications.js";
@@ -120,7 +122,7 @@ function emptyForm(businessDate) {
 }
 
 export default function PurchaseOrders() {
-  const { user, displayName } = useAuth();
+  const { user, displayName, isSuperAdmin } = useAuth();
   const { activeClientId, activeClientData } = useClient();
   const { activeShift } = useShift();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -146,6 +148,8 @@ export default function PurchaseOrders() {
   const [error, setError] = useState("");
   const [highlightItemId, setHighlightItemId] = useState("");
   const [receiveOrder, setReceiveOrder] = useState(null);
+  // Supplier's bill for an order (items, VAT, credit purchase) — see PurchaseBillModal.
+  const [billOrder, setBillOrder] = useState(null);
   const [receiveLines, setReceiveLines] = useState([]);
   const [receiving, setReceiving] = useState(false);
   const [leftoverAction, setLeftoverAction] = useState(PO_LEFTOVER_ACTION.KEEP);
@@ -2205,6 +2209,13 @@ export default function PurchaseOrders() {
                                 {order.notes}
                               </p>
                             ) : null}
+                            {order.bill?.purchaseId ? (
+                              <p className="mt-1 text-xs text-emerald-300">
+                                🧾 Billed{order.bill.billNo ? ` · ${order.bill.billNo}` : ""} · {formatMoney(order.bill.total, currencyDecimals)} {currency}
+                                {order.bill.tax ? ` (tax ${formatMoney(order.bill.tax, currencyDecimals)})` : ""}
+                                {order.bill.payoutNo ? ` · POS payout #${order.bill.payoutNo}` : ""}
+                              </p>
+                            ) : null}
                           </div>
                           <div className="flex shrink-0 flex-wrap gap-2">
                             <button
@@ -2214,6 +2225,33 @@ export default function PurchaseOrders() {
                             >
                               Edit
                             </button>
+                            {String(order.status || "").toUpperCase() !== PO_STATUS.CANCELLED && !order.bill?.purchaseId ? (
+                              <button
+                                type="button"
+                                className={`${BTN_SECONDARY} min-h-11 border-emerald-700/60 text-emerald-200 hover:bg-emerald-950/40`}
+                                onClick={() => setBillOrder(order)}
+                              >
+                                🧾 Enter bill
+                              </button>
+                            ) : null}
+                            {order.bill?.purchaseId && isSuperAdmin ? (
+                              <button
+                                type="button"
+                                className={`${BTN_SECONDARY} min-h-11 border-rose-800/60 text-rose-200 hover:bg-rose-950/40`}
+                                onClick={async () => {
+                                  const reason = window.prompt(`Void the bill of ${order.poNumber || "this order"}? The credit purchase is removed and the stock it added is taken back. Reason:`);
+                                  if (reason == null) return;
+                                  try {
+                                    await voidPurchaseBill({ clientId: activeClientId, po: order, reason, user, displayName });
+                                    setMessage(`Bill of ${order.poNumber} voided.`);
+                                  } catch (e) {
+                                    setError(e?.message || "Could not void the bill.");
+                                  }
+                                }}
+                              >
+                                Void bill
+                              </button>
+                            ) : null}
                             {canReceiveOrder(order) ? (
                               <button
                                 type="button"
@@ -2280,6 +2318,15 @@ export default function PurchaseOrders() {
             )}
           </section>
         </div>
+      ) : null}
+      {billOrder ? (
+        <PurchaseBillModal clientId={activeClientId} client={activeClientData} user={user} displayName={displayName} activeShift={activeShift}
+          source={{ po: billOrder }}
+          onClose={(msg) => { if (msg) setMessage(msg); setBillOrder(null); }}
+          onConfirmed={(out) => {
+            setBillOrder(null);
+            setMessage(`Bill saved for ${out.poNumber}: ${formatMoney(out.total, currencyDecimals)} ${currency} to ${billOrder.vendorName || "the supplier"}${out.stockAdded ? `, ${out.stockAdded} item${out.stockAdded === 1 ? "" : "s"} into stock` : ""}.`);
+          }} />
       ) : null}
     </div>
   );

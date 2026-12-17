@@ -35,9 +35,12 @@ export function payoutDefaults(kind, payout = null) {
   if (type === "BILL") {
     return { postAs: "expense", entryType: "expense", category: EXPENSE_CATEGORIES.includes(payout.billCategory) ? payout.billCategory : "OTHER", partyId };
   }
-  if (kind === "PURCHASE") return { postAs: "payment", entryType: "purchase", category: "COMMODITY" };
+  // Quick payout: the shop chose who it was paid to (supplier / staff) — pre-fill that party.
+  const quick = partyId ? { partyId } : {};
+  if (kind === "SALARY" && partyId) return { postAs: "expense", entryType: "expense", category: "SALARY", partyId };
+  if (kind === "PURCHASE") return { postAs: "payment", entryType: "purchase", category: "COMMODITY", ...quick };
   if (kind === "SALARY") return { postAs: "expense", entryType: "expense", category: "SALARY" };
-  return { postAs: "expense", entryType: "expense", category: "OTHER" };
+  return { postAs: "expense", entryType: "expense", category: "OTHER", ...quick };
 }
 
 export function payoutPartRef(payout, part) {

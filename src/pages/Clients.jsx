@@ -139,6 +139,7 @@ export default function Clients() {
       invoice: { ...defaults.invoice, ...(c.invoice || {}) },
       tax: { ...defaults.tax, ...(c.tax || {}) },
       discount: { ...defaults.discount, ...(c.discount || {}) },
+      purchaseTax: { type: "NONE", rate: 0, regNo: "", gstSplit: true, ...(c.purchaseTax || {}) },
     };
 
     // ✅ ensure invoice year is present
@@ -206,6 +207,14 @@ export default function Clients() {
         type: form.discount?.type === "fixed" ? "fixed" : "percent",
         rate: Number(form.discount?.rate ?? 0) || 0,
         amount: Number(form.discount?.amount ?? 0) || 0,
+      },
+
+      // VAT / GST on supplier bills (Purchase bill: rates without tax, tax kept apart).
+      purchaseTax: {
+        type: ["VAT", "GST"].includes(form.purchaseTax?.type) ? form.purchaseTax.type : "NONE",
+        rate: Math.max(0, Math.min(100, Number(form.purchaseTax?.rate ?? 0) || 0)),
+        regNo: String(form.purchaseTax?.regNo || "").trim().slice(0, 40),
+        gstSplit: form.purchaseTax?.gstSplit !== false,
       },
     };
 
@@ -526,6 +535,49 @@ export default function Clients() {
                     . Math rounds to this precision everywhere.
                   </p>
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 p-3">
+                <div className="text-sm text-slate-300">VAT / GST on supplier bills</div>
+                <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <select
+                    className="h-[42px] w-full rounded-xl bg-slate-900 border border-slate-800 px-3 text-sm text-slate-100"
+                    aria-label="Tax type"
+                    value={form.purchaseTax?.type || "NONE"}
+                    onChange={(e) => setForm({ ...form, purchaseTax: { ...(form.purchaseTax || {}), type: e.target.value } })}
+                  >
+                    <option value="NONE">No VAT / GST</option>
+                    <option value="VAT">VAT</option>
+                    <option value="GST">GST</option>
+                  </select>
+                  {form.purchaseTax?.type && form.purchaseTax.type !== "NONE" ? (
+                    <>
+                      <input
+                        className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3 py-2 text-slate-100"
+                        aria-label="Default tax rate %"
+                        inputMode="decimal"
+                        value={form.purchaseTax?.rate ?? 0}
+                        onChange={(e) => setForm({ ...form, purchaseTax: { ...(form.purchaseTax || {}), rate: e.target.value } })}
+                        placeholder="Default rate %"
+                      />
+                      <input
+                        className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3 py-2 text-slate-100"
+                        aria-label="Tax registration number"
+                        value={form.purchaseTax?.regNo || ""}
+                        onChange={(e) => setForm({ ...form, purchaseTax: { ...(form.purchaseTax || {}), regNo: e.target.value } })}
+                        placeholder="Registration no. (TRN / GSTIN)"
+                      />
+                    </>
+                  ) : null}
+                </div>
+                {form.purchaseTax?.type === "GST" ? (
+                  <label className="mt-2 flex items-center gap-2 text-xs text-slate-400">
+                    <input type="checkbox" checked={form.purchaseTax?.gstSplit !== false}
+                      onChange={(e) => setForm({ ...form, purchaseTax: { ...(form.purchaseTax || {}), gstSplit: e.target.checked } })} />
+                    Split GST as CGST + SGST (same state)
+                  </label>
+                ) : null}
+                <p className="mt-1 text-xs text-slate-500">Used when entering supplier bills: stock cost is without tax; the tax is kept apart for your return.</p>
               </div>
 
               <div>
