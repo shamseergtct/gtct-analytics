@@ -1,9 +1,10 @@
 /**
  * Transfers between the shop's own accounts (Admin only): drawer cash, locker,
- * petty cash and bank accounts (operational and reserve). Only the moves GTCT
- * Analytics Internal Transfers has: Drawer↔Bank, Bank↔Bank, Drawer↔Petty,
- * Bank↔Petty, Drawer↔Locker. The office posts them automatically when it sends
- * the checked day back ("Day checked — send to shop").
+ * petty cash and bank accounts (operational and reserve). Any account to any other.
+ * GTCT Analytics Internal Transfers has Drawer↔Bank, Bank↔Bank, Drawer↔Petty,
+ * Bank↔Petty, Drawer↔Locker; Locker↔Bank and Locker↔Petty go to the office as two
+ * steps through the drawer (legs), posted together. The office posts them when it
+ * sends the checked day back ("Day checked — send to shop").
  */
 import { getDb } from "../db/db.js";
 import { newId } from "../util/ids.js";
@@ -25,7 +26,16 @@ const TYPE = {
   "DRAWER>LOCKER": "CASH_TO_LOCKER",
   "LOCKER>DRAWER": "LOCKER_TO_CASH",
 };
-export const transferType = (from, to) => TYPE[`${from}>${to}`] || null;
+// Moves Analytics has no type for: two steps through the drawer (drawer in and out by the same amount).
+const VIA_DRAWER = {
+  "LOCKER>BANK": ["LOCKER_TO_CASH", "CASH_TO_BANK"],
+  "BANK>LOCKER": ["BANK_TO_CASH", "CASH_TO_LOCKER"],
+  "LOCKER>PETTY": ["LOCKER_TO_CASH", "CASH_TO_PETTI"],
+  "PETTY>LOCKER": ["PETTI_TO_CASH", "CASH_TO_LOCKER"],
+};
+const NAME = { DRAWER: "CASH", LOCKER: "LOCKER", PETTY: "PETTI", BANK: "BANK" };
+export const transferType = (from, to) => TYPE[`${from}>${to}`] || (VIA_DRAWER[`${from}>${to}`] ? `${NAME[from]}_TO_${NAME[to]}` : null);
+export const transferLegs = (from, to) => VIA_DRAWER[`${from}>${to}`] || null;
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -58,6 +68,7 @@ function view(row, bankMap) {
     transferId: row.transfer_id, transferNo: row.transfer_no, businessDate: row.business_date, shiftId: row.shift_id,
     from: side(row.from_account, row.from_bank_id), to: side(row.to_account, row.to_bank_id),
     type: transferType(row.from_account, row.to_account), amountCents: row.amount_cents, note: row.note || "",
+    ...(transferLegs(row.from_account, row.to_account) ? { legs: transferLegs(row.from_account, row.to_account) } : {}),
     docId: row.doc_id || "", status: row.status, cancelReason: row.cancel_reason || "", officePosted: Number(row.office_posted) === 1,
     createdByName: row.created_by_name || "", createdAt: row.created_at,
   };
@@ -84,11 +95,7 @@ export function createTransfer(config, input, auth) {
   const fromBank = bankId(input.from, from);
   const toBank = bankId(input.to, to);
   if (from === to && (from !== "BANK" || fromBank === toBank)) fail(400, "From and To must be different.", "SAME_ACCOUNT");
-  if (!transferType(from, to)) {
-    fail(400, from === "LOCKER" || to === "LOCKER"
-      ? "Locker money moves only to or from the drawer."
-      : "This move is not possible. Use the drawer in between.", "NOT_ALLOWED");
-  }
+  if (!transferType(from, to)) fail(400, "This move is not possible.", "NOT_ALLOWED");
   const amount = Number(input?.amountCents);
   if (!Number.isSafeInteger(amount) || amount <= 0) fail(400, "Enter the amount.", "BAD_AMOUNT");
   const note = String(input?.note || "").trim().slice(0, 200);

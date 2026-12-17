@@ -14,6 +14,7 @@ export default function PosTransfers({ clientId, transfers, posted, blockerOf, m
     const b = blockerOf(t);
     if (b.startsWith("link:")) return [`Link the POS bank “${b.slice(5)}” above`, "text-amber-300"];
     if (b === "no-shift") return ["Open a shift to post", "text-amber-300"];
+    if (b === "unknown") return ["This move needs a newer POS — post it by hand in Internal Transfers", "text-amber-300"];
     return ["Posts with “Day checked — send to shop”", "text-sky-300"];
   };
   return (
@@ -33,6 +34,9 @@ export default function PosTransfers({ clientId, transfers, posted, blockerOf, m
                 <div className={`text-slate-100 ${t.status === "CANCELLED" ? "line-through opacity-70" : ""}`}>
                   #{t.no} · {t.from.label} → {t.to.label} · <span className="font-semibold">{m(t.cents)}</span>
                 </div>
+                {Array.isArray(t.legs) && t.legs.length === 2 ? (
+                  <div className="text-xs text-sky-200">Posted as 2 steps via the drawer: {t.from.label} → Cash, Cash → {t.to.label}</div>
+                ) : null}
                 <div className="text-xs text-slate-400">
                   {[t.note, t.by ? `by ${t.by}` : "", t.status === "CANCELLED" && t.cancelReason ? `cancelled: ${t.cancelReason}` : ""].filter(Boolean).join(" · ")}
                 </div>

@@ -370,7 +370,7 @@ export async function openMoney(opts) {
   }
 
   // ---- Transfer between the shop's own accounts ----
-  const ALLOWED = new Set(["DRAWER>BANK", "BANK>DRAWER", "BANK>BANK", "DRAWER>PETTY", "PETTY>DRAWER", "BANK>PETTY", "PETTY>BANK", "DRAWER>LOCKER", "LOCKER>DRAWER"]);
+  // Any account to any other (Locker ↔ Bank / Petty go to the office as two steps through the drawer).
   async function showTransfer() {
     const bankRes = await api("/v1/bank-accounts");
     const banks = (bankRes.ok ? bankRes.json?.accounts || [] : []).filter((a) => a.isActive);
@@ -400,16 +400,8 @@ export async function openMoney(opts) {
       f.append(lab, sel);
       return { f, sel };
     };
-    const quick = el("div", "mo-quick");
-    const presets = [["Drawer → Locker", "DRAWER|", "LOCKER|"], ...(opBank ? [["Drawer → Bank deposit", "DRAWER|", `BANK|${opBank.accountId}`], ["Bank → Petty", `BANK|${opBank.accountId}`, "PETTY|"]] : []), ["Locker → Drawer", "LOCKER|", "DRAWER|"]];
     const from = mkSelect("tr-from", "From", "DRAWER|");
-    const to = mkSelect("tr-to", "To", "LOCKER|");
-    for (const [label, a, b] of presets) {
-      const q = el("button", "", label);
-      q.type = "button";
-      q.addEventListener("click", () => { from.sel.value = a; to.sel.value = b; paint(); amount.focus(); });
-      quick.append(q);
-    }
+    const to = mkSelect("tr-to", "To", opBank ? `BANK|${opBank.accountId}` : "LOCKER|");
     const swap = el("button", "mo-swap", "⇅");
     swap.type = "button";
     swap.setAttribute("aria-label", "Swap from and to");
@@ -459,7 +451,7 @@ export async function openMoney(opts) {
     const save = el("button", "mo-save", "Save");
     save.type = "button";
     actions.append(cancel, save);
-    body.append(quick, from.f, swap, to.f, amtField, scan, noteField, hint, err, actions);
+    body.append(from.f, swap, to.f, amtField, scan, noteField, hint, err, actions);
     const listLabel = el("p", "mo-label", "Recent transfers");
     const list = el("div", "");
     list.style.cssText = "display:flex;flex-direction:column;gap:8px";
@@ -467,14 +459,10 @@ export async function openMoney(opts) {
 
     const cents = () => { const t = String(amount.value || "").trim(); if (!t) return NaN; try { return money.parse(t); } catch { return NaN; } };
     function paint() {
-      const [fa] = from.sel.value.split("|");
-      const [ta] = to.sel.value.split("|");
       const same = from.sel.value === to.sel.value;
-      const allowed = ALLOWED.has(`${fa}>${ta}`) && !same;
+      const allowed = !same;
       const c = cents();
-      quick.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", presets[i][1] === from.sel.value && presets[i][2] === to.sel.value));
       if (same) hint.textContent = "From and To must be different.";
-      else if (!allowed) hint.textContent = fa === "LOCKER" || ta === "LOCKER" ? "Locker money moves only to or from the drawer." : "Not possible directly — use the drawer in between.";
       else hint.textContent = Number.isFinite(c) && c > 0
         ? `${labelOf(from.sel.value)} − ${fmt(c)} → ${labelOf(to.sel.value)} + ${fmt(c)}`
         : `${labelOf(from.sel.value)} → ${labelOf(to.sel.value)}`;

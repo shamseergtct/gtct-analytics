@@ -46,8 +46,8 @@ try {
   // Checks: Admin only, allowed moves only.
   let r = await api('POST', '/v1/transfers', cashier, { submissionId: sid('t'), from: { account: 'DRAWER' }, to: { account: 'LOCKER' }, amountCents: 100 });
   must(r.status === 403, 'cashier refused');
-  r = await T({ account: 'LOCKER' }, { account: 'BANK', bankAccountId: bank }, 100);
-  must(r.status === 400 && r.json.code === 'NOT_ALLOWED' && /drawer/i.test(r.json.error), 'locker → bank refused');
+  r = await T({ account: 'LOCKER' }, { account: 'LOCKER' }, 100);
+  must(r.status === 400 && r.json.code === 'SAME_ACCOUNT', 'locker → locker refused');
   r = await T({ account: 'DRAWER' }, { account: 'DRAWER' }, 100);
   must(r.status === 400 && r.json.code === 'SAME_ACCOUNT', 'same account refused');
   r = await T({ account: 'BANK', bankAccountId: bank }, { account: 'BANK', bankAccountId: bank }, 100);
@@ -126,6 +126,29 @@ try {
   applyOfficePull(shop, { from: '2000-01-01', dates: { [day]: 3 }, entries: [] });
   must(!db.prepare(`SELECT 1 FROM office_entries WHERE entry_id = 'R:x1'`).get(), 'replaced with the POS day');
   pass('office-entries-follow-the-pos-day');
+
+  // Any account to any other: Locker ↔ Bank / Petty go to the office as two steps through the drawer.
+  const repBefore = getShopReports(shop, {});
+  const bal = (rep) => ({ drawer: rep.cashInHand.totalCents, locker: rep.transfers.lockerCents, petty: rep.transfers.pettyCents,
+    bank: rep.bankAccounts.find((b) => b.accountId === bank)?.transferCents || 0 });
+  const b0 = bal(repBefore);
+  const lb = (await T({ account: 'LOCKER' }, { account: 'BANK', bankAccountId: bank }, 700)).json.transfer;
+  must(lb.type === 'LOCKER_TO_BANK' && JSON.stringify(lb.legs) === JSON.stringify(['LOCKER_TO_CASH', 'CASH_TO_BANK']), 'locker → bank with legs ' + JSON.stringify(lb));
+  const pl = (await T({ account: 'PETTY' }, { account: 'LOCKER' }, 300)).json.transfer;
+  must(pl.type === 'PETTI_TO_LOCKER' && pl.legs[0] === 'PETTI_TO_CASH' && pl.legs[1] === 'CASH_TO_LOCKER', 'petty → locker with legs');
+  const bl = (await T({ account: 'BANK', bankAccountId: bank }, { account: 'LOCKER' }, 100)).json.transfer;
+  const lp = (await T({ account: 'LOCKER' }, { account: 'PETTY' }, 50)).json.transfer;
+  must(bl.legs && lp.legs && lp.type === 'LOCKER_TO_PETTI', 'bank → locker, locker → petty');
+  const direct = (await T({ account: 'DRAWER' }, { account: 'PETTY' }, 10)).json.transfer;
+  must(!direct.legs && direct.type === 'CASH_TO_PETTI', 'direct move has no legs');
+  const b1 = bal(getShopReports(shop, {}));
+  must(b1.drawer - b0.drawer === -10, 'drawer only moves for the direct one ' + JSON.stringify({ b0, b1 }));
+  must(b1.locker - b0.locker === -700 + 300 + 100 - 50, 'locker');
+  must(b1.petty - b0.petty === -300 + 50 + 10, 'petty');
+  must(b1.bank - b0.bank === 700 - 100, 'bank');
+  const sum2 = buildDaySummary(shop, day).transfers.find((t) => t.id === `TR:${lb.transferId}`);
+  must(sum2 && sum2.legs.length === 2 && sum2.legs[1] === 'CASH_TO_BANK', 'legs in the day file for the office');
+  pass('any-account-to-any-account');
   console.log(`\n${passed} passed`);
 } catch (e) { console.error('FAIL', e.stack || e); process.exitCode = 1; }
 finally { server?.close(); }

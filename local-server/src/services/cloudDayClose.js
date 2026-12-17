@@ -159,6 +159,7 @@ export function buildDaySummary(shopId, businessDate) {
     // Money paid out at the shop (Admin). id = posRef for Analytics; names only, no contact details.
     // Transfers between the shop's own accounts (posted to Internal Transfers when the office sends the day back).
     transfers: (report.transfers?.list || []).map((t) => ({ id: `TR:${t.transferId}`, no: t.transferNo, type: t.type,
+      ...(t.legs ? { legs: t.legs } : {}),
       from: { account: t.from.account, bankAccountId: t.from.bankAccountId, label: t.from.label },
       to: { account: t.to.account, bankAccountId: t.to.bankAccountId, label: t.to.label },
       cents: t.amountCents, note: t.note, posDocId: t.docId || "", status: t.status, cancelReason: t.cancelReason || "",
