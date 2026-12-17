@@ -24,6 +24,7 @@ import {
 } from "../components/sales/salesHelpers.js";
 import { normalizeShopType, shopTypeLabel } from "../utils/shopTypes.js";
 import { normalizeSubCategory } from "../utils/inventorySubCategory.js";
+import { claimItemNos, codeOwners } from "../utils/inventoryItemNo.js";
 import {
   assignMenuSortOrders,
   compareMenuItems,
@@ -288,6 +289,13 @@ export default function RestaurantMenuSetup() {
         ? doc(collection(db, "inventory"))
         : doc(db, "inventory", editingId);
 
+      // Item Code must be unique in the shop (fresh check in the database).
+      const owners = await codeOwners(activeClientId, cleanCode, adding ? "" : editingId);
+      if (owners.length) {
+        setErr(`Item code ${cleanCode} is already used by ${owners[0].itemName || "another item"}.`);
+        return;
+      }
+
       // Save item fields first so image problems never block the record.
       const menuFields = {
         category: form.category || "COMMODITY",
@@ -309,9 +317,12 @@ export default function RestaurantMenuSetup() {
           const o = Number(row.menuSortOrder);
           return Number.isFinite(o) ? Math.max(max, o) : max;
         }, -1);
+        // Shop Item ID from the counter (never repeated).
+        const [itemNo] = await claimItemNos(activeClientId, 1);
         await setDoc(itemRef, {
           clientId: activeClientId,
           ...menuFields,
+          itemNo,
           // Cloud image optional legacy; menu photos are device-local.
           imageUrl: "",
           imagePath: "",

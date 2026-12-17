@@ -9,7 +9,6 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  writeBatch,
   where,
 } from "firebase/firestore";
 import {
@@ -37,14 +36,10 @@ import DateInput from "../components/DateInput.jsx";
 import { formatDateTimeValue } from "../utils/dateFormat.js";
 import { useClient } from "../context/ClientContext.jsx";
 import { useShift, useUnsavedWork } from "../context/shift-context.js";
-import {
-  downloadInventoryImportTemplate,
-  exportInventoryCsv,
-  inventoryFieldsFromCsvRow,
-  nextItemNo,
-  parseInventoryCsv,
-  resolveItemNo,
-} from "../utils/inventoryBulk.js";
+import { exportInventoryCsv, resolveItemNo } from "../utils/inventoryBulk.js";
+import { exportSimpleCsv } from "../utils/inventorySimple.js";
+import { claimItemNos, codeOwners, duplicateCodes, repairItemNos } from "../utils/inventoryItemNo.js";
+import SimpleImportModal from "../components/inventory/SimpleImportModal.jsx";
 import {
   listItemSubCategories,
   normalizeSubCategory,
@@ -56,7 +51,7 @@ import {
 } from "../utils/inventoryPack.js";
 import { getInventoryLayout } from "../components/inventory/index.js";
 import { normalizeShopType, shopTypeLabel } from "../utils/shopTypes.js";
-import { formatMoney, formatMoneyLocale } from "../utils/money.js";
+import { formatMoney } from "../utils/money.js";
 import ListPagination from "../components/ListPagination.jsx";
 import { usePagination } from "../hooks/usePagination.js";
 
@@ -65,7 +60,6 @@ const FAST_WINDOW_DAYS = 30;
 const FAST_THRESHOLD = 5;
 const DEAD_DAYS = 60;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const FIRESTORE_BATCH_LIMIT = 450;
 
 const INPUT_CLASS =
   "w-full rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2.5 text-slate-200 shadow-inner transition-all duration-200 placeholder:text-slate-600 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50";
@@ -272,11 +266,7 @@ export default function Inventory() {
   const entryFormRef = useRef(null);
 
   const [importOpen, setImportOpen] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importError, setImportError] = useState("");
-  const [importPreview, setImportPreview] = useState(null);
-  const [skipDuplicateCodes, setSkipDuplicateCodes] = useState(true);
-  const fileInputRef = useRef(null);
+  const dupCodes = useMemo(() => duplicateCodes(items), [items]);
 
   const [stockSearch, setStockSearch] = useState("");
   const [stockRows, setStockRows] = useState([]);
@@ -628,42 +618,7 @@ export default function Inventory() {
     navigate("/dashboard");
   }
 
-  async function ensureNumericItemNos(sourceItems) {
-    const list = Array.isArray(sourceItems) ? sourceItems : [];
-    const missing = list.filter((item) => resolveItemNo(item) == null && item?.id);
-    if (!missing.length) return list;
-
-    let nextNo = nextItemNo(list);
-    let batch = writeBatch(db);
-    let ops = 0;
-    const assigned = new Map();
-
-    async function flush() {
-      if (ops === 0) return;
-      await batch.commit();
-      batch = writeBatch(db);
-      ops = 0;
-    }
-
-    for (const item of missing) {
-      assigned.set(item.id, nextNo);
-      batch.update(doc(db, "inventory", item.id), {
-        itemNo: nextNo,
-        updatedAt: serverTimestamp(),
-        updatedBy: user?.uid || null,
-      });
-      nextNo += 1;
-      ops += 1;
-      if (ops >= FIRESTORE_BATCH_LIMIT) await flush();
-    }
-    await flush();
-
-    return list.map((item) => {
-      const itemNo = assigned.get(item.id);
-      return itemNo != null ? { ...item, itemNo } : item;
-    });
-  }
-
+  // Export: short sheet for editing (Code, Name, Unit, Cost, Price). Missing / repeated Item IDs are fixed first.
   async function handleExportItems() {
     if (!activeClientId) {
       setError("Please select a client first.");
@@ -671,17 +626,12 @@ export default function Inventory() {
     }
     setError("");
     try {
-      const exportItems = await ensureNumericItemNos(items);
-      exportInventoryCsv({
-        items: exportItems,
-        shopName: activeClientData?.name || "shop",
-      });
+      const { items: fresh, fixed } = await repairItemNos(activeClientId, user?.uid || null);
+      exportSimpleCsv({ items: fresh, shopName: activeClientData?.name || "shop" });
       setEntryMessage(
-        `Exported ${exportItems.length} item${
-          exportItems.length === 1 ? "" : "s"
-        } with numeric Item ID for bulk edit (${
-          activeClientData?.name || "this shop"
-        }).`
+        `Exported ${fresh.length} item${fresh.length === 1 ? "" : "s"} to edit (Code, Name, Unit, Cost, Price). Edit and bring it back with Import.${
+          fixed.length ? ` Item ID fixed for ${fixed.length} item${fixed.length === 1 ? "" : "s"}.` : ""
+        }`
       );
     } catch (err) {
       console.error("❌ Export inventory error:", err);
@@ -689,219 +639,19 @@ export default function Inventory() {
     }
   }
 
+  // Full export: every column (backup / advanced).
+  async function handleFullExport() {
+    if (!activeClientId) return;
+    try {
+      const { items: fresh } = await repairItemNos(activeClientId, user?.uid || null);
+      exportInventoryCsv({ items: fresh, shopName: activeClientData?.name || "shop" });
+    } catch (err) {
+      setError(err?.message || "Failed to export items.");
+    }
+  }
+
   function openImportItems() {
-    setImportError("");
-    setImportPreview(null);
-    setSkipDuplicateCodes(true);
     setImportOpen(true);
-  }
-
-  function closeImportItems() {
-    setImportOpen(false);
-    setImporting(false);
-    setImportError("");
-    setImportPreview(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  }
-
-  async function onImportFileChange(event) {
-    const file = event.target.files?.[0];
-    setImportError("");
-    setImportPreview(null);
-    if (!file) return;
-
-    try {
-      const text = await file.text();
-      const { rows, errors } = parseInventoryCsv(text);
-      if (rows.length === 0 && errors.length === 0) {
-        setImportError("No item rows found in the file.");
-        return;
-      }
-      setImportPreview({ rows, errors, fileName: file.name });
-    } catch (err) {
-      console.error("❌ Read inventory CSV error:", err);
-      setImportError(err?.message || "Failed to read CSV file.");
-    }
-  }
-
-  async function handleImportConfirm() {
-    if (!activeClientId) {
-      setImportError("Please select a client first.");
-      return;
-    }
-    const rows = importPreview?.rows || [];
-    if (rows.length === 0) {
-      setImportError("Nothing to import.");
-      return;
-    }
-
-    setImporting(true);
-    setImportError("");
-    setError("");
-    setEntryMessage("");
-
-    try {
-      const numberedItems = await ensureNumericItemNos(items);
-      const itemsById = new Map(
-        numberedItems.map((item) => [String(item.id || "").trim(), item])
-      );
-      const itemsByNo = new Map();
-      for (const item of numberedItems) {
-        const no = resolveItemNo(item);
-        if (no != null) itemsByNo.set(no, item);
-      }
-      const codeOwner = new Map();
-      for (const item of numberedItems) {
-        const codeKey = String(item.itemCode || "")
-          .trim()
-          .toLowerCase();
-        if (!codeKey) continue;
-        codeOwner.set(codeKey, String(item.id || "").trim());
-      }
-
-      let created = 0;
-      let updated = 0;
-      let skipped = 0;
-      let nextNo = nextItemNo(numberedItems);
-      const rowErrors = [];
-      let batch = writeBatch(db);
-      let opsInBatch = 0;
-      const nowMs = Date.now();
-
-      async function flushBatch() {
-        if (opsInBatch === 0) return;
-        await batch.commit();
-        batch = writeBatch(db);
-        opsInBatch = 0;
-      }
-
-      for (const row of rows) {
-        const fields = inventoryFieldsFromCsvRow({
-          ...row,
-          subCategory: normalizeSubCategory(row.subCategory),
-        });
-        const codeKey = fields.itemCode.toLowerCase();
-        const rowItemNo = resolveItemNo(row);
-        const firestoreId = String(row.itemId || "").trim();
-        const existing =
-          (rowItemNo != null ? itemsByNo.get(rowItemNo) : null) ||
-          (firestoreId ? itemsById.get(firestoreId) : null);
-
-        if (rowItemNo != null || firestoreId) {
-          if (!existing) {
-            rowErrors.push(
-              `Line ${row.line}: Item ID "${
-                rowItemNo ?? firestoreId
-              }" not found in this shop.`
-            );
-            skipped += 1;
-            continue;
-          }
-          if (String(existing.clientId || "") !== activeClientId) {
-            rowErrors.push(
-              `Line ${row.line}: Item ID "${
-                rowItemNo ?? firestoreId
-              }" belongs to another shop.`
-            );
-            skipped += 1;
-            continue;
-          }
-          const ownerId = codeOwner.get(codeKey);
-          if (ownerId && ownerId !== existing.id) {
-            rowErrors.push(
-              `Line ${row.line}: Item Code "${fields.itemCode}" already used by another item.`
-            );
-            skipped += 1;
-            continue;
-          }
-
-          const itemRef = doc(db, "inventory", existing.id);
-          const updatePayload = {
-            ...fields,
-            updatedAt: serverTimestamp(),
-            updatedBy: user?.uid || null,
-          };
-          const existingNo = resolveItemNo(existing);
-          if (existingNo == null) {
-            updatePayload.itemNo = rowItemNo != null ? rowItemNo : nextNo++;
-          }
-          batch.update(itemRef, updatePayload);
-          const prevCode = String(existing.itemCode || "")
-            .trim()
-            .toLowerCase();
-          if (prevCode && prevCode !== codeKey) codeOwner.delete(prevCode);
-          codeOwner.set(codeKey, existing.id);
-          updated += 1;
-          opsInBatch += 1;
-        } else {
-          if (skipDuplicateCodes && codeOwner.has(codeKey)) {
-            skipped += 1;
-            continue;
-          }
-
-          const itemRef = doc(collection(db, "inventory"));
-          const assignedNo = nextNo;
-          nextNo += 1;
-          batch.set(itemRef, {
-            clientId: activeClientId,
-            ...fields,
-            itemNo: assignedNo,
-            imageUrl: "",
-            imagePath: "",
-            imageName: "",
-            imageStatus: "NONE",
-            // Firestore create rule requires opening stock 0; CSV stock is ignored.
-            currentStock: 0,
-            createdAt: serverTimestamp(),
-            createdAtMs: nowMs,
-            createdBy: user?.uid || null,
-            updatedAt: serverTimestamp(),
-            updatedBy: user?.uid || null,
-          });
-          codeOwner.set(codeKey, itemRef.id);
-          created += 1;
-          opsInBatch += 1;
-        }
-
-        if (opsInBatch >= FIRESTORE_BATCH_LIMIT) {
-          await flushBatch();
-        }
-      }
-
-      await flushBatch();
-      closeImportItems();
-      const parts = [];
-      if (updated) {
-        parts.push(
-          `updated ${updated} item${updated === 1 ? "" : "s"}`
-        );
-      }
-      if (created) {
-        parts.push(
-          `created ${created} item${created === 1 ? "" : "s"}`
-        );
-      }
-      if (!parts.length) {
-        parts.push("no changes");
-      }
-      setEntryMessage(
-        `Bulk import ${parts.join(", ")} for ${
-          activeClientData?.name || "this shop"
-        }${
-          skipped
-            ? ` (${skipped} row${skipped === 1 ? "" : "s"} skipped)`
-            : ""
-        }.`
-      );
-      if (rowErrors.length) {
-        console.warn("Inventory CSV row issues:", rowErrors.slice(0, 20));
-      }
-    } catch (err) {
-      console.error("❌ Import inventory error:", err);
-      setImportError(err?.message || "Failed to import items.");
-    } finally {
-      setImporting(false);
-    }
   }
 
   function handleImageChange(event) {
@@ -971,6 +721,15 @@ export default function Inventory() {
         String(item.itemCode || "").trim().toLowerCase() === cleanCode.toLowerCase()
     );
     if (duplicateCode) return setEntryMessage("This Item Code already exists.");
+    // Fresh check in the database (another screen or person may have used the code).
+    try {
+      const owners = await codeOwners(activeClientId, cleanCode, editingItemId || "");
+      if (owners.length) {
+        return setEntryMessage(`Item Code ${cleanCode} is already used by ${owners[0].itemName || "another item"}.`);
+      }
+    } catch (checkErr) {
+      return setEntryMessage(checkErr?.message || "Could not check the Item Code. Try again.");
+    }
 
     const itemRef = isEditing
       ? doc(db, "inventory", editingItemId)
@@ -1080,16 +839,17 @@ export default function Inventory() {
           const editPatch = { ...sharedFields };
           const editingItem = items.find((row) => row.id === editingItemId);
           if (editingItem && resolveItemNo(editingItem) == null) {
-            editPatch.itemNo = nextItemNo(items);
+            [editPatch.itemNo] = await claimItemNos(activeClientId, 1);
           }
           await updateDoc(itemRef, editPatch);
           setEntryMessage("Item updated successfully.");
         }
       } else {
+        const [newItemNo] = await claimItemNos(activeClientId, 1);
         await setDoc(itemRef, {
           clientId: activeClientId,
           ...sharedFields,
-          itemNo: nextItemNo(items),
+          itemNo: newItemNo,
           currentStock: 0,
           createdAt: serverTimestamp(),
           createdAtMs: Date.now(),
@@ -1786,6 +1546,12 @@ export default function Inventory() {
           {error}
         </div>
       ) : null}
+      {dupCodes.length ? (
+        <div className="mt-4 rounded-lg border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-sm text-amber-200">
+          ⚠ The same Item Code is used by more than one item — give each its own code (Item Entry → edit):{" "}
+          {dupCodes.map((d) => `${d.code} (${d.items.map((x) => x.itemName || "?").join(", ")})`).join(" · ")}
+        </div>
+      ) : null}
 
       {tab === "entry" ? (
         <>
@@ -2258,147 +2024,17 @@ export default function Inventory() {
       ) : null}
 
       {importOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/70" onClick={closeImportItems} />
-          <div className="relative w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-950 shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-              <div>
-                <div className="font-semibold text-slate-100">
-                  Bulk edit / import (CSV)
-                </div>
-                <div className="mt-0.5 text-xs text-slate-400">
-                  Shop:{" "}
-                  <span className="text-slate-200">
-                    {activeClientData?.name || "No client selected"}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={closeImportItems}
-                className="text-slate-400 hover:text-slate-200"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-4 px-5 py-4">
-              <p className="text-sm text-slate-400">
-                Export CSV first (Item ID is a number like 1, 2, 3…), edit in
-                Excel, then upload here. Rows with Item ID update existing
-                items; blank Item ID creates new ones. Stock and images are not
-                changed by import. Categories: {CATEGORIES.join(", ")}.
-              </p>
-
-              <button
-                type="button"
-                onClick={() =>
-                  downloadInventoryImportTemplate(activeClientData?.name || "shop")
-                }
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-800"
-              >
-                Download template
-              </button>
-
-              <div>
-                <label className="text-sm text-slate-300">CSV file</label>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={onImportFileChange}
-                  className="mt-1 block w-full text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-800 file:px-3 file:py-2 file:text-slate-100 hover:file:bg-slate-700"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-sm text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={skipDuplicateCodes}
-                  onChange={(event) => setSkipDuplicateCodes(event.target.checked)}
-                  className="rounded border-slate-600 bg-slate-900"
-                />
-                Skip duplicates (same Item Code already in this shop)
-              </label>
-
-              {importPreview ? (
-                <div className="space-y-1 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-sm text-slate-300">
-                  <div>
-                    File:{" "}
-                    <span className="text-slate-100">{importPreview.fileName}</span>
-                  </div>
-                  <div>
-                    Valid rows:{" "}
-                    <span className="text-emerald-300">{importPreview.rows.length}</span>
-                    {" · "}
-                    Updates:{" "}
-                    <span className="text-sky-300">
-                      {
-                        importPreview.rows.filter(
-                          (row) =>
-                            resolveItemNo(row) != null ||
-                            String(row.itemId || "").trim()
-                        ).length
-                      }
-                    </span>
-                    {" · "}
-                    New:{" "}
-                    <span className="text-emerald-300">
-                      {
-                        importPreview.rows.filter(
-                          (row) =>
-                            resolveItemNo(row) == null &&
-                            !String(row.itemId || "").trim()
-                        ).length
-                      }
-                    </span>
-                  </div>
-                  {importPreview.errors.length > 0 ? (
-                    <div className="text-amber-200">
-                      Skipped / invalid: {importPreview.errors.length}
-                      <ul className="mt-1 max-h-28 list-disc overflow-auto pl-4 text-xs text-amber-200/90">
-                        {importPreview.errors.slice(0, 8).map((msg) => (
-                          <li key={msg}>{msg}</li>
-                        ))}
-                        {importPreview.errors.length > 8 ? (
-                          <li>…and {importPreview.errors.length - 8} more</li>
-                        ) : null}
-                      </ul>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {importError ? (
-                <div className="rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-sm text-red-200">
-                  {importError}
-                </div>
-              ) : null}
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={closeImportItems}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-slate-200 hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleImportConfirm}
-                  disabled={
-                    importing || !importPreview?.rows?.length || !activeClientId
-                  }
-                  className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-500 disabled:opacity-60"
-                >
-                  {importing
-                    ? "Importing…"
-                    : `Import ${importPreview?.rows?.length || 0}`}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <SimpleImportModal
+          clientId={activeClientId}
+          shopName={activeClientData?.name || ""}
+          user={user}
+          displayName={displayName}
+          activeShift={activeShift}
+          onClose={() => setImportOpen(false)}
+          onDone={(msg) => { if (msg) setEntryMessage(msg); }}
+          onExport={() => void handleExportItems()}
+          onFullExport={() => void handleFullExport()}
+        />
       ) : null}
     </div>
   );

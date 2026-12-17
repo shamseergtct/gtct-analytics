@@ -68,7 +68,7 @@ export const HELP_MODULES = [
         items: [
           "Create catalog items with code, name, cost, and selling price.",
           "Retail fields include barcode, reorder level, batch, and expiry.",
-          "Use Export CSV / Import CSV for bulk catalog work.",
+          "Add / edit items: paste from Excel or a CSV with Code, Name, Unit, Cost, Price, Opening stock. A known code updates that item, a new code adds one; blank cells keep what is there. Export to edit gives the same short sheet.",
           "Edit from the Inventory Items list at the bottom of each tab.",
         ],
       },

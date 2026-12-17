@@ -759,6 +759,20 @@ service cloud.firestore {
       allow delete: if canReadTenantResource();
     }
 
+    // Shop Item ID counter: the next inventory itemNo is taken in a transaction (never repeated).
+    match /inventory_counters/{clientId} {
+      allow read: if canManageClient(clientId);
+      allow create: if canManageClient(clientId)
+        && request.resource.data.keys().hasOnly(['lastItemNo', 'updatedAt'])
+        && request.resource.data.lastItemNo is int
+        && request.resource.data.lastItemNo >= 1;
+      allow update: if canManageClient(clientId)
+        && request.resource.data.keys().hasOnly(['lastItemNo', 'updatedAt'])
+        && request.resource.data.lastItemNo is int
+        && request.resource.data.lastItemNo >= resource.data.lastItemNo;
+      allow delete: if false;
+    }
+
     match /inventory/{itemId} {
       // Staff may read catalog for checklist; only admin/super_admin mutate stock.
       allow read: if canReadTenantResource();

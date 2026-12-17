@@ -58,16 +58,16 @@ export default function ItemEntryShell({
             disabled={loading || !activeClientId}
             className="rounded-lg border border-slate-700 bg-slate-950/50 px-3 py-2 text-sm font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:opacity-60"
           >
-            Export CSV
+            Export to edit
           </button>
           <button
             type="button"
             onClick={openImportItems}
             disabled={!activeClientId}
             className="rounded-lg border border-slate-700 bg-slate-950/50 px-3 py-2 text-sm font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:opacity-60"
-            title="Upload edited CSV to bulk update by Item ID"
+            title="Add or edit many items: paste from Excel or choose a CSV (Code, Name, Unit, Cost, Price, Opening stock)"
           >
-            Import CSV
+            Add / edit items
           </button>
           <button
             type="button"
