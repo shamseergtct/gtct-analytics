@@ -344,15 +344,36 @@ function saveAlerts(db, shopId, alerts, ts) {
 export function listCountAlerts(shopId) {
   const db = getDb();
   if (!hasAlertTable(db)) return [];
+  const hides = new Map();
+  try {
+    for (const h of db.prepare(`SELECT shift_id, office_upto FROM count_alert_hides WHERE shop_id = ?`).all(shopId)) hides.set(h.shift_id, Number(h.office_upto || 0));
+  } catch { /* older database */ }
   return db.prepare(`SELECT * FROM count_alerts WHERE shop_id = ? ORDER BY business_date DESC`).all(shopId).map((r) => {
     let lines = [];
     let thread = [];
     try { lines = JSON.parse(r.lines_json || "[]"); } catch { lines = []; }
     try { thread = JSON.parse(r.thread_json || "[]"); } catch { thread = []; }
     thread.sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
-    return { shiftId: r.shift_id, businessDate: r.business_date, status: r.status, lines, thread,
-      waiting: !thread.length || thread[thread.length - 1].from !== "SHOP" };
+    // Hidden by the Admin: stays hidden until the office writes again.
+    const lastOffice = thread.filter((t) => t.from !== "SHOP").reduce((n, t) => Math.max(n, Number(t.at || 0)), 0);
+    const hide = hides.get(r.shift_id);
+    const hidden = Boolean(hide) && lastOffice <= hide;
+    return { shiftId: r.shift_id, businessDate: r.business_date, status: r.status, lines, thread, hidden,
+      waiting: !hidden && (!thread.length || thread[thread.length - 1].from !== "SHOP") };
   });
+}
+
+/** Admin hides an office alert on this POS (until the office writes again). */
+export function hideCountAlert(config, shiftId, auth) {
+  const db = getDb();
+  const shopId = config.testTenantId;
+  const err = (status, message) => Object.assign(new Error(message), { status });
+  const a = listCountAlerts(shopId).find((x) => x.shiftId === shiftId);
+  if (!a) throw err(404, "This alert is no longer open.");
+  const upto = a.thread.filter((t) => t.from !== "SHOP").reduce((n, t) => Math.max(n, Number(t.at || 0)), 0);
+  db.prepare(`INSERT OR REPLACE INTO count_alert_hides (shop_id, shift_id, office_upto, hidden_by_user_id, hidden_at) VALUES (?, ?, ?, ?, ?)`)
+    .run(shopId, shiftId, upto, auth?.userId || null, nowIso());
+  return listCountAlerts(shopId).find((x) => x.shiftId === shiftId) || null;
 }
 
 /** Shop admin answers the office (needs the internet). */

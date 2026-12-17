@@ -81,6 +81,9 @@ function view(db, shopId, row, banks = bankNames(db, shopId)) {
     cancelReason: row.cancel_reason || "",
     createdByName: row.created_by_name || "",
     createdAt: row.created_at,
+    // Can be edited: active, its shift still open, not posted by the office yet.
+    editable: row.status === "ACTIVE" && row.details_status !== "COMPLETE" && Boolean(row.shift_id)
+      && Boolean(db.prepare(`SELECT 1 FROM shop_business_shifts WHERE shift_id = ? AND status = 'OPEN'`).get(row.shift_id)),
     parts,
   };
 }
@@ -98,25 +101,8 @@ export function createQuickPayout(config, input, auth) {
   if (!PAYOUT_KINDS.includes(kind)) fail(400, "Choose what it was for.", "BAD_KIND");
   const total = Number(input?.totalCents);
   if (!Number.isSafeInteger(total) || total <= 0) fail(400, "Enter the amount.", "BAD_AMOUNT");
-  const raw = Array.isArray(input?.parts) ? input.parts : [];
-  if (!raw.length || raw.length > 6) fail(400, "Choose where the money was paid from.", "PARTS_REQUIRED");
   const banks = bankNames(db, shopId);
-  const parts = raw.map((p) => {
-    const account = String(p?.account || "").toUpperCase();
-    const amount = Number(p?.amountCents);
-    if (!ACCOUNTS.includes(account)) fail(400, "Choose the account.", "BAD_ACCOUNT");
-    if (!Number.isSafeInteger(amount) || amount <= 0) fail(400, "Each account needs an amount.", "BAD_PART");
-    let bankAccountId = null;
-    if (account === "BANK") {
-      bankAccountId = String(p?.bankAccountId || "");
-      const b = banks.get(bankAccountId);
-      if (!b || b.account_type !== "OPERATIONAL" || Number(b.is_active) !== 1) fail(400, "Choose an active bank account.", "BAD_BANK");
-    }
-    return { account, bankAccountId, amount };
-  });
-  const keys = parts.map((p) => `${p.account}:${p.bankAccountId || ""}`);
-  if (new Set(keys).size !== keys.length) fail(400, "The same account is chosen twice.", "DUPLICATE_ACCOUNT");
-  if (parts.reduce((n, p) => n + p.amount, 0) !== total) fail(400, "The accounts must add up to the amount.", "PARTS_MISMATCH");
+  const parts = checkParts(input, total, banks);
   const note = String(input?.note || "").trim().slice(0, 200);
   const billNoGiven = String(input?.billNo || "").trim().slice(0, 60);
 
@@ -159,6 +145,83 @@ export function createQuickPayout(config, input, auth) {
   });
   run.immediate();
   return { payout: view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId), banks), replayed: false };
+}
+
+/** Paid from: 1–6 accounts (drawer, petty, active operational banks), each once, adding up to the amount. */
+function checkParts(input, total, banks) {
+  const raw = Array.isArray(input?.parts) ? input.parts : [];
+  if (!raw.length || raw.length > 6) fail(400, "Choose where the money was paid from.", "PARTS_REQUIRED");
+  const parts = raw.map((p) => {
+    const account = String(p?.account || "").toUpperCase();
+    const amount = Number(p?.amountCents);
+    if (!ACCOUNTS.includes(account)) fail(400, "Choose the account.", "BAD_ACCOUNT");
+    if (!Number.isSafeInteger(amount) || amount <= 0) fail(400, "Each account needs an amount.", "BAD_PART");
+    let bankAccountId = null;
+    if (account === "BANK") {
+      bankAccountId = String(p?.bankAccountId || "");
+      const b = banks.get(bankAccountId);
+      if (!b || b.account_type !== "OPERATIONAL" || Number(b.is_active) !== 1) fail(400, "Choose an active bank account.", "BAD_BANK");
+    }
+    return { account, bankAccountId, amount };
+  });
+  const keys = parts.map((p) => `${p.account}:${p.bankAccountId || ""}`);
+  if (new Set(keys).size !== keys.length) fail(400, "The same account is chosen twice.", "DUPLICATE_ACCOUNT");
+  if (parts.reduce((n, p) => n + p.amount, 0) !== total) fail(400, "The accounts must add up to the amount.", "PARTS_MISMATCH");
+  return parts;
+}
+
+/**
+ * Admin: change a payout while its shift is still open (the day has not gone to the office yet).
+ * What for, amount and accounts, note, bill no., salary month, and a bill photo if it has none.
+ * Who it was paid to stays (cancel and pay again to change that). Audited with before / after.
+ */
+export function editPayout(config, payoutId, input, auth) {
+  guardAdmin(auth);
+  const db = getDb();
+  const shopId = config.testTenantId;
+  const row = db.prepare(`SELECT * FROM pos_payouts WHERE shop_id = ? AND payout_id = ?`).get(shopId, payoutId);
+  if (!row) fail(404, "Payout not found.", "NOT_FOUND");
+  if (row.status !== "ACTIVE") fail(409, "This payout was cancelled.", "CANCELLED");
+  const open = row.shift_id && db.prepare(`SELECT 1 FROM shop_business_shifts WHERE shift_id = ? AND status = 'OPEN'`).get(row.shift_id);
+  if (!open) fail(409, "This shift is closed and the day went to the office. Cancel the payout and enter it again.", "SHIFT_CLOSED");
+  if (row.details_status === "COMPLETE") fail(409, "The office has already posted this payout. Cancel it and enter it again.", "POSTED");
+  const banks = bankNames(db, shopId);
+  const before = view(db, shopId, row, banks);
+  const payType = row.pay_type || "";
+  const kind = payType ? row.kind : String(input?.kind || row.kind).toUpperCase();
+  if (!PAYOUT_KINDS.includes(kind)) fail(400, "Choose what it was for.", "BAD_KIND");
+  const total = Number(input?.totalCents);
+  if (!Number.isSafeInteger(total) || total <= 0) fail(400, "Enter the amount.", "BAD_AMOUNT");
+  const parts = checkParts(input, total, banks);
+  const note = String(input?.note ?? row.note ?? "").trim().slice(0, 200);
+  const billNoGiven = String(input?.billNo ?? row.bill_no_given ?? "").trim().slice(0, 60);
+  let month = row.pay_month || "";
+  if (payType === "SALARY") {
+    month = String(input?.payMonth || month);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail(400, "Choose the salary month.", "BAD_MONTH");
+  }
+  const pages = Array.isArray(input?.pages) ? input.pages : [];
+  if (pages.length && row.doc_id) fail(409, "A bill photo was already sent with this payout.", "HAS_PHOTO");
+  const ts = nowIso();
+  db.transaction(() => {
+    let docId = row.doc_id;
+    if (pages.length) {
+      const what = payType ? `${PAY_LABEL[payType]} #${row.payout_no}${row.pay_party_name ? ` · ${row.pay_party_name}` : ""}` : `Quick payout #${row.payout_no}`;
+      docId = createPosDocument(config, { type: kind, note: `${what}${note ? ` · ${note}` : ""}`, pages }, auth).docId;
+    }
+    db.prepare(`UPDATE pos_payouts SET kind = ?, total_cents = ?, note = ?, doc_id = ?, updated_at = ? WHERE payout_id = ?`)
+      .run(kind, total, note, docId, ts, payoutId);
+    if (hasPayColumns(db)) db.prepare(`UPDATE pos_payouts SET bill_no_given = ?, pay_month = ? WHERE payout_id = ?`).run(billNoGiven, month, payoutId);
+    db.prepare(`DELETE FROM pos_payout_parts WHERE payout_id = ?`).run(payoutId);
+    const ins = db.prepare(`INSERT INTO pos_payout_parts (payout_id, line_no, account, bank_account_id, amount_cents) VALUES (?, ?, ?, ?, ?)`);
+    parts.forEach((p, i) => ins.run(payoutId, i + 1, p.account, p.bankAccountId, p.amount));
+    const after = view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId), banks);
+    const brief = (v) => ({ kind: v.kind, totalCents: v.totalCents, note: v.note, billNo: v.billNoGiven, month: v.payMonth, docId: v.docId,
+      parts: v.parts.map((x) => [x.account, x.bankAccountId, x.amountCents]) });
+    recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: "payout.edit", entityType: "pos_payout", entityId: payoutId,
+      detail: { shopId, payoutNo: row.payout_no, before: brief(before), after: brief(after) } });
+  }).immediate();
+  return { payout: view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId), banks) };
 }
 
 const PAY_LABEL = { SUPPLIER: "Supplier payment", SALARY: "Salary", ADVANCE: "Staff advance", BILL: "Bill" };

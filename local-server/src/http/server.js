@@ -9,8 +9,8 @@ import fs from "node:fs";
 import { queueDayClose, runCloudOutbox, cloudOutboxStatus } from "../services/cloudDayClose.js";
 import { createPosDocument, listPosDocuments, replyPosDocument, sendPendingDocuments } from "../services/posDocuments.js";
 import { getOpeningBalance, setOpeningBalance } from "../services/customerOpening.js";
-import { createQuickPayout, cancelPayout, listPayouts } from "../services/posPayouts.js";
-import { syncOfficeNow, listCountAlerts, replyCountAlert, listDues } from "../services/officeSync.js";
+import { createQuickPayout, cancelPayout, listPayouts, editPayout } from "../services/posPayouts.js";
+import { syncOfficeNow, listCountAlerts, replyCountAlert, listDues, hideCountAlert } from "../services/officeSync.js";
 import { listBills, saveBill, removeBill, billsDue, BILL_CATEGORIES } from "../services/fixedBills.js";
 import { autoOpening, countForm, saveCount } from "../services/shiftCounts.js";
 import { createTransfer, cancelTransfer, listTransfers } from "../services/posTransfers.js";
@@ -1395,6 +1395,7 @@ export function createServer(config) {
       const docReplyRoute = path.match(/^\/v1\/documents\/([^/]+)\/reply$/);
       // Money paid out at the shop (Admin only): Quick payout, list, cancel.
       const payoutCancelRoute = path.match(/^\/v1\/payouts\/([^/]+)\/cancel$/);
+      const payoutEditRoute = method === "POST" ? path.match(/^\/v1\/payouts\/([^/]+)\/edit$/) : null;
       // Transfers between the shop's own accounts (Admin).
       const transferCancel = method === "POST" ? path.match(/^\/v1\/transfers\/([A-Za-z0-9_-]{4,80})\/cancel$/) : null;
       if ((path === "/v1/transfers" && (method === "GET" || method === "POST")) || transferCancel) {
@@ -1433,6 +1434,14 @@ export function createServer(config) {
       }
       // Money count alerts from the office (Admin): list, answer.
       const alertReply = method === "POST" ? path.match(/^\/v1\/count-alerts\/([A-Za-z0-9_-]{4,80})\/reply$/) : null;
+      const alertHide = method === "POST" ? path.match(/^\/v1\/count-alerts\/([A-Za-z0-9_-]{4,80})\/hide$/) : null;
+      if (alertHide) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Admin only.", code: "ADMIN_ONLY" }); return; }
+        try { sendJson(res, 200, { alert: hideCountAlert(config, alertHide[1], auth) }); } catch (err) { sendJson(res, err.status || 400, { error: err.message }); }
+        return;
+      }
       if ((method === "GET" && path === "/v1/count-alerts") || alertReply) {
         const auth = requireAuth(req, res, config);
         if (!auth) return;
@@ -1477,7 +1486,7 @@ export function createServer(config) {
         } catch (err) { sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) }); }
         return;
       }
-      if ((path === "/v1/payouts" && (method === "GET" || method === "POST")) || (method === "POST" && payoutCancelRoute)) {
+      if ((path === "/v1/payouts" && (method === "GET" || method === "POST")) || (method === "POST" && payoutCancelRoute) || payoutEditRoute) {
         const auth = requireAuth(req, res, config);
         if (!auth) return;
         if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Only Admin can record money paid out.", code: "ADMIN_ONLY" }); return; }
@@ -1489,6 +1498,11 @@ export function createServer(config) {
           } else if (payoutCancelRoute) {
             const body = await readBody(req);
             sendJson(res, 200, cancelPayout(config, decodeURIComponent(payoutCancelRoute[1]), body, auth));
+          } else if (payoutEditRoute) {
+            const body = await readBody(req, { maxBytes: 45 * 1024 * 1024 });
+            const out = editPayout(config, decodeURIComponent(payoutEditRoute[1]), body, auth);
+            if (out.payout.docId) setTimeout(() => { void sendPendingDocuments(config).catch(() => {}); }, 300);
+            sendJson(res, 200, out);
           } else {
             const body = await readBody(req, { maxBytes: 45 * 1024 * 1024 });
             const out = createQuickPayout(config, body, auth);
