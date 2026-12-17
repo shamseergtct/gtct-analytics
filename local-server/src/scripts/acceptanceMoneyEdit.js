@@ -43,7 +43,7 @@ try {
   const edit = (id, body, who = admin) => api('POST', `/v1/payouts/${id}/edit`, who, body);
 
   // 1. Edit while the shift is open: amount, accounts, what for, note; audited before / after.
-  let r = await pay({ kind: 'PURCHASE', totalCents: 1850, note: 'korion', parts: [{ account: 'CASH', amountCents: 1850 }] });
+  let r = await pay({ kind: 'OTHER', totalCents: 1850, note: 'korion', parts: [{ account: 'CASH', amountCents: 1850 }] });
   const q = r.json.payout;
   must(q.editable === true, 'open shift → editable');
   must((await edit(q.payoutId, { kind: 'EXPENSE', totalCents: 2000, parts: [{ account: 'CASH', amountCents: 2000 }] }, cashier)).status === 403, 'cashier cannot edit');
@@ -53,7 +53,7 @@ try {
   must(r.status === 200 && r.json.payout.totalCents === 2500 && r.json.payout.kind === 'EXPENSE' && r.json.payout.note === 'korion 2 kg' && r.json.payout.parts.length === 2 && r.json.payout.payoutNo === q.payoutNo, 'edited ' + JSON.stringify(r.json));
   const aud = db.prepare(`SELECT detail_json FROM audit_events WHERE action = 'payout.edit' AND entity_id = ?`).get(q.payoutId);
   const det = JSON.parse(aud.detail_json);
-  must(det.before.totalCents === 1850 && det.after.totalCents === 2500 && det.before.kind === 'PURCHASE', 'audit before / after');
+  must(det.before.totalCents === 1850 && det.after.totalCents === 2500 && det.before.kind === 'OTHER', 'audit before / after');
   let rep = getShopReports(shop, {});
   must(rep.payouts.cashCents === 1000 && rep.payouts.bankCents === 1500, 'balances follow the edit');
   pass('edit-open-shift');

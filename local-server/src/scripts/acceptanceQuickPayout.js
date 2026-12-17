@@ -8,6 +8,7 @@ import { seedSampleData } from '../seed/sampleData.js';
 import { initLogger } from '../util/logger.js';
 import { createServer } from '../http/server.js';
 import { httpJson, openRoleSessions } from './testHttp.js';
+import { applyOfficePull } from '../services/officeSync.js';
 import { getShopReports } from '../services/reports.js';
 import { buildDaySummary } from '../services/cloudDayClose.js';
 
@@ -39,7 +40,7 @@ try {
   const before=getShopReports(shop,{});
 
   // Who / checks.
-  const body=(over={})=>({submissionId:sub('q'),kind:'PURCHASE',totalCents:1250,note:'Vegetables',
+  const body=(over={})=>({submissionId:sub('q'),kind:'PURCHASE',totalCents:1250,note:'Vegetables',newSupplierName:'Al Noor Veg',
     parts:[{account:'CASH',amountCents:1000},{account:'BANK',bankAccountId:bank,amountCents:250}],pages:[{contentType:'image/jpeg',name:'bill.jpg',data:jpeg}],...over});
   let r=await api('POST','/v1/payouts',cashier,body());
   must(r.status===403,'cashier refused');
@@ -50,6 +51,7 @@ try {
   r=await api('POST','/v1/payouts',admin,body({parts:[{account:'CASH',amountCents:625},{account:'CASH',amountCents:625}]}));
   must(r.status===400 && r.json.code==='DUPLICATE_ACCOUNT','same account twice refused');
   pass('admin-only-and-checks');
+
 
   // Admin: drawer cash 10.00 + bank 2.50, with a photo.
   const b1=body();
@@ -93,6 +95,40 @@ try {
   must(list.length===2 && list.some(p=>p.status==='CANCELLED' && p.cancelReason==='Wrong amount'),'still listed as cancelled');
   must(db.prepare(`SELECT COUNT(*) n FROM audit_events WHERE action IN ('payout.create','payout.cancel')`).get().n===3,'audited');
   pass('cancel-kept-and-audited');
+  // Purchase needs the bill photo and a supplier; salary needs staff and month; expense / other optional.
+  r=await api('POST','/v1/payouts',admin,body({pages:[]}));
+  must(r.status===400 && r.json.code==='BILL_REQUIRED','purchase without photo refused');
+  r=await api('POST','/v1/payouts',admin,body({newSupplierName:''}));
+  must(r.status===400 && r.json.code==='PARTY_REQUIRED','purchase without supplier refused');
+  applyOfficePull(shop,{from:'2000-01-01',dates:{},entries:[],dues:{version:1,asOf:'2026-12-16',
+    suppliers:[{id:'s1',code:'S-1',name:'Gulf Poultry',balance:5}],staff:[{id:'e1',code:'E-1',name:'Rashid',balance:0}]}});
+  r=await api('POST','/v1/payouts',admin,body({newSupplierName:'gulf poultry'}));
+  must(r.status===409 && r.json.code==='SUPPLIER_ON_LIST','listed supplier typed as new refused');
+  r=await api('POST','/v1/payouts',admin,body({newSupplierName:'',partyId:'e1'}));
+  must(r.status===400,'staff is not a supplier');
+  r=await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'SALARY',totalCents:500,parts:[{account:'CASH',amountCents:500}],partyId:'e1'});
+  must(r.status===400 && r.json.code==='MONTH_REQUIRED','salary month required');
+  r=await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'SALARY',totalCents:500,parts:[{account:'CASH',amountCents:500}],payMonth:'2026-11'});
+  must(r.status===400 && r.json.code==='PARTY_REQUIRED','salary staff required');
+  const sal=(await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'SALARY',totalCents:500,parts:[{account:'CASH',amountCents:500}],partyId:'e1',payMonth:'2026-11'})).json.payout;
+  must(sal.payTo.name==='Rashid' && sal.payTo.code==='E-1' && sal.payMonth==='2026-11' && sal.payType==='','quick salary with staff and month');
+  const gp=(await api('POST','/v1/payouts',admin,body({newSupplierName:'',partyId:'s1'}))).json.payout;
+  must(gp.payTo.id==='s1' && gp.payTo.name==='Gulf Poultry' && !gp.payTo.isNew && gp.docId,'purchase from a listed supplier with photo');
+  const ex=(await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'EXPENSE',totalCents:200,parts:[{account:'CASH',amountCents:200}],newSupplierName:'Gas Co'})).json.payout;
+  must(ex.payTo.name==='Gas Co' && ex.payTo.isNew===true && !ex.docId,'expense: optional party, no photo needed');
+  const ot=(await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'OTHER',totalCents:100,parts:[{account:'CASH',amountCents:100}]})).json.payout;
+  must(ot.payTo===null,'other: nothing needed');
+  // Edit: cannot turn an expense without supplier / photo into a purchase; salary keeps its staff.
+  r=await api('POST',`/v1/payouts/${ot.payoutId}/edit`,admin,{kind:'PURCHASE',totalCents:100,parts:[{account:'CASH',amountCents:100}]});
+  must(r.status===409 && r.json.code==='NEEDS_PARTY','other → purchase refused');
+  r=await api('POST',`/v1/payouts/${sal.payoutId}/edit`,admin,{kind:'SALARY',payMonth:'2026-10',totalCents:600,parts:[{account:'CASH',amountCents:600}]});
+  must(r.status===200 && r.json.payout.payMonth==='2026-10' && r.json.payout.totalCents===600,'quick salary month and amount edited');
+  for (const x of [sal,gp,ex,ot]) await api('POST',`/v1/payouts/${x.payoutId}/cancel`,admin,{reason:'test rows'});
+  // The day file carries who it was paid to for quick payouts too.
+  const dayList=buildDaySummary(shop,sal.businessDate).payouts;
+  const dSal=dayList.find(x=>x.id===`PO:${sal.payoutId}`), dGp=dayList.find(x=>x.id===`PO:${gp.payoutId}`), dEx=dayList.find(x=>x.id===`PO:${ex.payoutId}`);
+  must(dSal.payTo.id==='e1' && dSal.payMonth==='2026-10' && dGp.payTo.id==='s1' && dEx.payTo.isNew===true && !dEx.payType,'quick payout party in the day file '+JSON.stringify(dSal));
+  pass('purchase-needs-photo-and-supplier');
   console.log(`\n${passed} passed`);
 } catch (e) { console.error('FAIL', e.stack||e); process.exitCode=1; }
 finally { server?.close(); }

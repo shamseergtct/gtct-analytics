@@ -174,6 +174,8 @@ export function buildDaySummary(shopId, businessDate) {
       // Pay out: who it was paid to (Analytics party id, code, name only), salary / bill month, fixed bill.
       ...(p.payType ? { payType: p.payType, payTo: p.payTo, payMonth: p.payMonth, billName: p.payType === "BILL" ? p.payTo?.name || "" : "",
         billCategory: p.payType === "BILL" ? billCategoryOf(p.billId) : "" } : {}),
+      // Quick payout: who it was paid to (supplier / staff chosen at the shop) and salary month.
+      ...(!p.payType && p.payTo ? { payTo: p.payTo, payMonth: p.payMonth } : {}),
       ...(p.billNoGiven ? { billNo: p.billNoGiven } : {}),
     })),
     creditCollected: report.creditCollected || null,

@@ -35,7 +35,8 @@ try {
   const bank=(await api('POST','/v1/bank-accounts',admin,{displayName:'Benefit',bankName:'B',accountType:'OPERATIONAL',isActive:true})).json.account.accountId;
   const o=(await api('POST','/v1/test-orders',admin,{submissionId:sub('o'),orderType:'TAKEAWAY',lines:[{itemId:'item_chicken_burger',quantity:3}]})).json.order;
   await api('POST',`/v1/orders/${o.order_id}/payment-allocations`,admin,{submissionId:sub('p'),cashCents:o.total_cents,bankCents:0,creditCents:0,currencyCode:o.currency_code,printCashier:false});
-  const p1=(await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'PURCHASE',totalCents:1250,note:'Veg',
+  const p1=(await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'PURCHASE',totalCents:1250,note:'Veg',newSupplierName:'Al Noor',
+    pages:[{contentType:'image/jpeg',name:'b.jpg',data:Buffer.from([0xff,0xd8,0xff,0xe0,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,0xff,0xd9]).toString('base64')}],
     parts:[{account:'CASH',amountCents:1000},{account:'BANK',bankAccountId:bank,amountCents:250}]})).json.payout;
   const day=p1.businessDate;
   const before=getShopReports(shop,{});

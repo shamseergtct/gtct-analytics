@@ -71,7 +71,7 @@ function view(db, shopId, row, banks = bankNames(db, shopId)) {
     payTo: row.pay_party_id || row.pay_party_name
       ? { id: row.pay_party_id || "", code: row.pay_party_code || "", name: row.pay_party_name || "",
         // A supplier not on the office's list (name only): the office adds it to Parties.
-        ...(row.pay_type === "SUPPLIER" && !row.pay_party_id ? { isNew: true } : {}) } : null,
+        ...((row.pay_type === "SUPPLIER" || !row.pay_type) && !row.pay_party_id && row.pay_party_name ? { isNew: true } : {}) } : null,
     payMonth: row.pay_month || "",
     billId: row.bill_id || "",
     billNoGiven: row.bill_no_given || "",
@@ -121,6 +121,7 @@ export function createQuickPayout(config, input, auth) {
   // Bill photo → office Documents inbox (sent with the next sync).
   let docId = null;
   const pages = Array.isArray(input?.pages) ? input.pages : [];
+  if (!pay.type && kind === "PURCHASE" && !pages.length) fail(400, "Add the bill photo or PDF — a purchase needs its bill.", "BILL_REQUIRED");
   const payoutId = newId("po");
   const run = db.transaction(() => {
     const no = Number(db.prepare(`SELECT COALESCE(MAX(payout_no), 0) + 1 AS n FROM pos_payouts WHERE shop_id = ?`).get(shopId).n);
@@ -134,7 +135,7 @@ export function createQuickPayout(config, input, auth) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'POS', 'NEEDS_DETAILS', ?, ?, ?, ?, ?)`)
       .run(payoutId, shopId, no, shift.business_date, shift.shift_id, kind, total, getShopSettings(shopId).currencyCode,
         note, docId, submissionId, auth.userId, String(auth.fullName || auth.username || "").slice(0, 80), ts, ts);
-    if (pay.type || billNoGiven) {
+    if (pay.type || pay.name || billNoGiven) {
       db.prepare(`UPDATE pos_payouts SET pay_type = ?, pay_party_id = ?, pay_party_code = ?, pay_party_name = ?, pay_month = ?, bill_id = ?, bill_no_given = ?
         WHERE payout_id = ?`).run(pay.type, pay.partyId, pay.code, pay.name, pay.month, pay.billId, billNoGiven, payoutId);
     }
@@ -196,12 +197,19 @@ export function editPayout(config, payoutId, input, auth) {
   const note = String(input?.note ?? row.note ?? "").trim().slice(0, 200);
   const billNoGiven = String(input?.billNo ?? row.bill_no_given ?? "").trim().slice(0, 60);
   let month = row.pay_month || "";
-  if (payType === "SALARY") {
+  if (payType === "SALARY" || (!payType && kind === "SALARY")) {
     month = String(input?.payMonth || month);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail(400, "Choose the salary month.", "BAD_MONTH");
   }
   const pages = Array.isArray(input?.pages) ? input.pages : [];
   if (pages.length && row.doc_id) fail(409, "A bill photo was already sent with this payout.", "HAS_PHOTO");
+  if (!payType && kind !== row.kind) {
+    // Changing what it was for: Purchase needs a supplier and the bill; Salary needs staff (choose them when paying).
+    if (kind === "PURCHASE" && !(row.pay_party_name && (row.doc_id || pages.length))) {
+      fail(409, "A purchase needs its supplier and bill photo. Cancel this payout and enter it again as a purchase.", "NEEDS_PARTY");
+    }
+    if (kind === "SALARY" && !row.pay_party_id) fail(409, "Salary needs the staff member. Cancel this payout and enter it again.", "NEEDS_PARTY");
+  }
   const ts = nowIso();
   db.transaction(() => {
     let docId = row.doc_id;
@@ -237,7 +245,7 @@ function hasPayColumns(db) {
 function payDetails(db, shopId, input) {
   const type = String(input?.payType || "").toUpperCase();
   const none = { type: "", partyId: "", code: "", name: "", month: "", billId: "" };
-  if (!type) return none;
+  if (!type) return quickParty(db, shopId, input);
   if (!PAY_TYPES[type]) fail(400, "Unknown payment type.", "BAD_PAY_TYPE");
   if (!hasPayColumns(db)) fail(503, "Update the POS database first (restart the POS).", "NO_TABLE");
   const month = String(input?.payMonth || "");
@@ -261,6 +269,47 @@ function payDetails(db, shopId, input) {
   if (!p) fail(400, type === "SUPPLIER" ? "Choose the supplier." : "Choose the staff member.", "PARTY_REQUIRED");
   if (type === "SALARY" && !month) fail(400, "Choose the salary month.", "MONTH_REQUIRED");
   return { type, partyId: p.party_id, code: p.code || "", name: p.name, month: type === "SALARY" ? month : "", billId: "" };
+}
+
+/**
+ * Quick payout: who it was paid to.
+ *   Purchase → a supplier (office list or a new name) is required (the bill photo too: see createQuickPayout).
+ *   Salary   → a staff member from the office list and the month are required.
+ *   Expense / Other → optional (supplier from the list or a new name).
+ * Older POS screens send no party: Purchase / Salary are refused with a clear message.
+ */
+function quickParty(db, shopId, input) {
+  const kind = String(input?.kind || "").toUpperCase();
+  const none = { type: "", partyId: "", code: "", name: "", month: "", billId: "" };
+  const partyId = String(input?.partyId || "");
+  const newName = String(input?.newSupplierName || "").trim().replace(/\s+/g, " ").slice(0, 120);
+  const listed = (k) => partyId && hasDuesTable(db)
+    ? db.prepare(`SELECT * FROM office_dues WHERE shop_id = ? AND kind = ? AND party_id = ?`).get(shopId, k, partyId) : null;
+  if (kind === "SALARY") {
+    const p = listed("STAFF");
+    if (!p) fail(400, "Choose the staff member.", "PARTY_REQUIRED");
+    const month = String(input?.payMonth || "");
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail(400, "Choose the salary month.", "MONTH_REQUIRED");
+    return { ...none, partyId: p.party_id, code: p.code || "", name: p.name, month };
+  }
+  if (partyId) {
+    const p = listed("SUPPLIER");
+    if (!p) fail(400, "Choose the supplier from the list.", "PARTY_REQUIRED");
+    return { ...none, partyId: p.party_id, code: p.code || "", name: p.name };
+  }
+  if (newName) {
+    if (newName.length < 2) fail(400, "Enter the supplier's name.", "NAME_REQUIRED");
+    const same = hasDuesTable(db)
+      ? db.prepare(`SELECT name FROM office_dues WHERE shop_id = ? AND kind = 'SUPPLIER' AND lower(name) = lower(?)`).get(shopId, newName) : null;
+    if (same) fail(409, `${same.name} is already on the list — choose it there.`, "SUPPLIER_ON_LIST");
+    return { ...none, name: newName };
+  }
+  if (kind === "PURCHASE") fail(400, "Choose the supplier (or add a new one).", "PARTY_REQUIRED");
+  return none;
+}
+
+function hasDuesTable(db) {
+  return Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'office_dues'`).get());
 }
 
 /** Admin: cancel a payout (kept, marked cancelled, audited). */

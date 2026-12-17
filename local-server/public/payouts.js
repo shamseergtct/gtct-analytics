@@ -525,6 +525,10 @@ export async function openMoney(opts) {
     const options = [["CASH|", "Drawer cash", "Cash"], ["PETTY|", "Petty cash", "Cash"],
       ...banks.map((b) => [`BANK|${b.accountId}`, b.displayName, "Bank · Operational"])];
     const back = () => void (preset ? showPayOut(preset.tab) : showMenu());
+    // Quick payout: suppliers / staff from the office's list (Purchase needs a supplier, Salary needs staff).
+    const quickMode = !preset && !editing;
+    const duesRes = quickMode ? await api("/v1/pay-out").catch(() => null) : null;
+    const dues = duesRes?.ok ? duesRes.json?.dues || { suppliers: [], staff: [] } : { suppliers: [], staff: [] };
     const toMoney = (c) => (Number(c) / 10 ** money.decimals).toFixed(money.decimals);
     const panel = el("div", "mo-panel");
     dlg.replaceChildren(panel);
@@ -551,7 +555,7 @@ export async function openMoney(opts) {
           el("small", "", "To change who it was paid to, cancel this payout and pay again."));
         body.append(to);
       }
-      if (payType === "SALARY") {
+      if (payType === "SALARY" || (!payType && editing.kind === "SALARY")) {
         const f = el("div", "mo-field");
         const lab = el("label", "", "Salary for");
         lab.htmlFor = "mo-month";
@@ -641,6 +645,7 @@ export async function openMoney(opts) {
     // Photo
     const scan = el("div", "mo-scan");
     const scanBtn = el("button", "", preset ? "📷 Bill or slip (optional)" : "📷 Scan bill");
+    const scanLabel = () => { if (quickMode) scanBtn.textContent = kind === "PURCHASE" ? "📷 Bill photo or PDF (needed)" : "📷 Bill (optional)"; };
     scanBtn.type = "button";
     const pagesBox = el("div", "mo-pages", "No photo");
     const file = el("input");
@@ -656,6 +661,7 @@ export async function openMoney(opts) {
       }
       file.value = "";
       pagesBox.textContent = `${pages.length} page${pages.length === 1 ? "" : "s"} added`;
+      paint();
     });
     scan.append(scanBtn, pagesBox, file);
     if (editing?.docId) body.append(el("p", "mo-hint", "📷 The bill photo was already sent to the office."));
@@ -745,11 +751,55 @@ export async function openMoney(opts) {
       b.addEventListener("click", () => {
         kind = k;
         kinds.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+        paintTo();
+        scanLabel();
+        paint();
       });
       kinds.append(b);
     }
     kindField.append(kinds);
     if (!preset && !editing?.payType) body.append(kindField);
+    // Paid to (Quick payout): Purchase → supplier (needed), Salary → staff + month (needed), others optional.
+    const toField = el("div", "mo-field");
+    const toLab = el("label", "", "");
+    toLab.htmlFor = "mo-to";
+    const toSel = el("select", "mo-sel");
+    toSel.id = "mo-to";
+    const qNew = el("input", "mo-input");
+    qNew.placeholder = "New supplier name";
+    qNew.maxLength = 120;
+    qNew.setAttribute("aria-label", "New supplier name");
+    const qMonth = el("select", "mo-sel");
+    qMonth.setAttribute("aria-label", "Salary for");
+    {
+      const now = new Date();
+      for (let i = 0; i < 3; i += 1) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const v = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        qMonth.append(new Option(`Salary for ${monthName(v)}`, v));
+      }
+      qMonth.selectedIndex = 1;
+    }
+    toField.append(toLab, toSel, qNew, qMonth);
+    if (quickMode) body.append(toField);
+    function paintTo() {
+      if (!quickMode) return;
+      const staff = kind === "SALARY";
+      const list = staff ? dues.staff : dues.suppliers;
+      const keep = toSel.value;
+      toLab.textContent = staff ? "Staff (needed)" : kind === "PURCHASE" ? "Supplier (needed)" : "Paid to (optional)";
+      toSel.replaceChildren(new Option(staff ? "Choose staff…" : kind === "PURCHASE" ? "Choose supplier…" : "—", ""));
+      for (const x of list) toSel.append(new Option(`${x.name}${x.code ? ` · ${x.code}` : ""}`, x.id));
+      if (!staff) toSel.append(new Option("+ New supplier (not on the list)", "__new__"));
+      toSel.value = [...toSel.options].some((o) => o.value === keep) ? keep : "";
+      qNew.hidden = staff || toSel.value !== "__new__";
+      qMonth.hidden = !staff;
+      if (staff && !list.length) toLab.textContent = "Staff (needed) — the office has not sent the staff list yet";
+    }
+    toSel.addEventListener("change", () => { qNew.hidden = toSel.value !== "__new__"; if (!qNew.hidden) qNew.focus(); paint(); });
+    qNew.addEventListener("input", () => paint());
+    paintTo();
+    scanLabel();
     // Supplier: bill number (optional) so the office matches the payment to the bill.
     let billNo = null;
     if (preset?.payType === "SUPPLIER" || editing?.payType === "SUPPLIER") {
@@ -773,7 +823,7 @@ export async function openMoney(opts) {
     note.placeholder = "e.g. Vegetables — Al Noor";
     noteField.append(noteLabel, note);
     body.append(noteField);
-    body.append(el("p", "mo-hint", preset ? "The office sees who it was paid to and posts it." : "The office adds supplier and category from the photo."));
+    body.append(el("p", "mo-hint", preset || quickMode ? "The office sees who it was paid to and enters the bill from the photo." : "The office adds supplier and category from the photo."));
     const err = el("p", "mo-err", "");
     err.hidden = true;
     body.append(err);
@@ -809,9 +859,18 @@ export async function openMoney(opts) {
       const keys = parts.map((p) => p.sel.value);
       const dup = new Set(keys).size !== keys.length;
       const sum = placed();
-      const ok = Number.isFinite(t) && t > 0 && !bad && !dup && sum === t && (!newName || newName.value.trim().length >= 2);
+      // Quick payout: what is still missing (purchase bill / supplier, salary staff).
+      let need = "";
+      if (quickMode) {
+        const newOk = toSel.value === "__new__" ? qNew.value.trim().length >= 2 : true;
+        if (kind === "PURCHASE" && !pages.length) need = "Add the bill photo or PDF";
+        else if (kind === "PURCHASE" && (!toSel.value || !newOk)) need = "Choose the supplier";
+        else if (kind === "SALARY" && !toSel.value) need = "Choose the staff member";
+        else if (toSel.value === "__new__" && !newOk) need = "Type the supplier's name";
+      }
+      const ok = Number.isFinite(t) && t > 0 && !bad && !dup && sum === t && (!newName || newName.value.trim().length >= 2) && !need;
       match.className = ok ? "mo-match" : "mo-match bad";
-      match.textContent = !Number.isFinite(t) || t <= 0 ? "" : dup ? "Same account twice"
+      match.textContent = need && Number.isFinite(t) && t > 0 && !dup && !bad && sum === t ? need : !Number.isFinite(t) || t <= 0 ? "" : dup ? "Same account twice"
         : bad ? "Check the amounts" : sum === t ? `✓ ${fmt(sum)} matches` : `${fmt(Math.abs(t - sum))} ${sum < t ? "still to place" : "too much"}`;
       save.disabled = !ok;
       save.textContent = ok ? `Save · ${fmt(t)}` : "Save";
@@ -840,6 +899,8 @@ export async function openMoney(opts) {
         body: JSON.stringify({
           submissionId, kind, totalCents: cents(amount.value), note: note.value,
           ...(editing ? { billNo: billNo?.value ?? "", payMonth } : {}),
+          ...(quickMode ? (kind === "SALARY" ? { partyId: toSel.value, payMonth: qMonth.value }
+            : toSel.value === "__new__" ? { newSupplierName: qNew.value } : toSel.value ? { partyId: toSel.value } : {}) : {}),
           ...(preset ? { payType, partyId: preset.party?.id || "", billId: preset.bill?.billId || "", payMonth, billNo: billNo?.value || "",
             ...(newName ? { newSupplierName: newName.value } : {}) } : {}),
           parts: parts.map((p) => {
