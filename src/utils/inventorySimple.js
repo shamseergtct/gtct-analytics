@@ -211,6 +211,15 @@ export function planSimpleImport(rows, items) {
   return { plan, errors };
 }
 
+/**
+ * "Make items not in this file inactive": active items of the shop whose code is not in the sheet
+ * (items without a code too). They are only made inactive — history, stock and links stay.
+ */
+export function itemsNotInSheet(rows, items) {
+  const codes = new Set(rows.map((r) => String(r.code || "").trim().toLowerCase()).filter(Boolean));
+  return items.filter((item) => item.isActive !== false && !codes.has(String(item.itemCode || "").trim().toLowerCase()));
+}
+
 const csvCell = (v) => {
   const t = String(v ?? "");
   return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;

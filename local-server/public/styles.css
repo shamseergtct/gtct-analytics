@@ -5013,6 +5013,40 @@ a.btn {
   pointer-events: none;
 }
 
+/* Edit sheet: remove the item (its own line, so the footer buttons keep their room on a phone). */
+.cz2-remove {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  margin: 0 0 0.35rem;
+  border: 0;
+  background: none;
+  color: #b42318;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cz2-remove[hidden],
+.customize-dialog.is-picking .cz2-remove {
+  display: none;
+}
+
+/* A toast with a button (Undo) must take taps. */
+.toast.toast-action:not([hidden]) {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.toast.toast-action .btn {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.5);
+  min-height: 36px;
+}
+
 .print-jobs-btn {
   position: relative;
   width: 40px;
@@ -7477,6 +7511,19 @@ body.customize-open {
   padding: 1.1rem 1.25rem 2rem;
   display: grid;
   gap: 1rem;
+}
+/* Keep the report column to the screen width: wide tables scroll inside their own box (phones). */
+.reports-page .reports-shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+.reports-page .reports-shell > * {
+  min-width: 0;
+}
+@media (max-width: 600px) {
+  .reports-page .reports-shell { padding: 0.75rem 0.6rem 1.5rem; }
+  .reports-page .reports-panel { padding: 0.85rem 0.75rem; }
+  .reports-page .reports-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reports-page .reports-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .reports-page .reports-hero {
   display: flex;

@@ -772,3 +772,12 @@
 /* Rider app sync failing: the rider's phone may show old figures */
 .cash-sync-banner { margin: 0.5rem 0; padding: 0.6rem 0.8rem; border-radius: 10px; border: 1px solid #f5c27a; background: #fff7e8; color: #633806; font-weight: 600; }
 .cash-sync-banner[hidden] { display: none; }
+
+/* Phones: the two dates share the row (each box shrinks to fit). */
+@media (max-width: 600px) {
+  .cash-heading-right, .cash-date-pill { min-width: 0; width: 100%; }
+  .cash-date-pill { grid-template-columns: minmax(0, 1fr); }
+  .cash-date-range { display: flex; width: 100%; min-width: 0; }
+  .cash-date-range input { min-width: 0 !important; flex: 1 1 0; width: auto; }
+  .cash-summary-table td.cash-empty-cell { text-align: left; }
+}

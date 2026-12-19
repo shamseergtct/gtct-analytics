@@ -393,7 +393,7 @@
     if (document.querySelector('link[href^="/top-tools.css"]')) return;
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = "/top-tools.css?v=5";
+    link.href = "/top-tools.css?v=7";
     link.addEventListener("load", scheduleFit);
     document.head.appendChild(link);
   }

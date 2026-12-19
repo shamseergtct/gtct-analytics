@@ -55,3 +55,15 @@
 .tt-fit-1 .tt-find-label { display: none; }
 .tt-find { display: inline-flex !important; align-items: center; white-space: nowrap; }
 .tt-find svg { flex: 0 0 auto; display: block; }
+
+/* Phones: the bar must never make the page wider than the screen. The title shortens with "…",
+   the Print jobs icon is left to the menu, and the page links (Sales / Orders / Prep) stay in the menu. */
+@media (max-width: 600px) {
+  .has-top-tools header.topbar { gap: 0.3rem; padding-left: 0.4rem; padding-right: 0.4rem; max-width: 100vw; box-sizing: border-box; }
+  .has-top-tools header.topbar > :first-child { flex-shrink: 1; min-width: 0; }
+  .has-top-tools header.topbar .page-nav-lead { gap: 6px; min-width: 0; }
+  .has-top-tools header.topbar .topbar-brand { min-width: 0; overflow: hidden; }
+  .has-top-tools header.topbar h1 { font-size: 1rem; overflow: hidden; text-overflow: ellipsis; }
+  .has-top-tools header.topbar .topbar-actions { flex-shrink: 0; width: auto; }
+  .has-top-tools header.topbar .tt-print { display: none !important; }
+}

@@ -246,12 +246,51 @@ function adjustMenuItemCartQty(item, delta) {
     onMenuItemTap(item);
     return;
   }
-  // "−" only lowers a quantity down to 1; removing an item is done with the bin button.
+  // "−" lowers the quantity; at 1 it removes the item (with Undo) — on a phone there is no bin in sight.
   const line = lastReducibleLine(item);
-  if (!line) return;
+  if (!line) {
+    const last = lastCartLineOf(item);
+    if (last) removeCartLineWithUndo(last);
+    return;
+  }
   line.quantity -= 1;
   renderCart();
   renderMenu();
+}
+
+/** Latest cart line of this menu item (any quantity), or null. */
+function lastCartLineOf(item) {
+  const id = item?.item_id;
+  for (let i = state.cart.length - 1; i >= 0; i -= 1) {
+    const line = state.cart[i];
+    if (line.itemId === id || line.item_id === id) return line;
+  }
+  return null;
+}
+
+/** Remove a cart line; Undo in the cart and in a toast (the cart is off-screen on a phone). */
+function removeCartLineWithUndo(line) {
+  state.cart = state.cart.filter((l) => l.lineId !== line.lineId);
+  showCartUndo(line);
+  if (state.cartFocusLineId === line.lineId) focusCartLine(null);
+  renderCart();
+  renderMenu();
+  const el = $("toast");
+  if (!el) return;
+  clearTimeout(showToast._t);
+  el.hidden = false;
+  el.classList.add("toast-action");
+  el.innerHTML = `<span>Removed ${escapeHtml(line.name)}</span> <button type="button" class="btn ghost small" id="cart-toast-undo-btn">Undo</button>`;
+  $("cart-toast-undo-btn")?.addEventListener("click", () => {
+    clearTimeout(showToast._t);
+    el.hidden = true;
+    el.textContent = "";
+    undoCartRemove();
+  });
+  showToast._t = setTimeout(() => {
+    el.hidden = true;
+    el.textContent = "";
+  }, 5000);
 }
 
 /** Latest cart line of this menu item whose quantity is above 1 (null if none). */
@@ -2590,6 +2629,7 @@ function showToast(message, opts = {}) {
   if (!el) return;
   const duration = Number(opts.duration) > 0 ? Number(opts.duration) : 1600;
   el.hidden = false;
+  el.classList.remove("toast-action");
   el.textContent = message;
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => {
@@ -2603,6 +2643,7 @@ function showSoldOutUndoToast(item) {
   clearTimeout(showToast._t);
   clearTimeout(state._soldOutUndoTimer);
   el.hidden = false;
+  el.classList.add("toast-action"); // tappable (the plain toast ignores taps)
   el.innerHTML = `<span>${escapeHtml(item.name)} sold out.</span> <button type="button" class="btn ghost small" id="soldout-undo-btn">Undo</button>`;
   const clear = () => {
     el.hidden = true;
@@ -3086,7 +3127,7 @@ function renderMenu() {
       dec.className = "mc-qty-btn";
       dec.setAttribute("aria-label", `Decrease ${item.name}`);
       dec.textContent = "−";
-      dec.disabled = !lastReducibleLine(item);
+      dec.disabled = !lastCartLineOf(item);
       dec.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -4025,6 +4066,8 @@ function moveLineToSplit(line, splitNo) {
 }
 
 function renderCart() {
+  // Phone: an empty cart has nothing to show — close the cart panel so the menu is back.
+  if (state.cartDrawerOpen && !state.cart.length) setCartDrawer(false);
   const host = $("cart-lines");
   host.innerHTML = "";
   const totals = cartTotals();
@@ -4046,7 +4089,8 @@ function renderCart() {
   const payable = customerPayableCents(tax);
   const reviewBtn = $("review-btn") || $("review-order-btn");
   if (reviewBtn) {
-    reviewBtn.textContent = state.cart.length
+    // Phone: the total is already shown above the buttons; a short label fits the button.
+    reviewBtn.textContent = state.cart.length && !isMobileSalesLayout()
       ? `Review & Send · ${formatPrice(payable)}`
       : "Review & Send";
   }
@@ -4351,6 +4395,8 @@ function openInstructions(lineId) {
       ? "Add to cart"
       : "Save changes";
   }
+  const removeBtn = $("customize-remove-btn");
+  if (removeBtn) removeBtn.hidden = Boolean(state.customizeDraft.isNew);
   // Defer showModal so the opening click cannot immediately dismiss the dialog.
   document.body.classList.add("customize-open");
   const dialog = $("instr-dialog");
@@ -10906,6 +10952,20 @@ function bindUi() {
     e.preventDefault();
     cancelCustomization();
   });
+  $("customize-remove-btn")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    const line = getEditingLine();
+    state.customizeDraft = null;
+    state.editingLineId = null;
+    closeCustomizeDialog();
+    if (!line) return;
+    removeCartLineWithUndo(line);
+    const review = $("review-dialog");
+    if (review?.open) {
+      if (!cartHasItems()) review.close();
+      else paintReview();
+    }
+  });
   $("instr-dialog")?.addEventListener("cancel", (e) => {
     e.preventDefault();
     // With the on-screen keyboard open, Esc / close requests only close the keyboard.
@@ -10973,6 +11033,11 @@ function bindUi() {
   $("mobile-cart-bar")?.addEventListener("click", () => {
     setNavMenu(false);
     if (!cartHasItems()) return;
+    // Phone: open the cart first (change quantity, remove, clear), then Review & Send from there.
+    if (isMobileSalesLayout()) {
+      setCartDrawer(true);
+      return;
+    }
     void openReview();
   });
   $("close-cart-drawer")?.addEventListener("click", () => setCartDrawer(false));

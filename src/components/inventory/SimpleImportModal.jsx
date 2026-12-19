@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { collection, doc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db } from "../../firebase";
 import { formatMoney } from "../../utils/money.js";
-import { SIMPLE_EXAMPLE, exportSimpleCsv, parseSimpleSheet, planSimpleImport } from "../../utils/inventorySimple.js";
+import { SIMPLE_EXAMPLE, exportSimpleCsv, itemsNotInSheet, parseSimpleSheet, planSimpleImport } from "../../utils/inventorySimple.js";
 import { claimItemNos, repairItemNos } from "../../utils/inventoryItemNo.js";
 
 const BATCH = 400;
@@ -20,6 +20,8 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
+  // Replace the list: items that are not in the file become inactive (kept with their history).
+  const [retireOthers, setRetireOthers] = useState(false);
   const fileRef = useRef(null);
 
   async function check(sheetText) {
@@ -32,7 +34,7 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
       // Fresh list from the database (also repairs missing / repeated Item IDs).
       const { items, fixed } = await repairItemNos(clientId, user?.uid || null);
       const { plan, errors } = planSimpleImport(parsed.rows, items);
-      setPreview({ plan, errors: [...parsed.errors, ...errors], fixed });
+      setPreview({ plan, errors: [...parsed.errors, ...errors], fixed, retire: itemsNotInSheet(parsed.rows, items) });
     } catch (e) {
       setErr(e?.message || "Could not check the sheet.");
     } finally {
@@ -61,9 +63,14 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
       // Plan again against a fresh list, so nothing changed meanwhile is overwritten blindly.
       const parsed = parseSimpleSheet(text);
       const { items } = await repairItemNos(clientId, user?.uid || null);
-      const { plan } = planSimpleImport(parsed.rows, items);
+      const { plan, errors: planErrors } = planSimpleImport(parsed.rows, items);
       const updates = plan.filter((p) => p.kind === "update");
       const news = plan.filter((p) => p.kind === "new");
+      const retire = retireOthers && !parsed.errors.length && !planErrors.length ? itemsNotInSheet(parsed.rows, items) : [];
+      if (retire.length && !window.confirm(`${retire.length} item${retire.length === 1 ? "" : "s"} not in this file will become inactive. Their history and stock are kept. Continue?`)) {
+        setBusy("");
+        return;
+      }
       const nos = news.length ? await claimItemNos(clientId, news.length, items) : [];
       const uid = user?.uid || null;
       let batch = writeBatch(db);
@@ -71,6 +78,11 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
       const flush = async () => { if (ops) { await batch.commit(); batch = writeBatch(db); ops = 0; } };
       for (const p of updates) {
         batch.update(doc(db, "inventory", p.item.id), { ...p.patch, updatedAt: serverTimestamp(), updatedBy: uid });
+        ops += 1;
+        if (ops >= BATCH) await flush();
+      }
+      for (const item of retire) {
+        batch.update(doc(db, "inventory", item.id), { isActive: false, updatedAt: serverTimestamp(), updatedBy: uid });
         ops += 1;
         if (ops >= BATCH) await flush();
       }
@@ -124,7 +136,7 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
         if (ops >= BATCH) await flush();
       }
       await flush();
-      onDone?.(`Saved: ${news.length} new, ${updates.length} updated${stocked ? `, opening stock for ${stocked}` : ""}.`);
+      onDone?.(`Saved: ${news.length} new, ${updates.length} updated${retire.length ? `, ${retire.length} made inactive` : ""}${stocked ? `, opening stock for ${stocked}` : ""}.`);
       onClose();
     } catch (e) {
       setErr(e?.message || "Not saved. Nothing or only part may have changed — check the items and try again.");
@@ -135,7 +147,10 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
 
   const plan = preview?.plan || [];
   const counts = { new: plan.filter((p) => p.kind === "new").length, update: plan.filter((p) => p.kind === "update").length, same: plan.filter((p) => p.kind === "same").length };
-  const toSave = counts.new + counts.update;
+  // Not with problems in the sheet: a row with a problem would otherwise make its item inactive.
+  const retireList = retireOthers && preview && !preview.errors.length ? preview.retire || [] : [];
+  const retireStock = retireList.filter((x) => Number(x.currentStock) > 0).length;
+  const toSave = counts.new + counts.update + retireList.length;
   const btn = "rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-50";
 
   return (
@@ -177,14 +192,35 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
             </div>
           </div>
 
+          <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-sm text-slate-200">
+            <input type="checkbox" className="mt-1" checked={retireOthers} onChange={(e) => setRetireOthers(e.target.checked)} disabled={Boolean(busy)} />
+            <span>
+              Replace the list: make all items that are <b>not in this file</b> inactive
+              <span className="block text-xs text-slate-400">They are not deleted — their history, stock and links stay. Use this to change to a new item list.</span>
+            </span>
+          </label>
+
           {preview ? (
             <div className="rounded-lg border border-slate-800 bg-slate-900/50 text-sm">
               <div className="flex flex-wrap gap-3 border-b border-slate-800 px-3 py-2 text-slate-300">
                 <span>New: <b className="text-emerald-300">{counts.new}</b></span>
                 <span>Update: <b className="text-sky-300">{counts.update}</b></span>
                 <span>No change: <b className="text-slate-400">{counts.same}</b></span>
+                {retireList.length ? <span>Made inactive: <b className="text-rose-300">{retireList.length}</b></span> : null}
                 {preview.errors.length ? <span>Problems: <b className="text-amber-300">{preview.errors.length}</b> (not saved)</span> : null}
               </div>
+              {retireOthers && preview.errors.length ? (
+                <p className="border-b border-slate-800 px-3 py-2 text-xs text-amber-200">Fix the problems first — no item is made inactive while the file has problems.</p>
+              ) : null}
+              {retireList.length ? (
+                <details className="border-b border-slate-800 px-3 py-2 text-xs text-slate-300">
+                  <summary className="cursor-pointer text-rose-200">
+                    {retireList.length} item{retireList.length === 1 ? "" : "s"} not in this file will become inactive
+                    {retireStock ? ` · ${retireStock} still ${retireStock === 1 ? "has" : "have"} stock` : ""} — see the list
+                  </summary>
+                  <p className="mt-1 max-h-32 overflow-auto">{retireList.map((x) => [x.itemCode, x.itemName].filter(Boolean).join(" · ")).join(" · ")}</p>
+                </details>
+              ) : null}
               {preview.fixed?.length ? (
                 <p className="border-b border-slate-800 px-3 py-2 text-xs text-sky-200">
                   Item ID fixed: {preview.fixed.map((f) => `${f.itemName || f.itemCode} ${f.from != null ? `${f.from} → ` : "→ "}${f.to}`).join(", ")}
@@ -213,7 +249,7 @@ export default function SimpleImportModal({ clientId, shopName, user, displayNam
                     {p.stockNote ? <div className="text-xs text-amber-300/90">{p.stockNote}</div> : null}
                   </li>
                 ))}
-                {!counts.new && !counts.update ? <li className="px-3 py-2 text-slate-400">Nothing to change.</li> : null}
+                {!toSave ? <li className="px-3 py-2 text-slate-400">Nothing to change.</li> : null}
               </ul>
               {plan.some((p) => p.kind === "same" && p.stockNote) ? (
                 <p className="border-t border-slate-800 px-3 py-2 text-xs text-amber-300/90">
