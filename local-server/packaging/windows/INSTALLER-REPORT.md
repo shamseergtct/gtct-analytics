@@ -7,9 +7,16 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.47.exe` after build (from `dd4df95`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.48.exe` after build (from `5190823`).
 
 Includes:
+- Phone: remove an item from the order ("−" at 1 with Undo, cart with bin and Clear, Remove in Edit)
+- Phone: Reports, Rider Cash and the top bar fit the screen
+- Closing / opening count: the Locker is not counted every time (worked out from transfers; can still be entered)
+- Transfer: reserve bank accounts in From and To
+- Quick payout: a purchase needs the bill photo and the supplier; salary needs the staff member and month
+- Payouts list with dates; payouts can be edited while the shift is open; office alerts can be hidden
+- Transfer from any account to any account
 - Money → Pay out: pay supplier dues (list from the office), staff salary or advance, fixed bills
 - Fixed bills (rent, electricity…) with a reminder when one is due
 - Pay a supplier not on the office's list (office adds it to Parties)
