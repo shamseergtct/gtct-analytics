@@ -140,6 +140,7 @@ export default function Clients() {
       tax: { ...defaults.tax, ...(c.tax || {}) },
       discount: { ...defaults.discount, ...(c.discount || {}) },
       purchaseTax: { type: "NONE", rate: 0, regNo: "", gstSplit: true, ...(c.purchaseTax || {}) },
+      moneyEntry: c.moneyEntry === "WEB" ? "WEB" : "POS",
     };
 
     // ✅ ensure invoice year is present
@@ -210,6 +211,7 @@ export default function Clients() {
       },
 
       // VAT / GST on supplier bills (Purchase bill: rates without tax, tax kept apart).
+      moneyEntry: form.moneyEntry === "WEB" ? "WEB" : "POS",
       purchaseTax: {
         type: ["VAT", "GST"].includes(form.purchaseTax?.type) ? form.purchaseTax.type : "NONE",
         rate: Math.max(0, Math.min(100, Number(form.purchaseTax?.rate ?? 0) || 0)),
@@ -535,6 +537,19 @@ export default function Clients() {
                     . Math rounds to this precision everywhere.
                   </p>
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 p-3">
+                <div className="text-sm text-slate-300">How the shop sends its day</div>
+                <select
+                  className="mt-2 h-[42px] w-full rounded-xl bg-slate-900 border border-slate-800 px-3 text-sm text-slate-100"
+                  aria-label="How the shop sends its day"
+                  value={form.moneyEntry === "WEB" ? "WEB" : "POS"}
+                  onChange={(e) => setForm({ ...form, moneyEntry: e.target.value })}
+                >
+                  <option value="POS">GTCT POS (the POS sends the day)</option>
+                  <option value="WEB">Basic package — Shop page (Z-report, money, orders entered here)</option>
+                </select>
               </div>
 
               <div className="rounded-xl border border-slate-800 p-3">

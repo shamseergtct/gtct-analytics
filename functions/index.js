@@ -1640,8 +1640,160 @@ exports.restaurantPosOfficeSendDay = onCall({ region: "asia-south1" }, async (re
     duesNote = "Supplier dues were not updated.";
     console.warn("restaurantPosOfficeSendDay dues failed", clientId, err?.message || err);
   }
+  // Shop page (Basic shops, no GTCT POS) shows "Office checked" from the day summary.
+  try {
+    const sumRef = db.collection("pos_day_summaries").doc(`${clientId}_${date}`);
+    if ((await sumRef.get()).exists) await sumRef.set({ officeCheckedAt: Date.now() }, { merge: true });
+  } catch (err) {
+    console.warn("officeCheckedAt not saved", clientId, date, err?.message || err);
+  }
   const snap = await ref.get();
   return { ok: true, version: Number(snap.data()?.d?.[date] || 0), sentAt: Date.now(), duesNote };
+});
+
+/** Banks of a shop day: card sales from the Z-report, plus banks used only by payouts / transfers (0 sales), like the POS. */
+function shopDayBanks(z, payouts, transfers) {
+  const out = new Map();
+  for (const b of z.banks || []) {
+    const c = Math.round(Number(b.cents) || 0);
+    if (c > 0) out.set(b.accountId, { accountId: b.accountId, label: String(b.label || ""), cents: (out.get(b.accountId)?.cents || 0) + c });
+  }
+  const used = (id, label) => { if (id && !out.has(id)) out.set(id, { accountId: id, label: String(label || ""), cents: 0 }); };
+  for (const p of payouts) if (p.status === "ACTIVE") for (const x of p.parts || []) if (x.account === "BANK") used(x.bankAccountId, x.bankName);
+  for (const t of transfers) if (t.status === "ACTIVE") for (const side of [t.from, t.to]) if (side?.account === "BANK") used(side.bankAccountId, side.label);
+  return [...out.values()];
+}
+
+/**
+ * Shop page (Basic package, no GTCT POS): close a shop day.
+ * Builds the same day summary a GTCT POS sends (pos_day_summaries, amounts in minor units) from
+ * shop_days / shop_payouts / shop_transfers, so the office's Z-Report day card (Fill from POS,
+ * payouts, transfers, counts, Day checked) works unchanged. Links each bank account and credit
+ * customer to itself (pos_party_links). Shop admin, admin, super admin, or staff with shopMoney.
+ */
+exports.shopCloseDay = onCall({ region: "asia-south1" }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "You must be logged in.");
+  const clientId = String(request.data?.clientId || "").trim();
+  const date = String(request.data?.businessDate || "");
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(clientId) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new HttpsError("invalid-argument", "Shop and business date are required.");
+  }
+  const uid = request.auth.uid;
+  const user = (await db.collection("users").doc(uid).get()).data() || {};
+  const role = String(user.role || "");
+  const shops = Array.isArray(user.assignedShops) ? user.assignedShops : [];
+  const allowed = user.isActive !== false && (role === "super_admin"
+    || (["admin", "shop_admin"].includes(role) && shops.includes(clientId))
+    || (role === "staff" && shops.includes(clientId) && user.shopMoney === true));
+  if (!allowed) throw new HttpsError("permission-denied", "You cannot close this shop's day.");
+
+  const dayRef = db.collection("shop_days").doc(`${clientId}_${date}`);
+  const daySnap = await dayRef.get();
+  if (!daySnap.exists) throw new HttpsError("not-found", "This day was not opened.");
+  const day = daySnap.data() || {};
+  if (!day.z || !(Number(day.z.totalCents) >= 0) || !day.z.docId) throw new HttpsError("failed-precondition", "Enter the Z-report (with its photo) first.");
+  if (!day.closing?.lines?.length) throw new HttpsError("failed-precondition", "Do the closing count first.");
+  const client = (await db.collection("clients").doc(clientId).get()).data() || {};
+  // Only Basic shops: a GTCT POS shop's day comes from the POS and must never be replaced from here.
+  if (client.moneyEntry !== "WEB") throw new HttpsError("failed-precondition", "This shop sends its day from the GTCT POS.");
+  const [paySnap, trSnap] = await Promise.all([
+    db.collection("shop_payouts").where("clientId", "==", clientId).where("businessDate", "==", date).get(),
+    db.collection("shop_transfers").where("clientId", "==", clientId).where("businessDate", "==", date).get(),
+  ]);
+  const payouts = paySnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.no || 0) - (b.no || 0));
+  const transfers = trSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.no || 0) - (b.no || 0));
+  const z = day.z;
+  const cents = (v) => Math.round(Number(v) || 0);
+  const keyOf = (side) => (side.account === "BANK" ? `BANK:${side.bankAccountId}` : side.account);
+  // Movements per account key (payouts out, transfers in / out, Z-report sales in).
+  const move = { DRAWER: cents(z.cashCents) };
+  for (const b of z.banks || []) move[`BANK:${b.accountId}`] = (move[`BANK:${b.accountId}`] || 0) + cents(b.cents);
+  let payCash = 0;
+  for (const p of payouts) {
+    if (p.status !== "ACTIVE") continue;
+    for (const x of p.parts || []) {
+      const k = x.account === "CASH" ? "DRAWER" : x.account === "PETTY" ? "PETTY" : `BANK:${x.bankAccountId}`;
+      move[k] = (move[k] || 0) - cents(x.cents);
+      if (x.account === "CASH") payCash += cents(x.cents);
+    }
+  }
+  let trDrawer = 0;
+  for (const t of transfers) {
+    if (t.status !== "ACTIVE") continue;
+    move[keyOf(t.from)] = (move[keyOf(t.from)] || 0) - cents(t.cents);
+    move[keyOf(t.to)] = (move[keyOf(t.to)] || 0) + cents(t.cents);
+    if (t.from.account === "DRAWER") trDrawer -= cents(t.cents);
+    if (t.to.account === "DRAWER") trDrawer += cents(t.cents);
+  }
+  const openLines = day.opening?.lines || [];
+  let closeLines = day.closing?.lines || [];
+  let expected = null;
+  if (openLines.length) {
+    expected = {};
+    const keys = new Set([...openLines.map((l) => l.key), ...closeLines.map((l) => l.key)]);
+    const openBy = new Map(openLines.map((l) => [l.key, cents(l.cents)]));
+    for (const k of keys) expected[k] = (openBy.get(k) || 0) + (move[k] || 0);
+  }
+  // Locker is not counted every time: when it was not entered, the closing locker is worked out (opening + transfers), as on the POS.
+  if (!closeLines.some((l) => l.key === "LOCKER")) {
+    const openLocker = openLines.find((l) => l.key === "LOCKER");
+    const worked = (openLocker ? cents(openLocker.cents) : 0) + (move.LOCKER || 0);
+    closeLines = [...closeLines, { key: "LOCKER", label: openLocker?.label || "Locker", cents: worked, lastCloseCents: null, note: "Not counted (worked out)" }];
+    if (expected) expected.LOCKER = worked;
+  }
+  const bankCents = (z.banks || []).reduce((n, b) => n + cents(b.cents), 0);
+  const creditCents = (z.credit || []).reduce((n, c) => n + cents(c.cents), 0);
+  const total = cents(z.totalCents);
+  const cashInHand = { billsCents: cents(z.cashCents), creditCollectedCents: 0, advanceInCents: 0, advanceOutCents: 0, riderBankCents: 0,
+    payoutsCents: payCash, officeCents: 0, transfersCents: trDrawer, totalCents: cents(z.cashCents) - payCash + trDrawer };
+  const countOf = (c, kind) => (c ? { countId: `${dayRef.id}:${kind}`, shiftId: dayRef.id, businessDate: date, kind, source: c.source || "ADMIN",
+    note: String(c.note || ""), countedBy: String(c.countedBy || ""), at: c.at || null,
+    lines: (c.lines || []).map((l) => ({ key: l.key, label: l.label, cents: cents(l.cents), lastCloseCents: l.lastCloseCents == null ? null : cents(l.lastCloseCents), note: String(l.note || "") })) } : null);
+  const summary = {
+    v: 1, source: "WEB", businessDate: date, generatedAt: new Date().toISOString(),
+    shopName: String(client.name || ""), currency: String(client.currency || ""), currencyDecimals: Number(client.currencyDecimals ?? 3),
+    orderCount: cents(z.billCount), goodsCents: total + cents(z.discountCents), discountCents: cents(z.discountCents), taxCents: 0, deliveryCents: 0,
+    totalCents: total, grossSalesCents: total, creditSalesCents: creditCents, netSalesCents: total - creditCents,
+    cashCents: cents(z.cashCents), bankCents, advanceUsedCents: 0, outstandingCents: 0,
+    banks: shopDayBanks(z, payouts, transfers).map((b) => ({ accountId: b.accountId, label: b.label, billsCents: b.cents,
+      riderCents: 0, receiptsCents: 0, advanceCents: 0, totalCents: b.cents })),
+    creditCustomers: (z.credit || []).filter((c) => cents(c.cents) > 0).map((c) => ({ posCustomerId: c.partyId, customerCode: String(c.code || ""), name: String(c.name || ""), cents: cents(c.cents) })),
+    advanceUsed: [], money: [],
+    transfers: transfers.map((t) => ({ id: `TR:${t.id}`, no: t.no, type: t.type, ...(Array.isArray(t.legs) ? { legs: t.legs } : {}),
+      from: t.from, to: t.to, cents: cents(t.cents), note: String(t.note || ""), posDocId: t.posDocId || "", status: t.status,
+      cancelReason: String(t.cancelReason || ""), by: String(t.createdByName || ""), createdAt: t.createdAtMs ? new Date(t.createdAtMs).toISOString() : "" })),
+    counts: [{ shiftId: dayRef.id, status: "CLOSED", openedAt: day.openedAtMs ? new Date(day.openedAtMs).toISOString() : null,
+      closedAt: new Date().toISOString(), open: countOf(day.opening, "OPEN"), close: countOf({ ...day.closing, lines: closeLines }, "CLOSE"), expected }],
+    payouts: payouts.map((p) => ({ id: `PO:${p.id}`, no: p.no, kind: p.kind, totalCents: cents(p.totalCents),
+      parts: (p.parts || []).map((x) => ({ account: x.account, bankAccountId: x.bankAccountId || "", bankName: String(x.bankName || ""), cents: cents(x.cents) })),
+      note: String(p.note || ""), posDocId: p.posDocId || "", detailsStatus: "NEEDS_DETAILS", status: p.status, cancelReason: String(p.cancelReason || ""),
+      by: String(p.createdByName || ""), createdAt: p.createdAtMs ? new Date(p.createdAtMs).toISOString() : "",
+      ...(p.payTo ? { payTo: p.payTo, payMonth: String(p.payMonth || "") } : {}), ...(p.billNo ? { billNo: String(p.billNo) } : {}) })),
+    creditCollected: null, advance: null, cashInHand, byOrderType: [], voids: { count: 0, cents: 0 },
+    zReport: { docId: z.docId, by: String(z.by || ""), at: z.at || null },
+  };
+  // Each bank account and credit customer is linked to itself (same ids as in Analytics).
+  const links = [];
+  for (const b of summary.banks) links.push({ id: `${clientId}_bank:${b.accountId}`, posCustomerId: `bank:${b.accountId}`, partyId: b.accountId, partyName: b.label });
+  for (const p of payouts) for (const x of p.parts || []) if (x.account === "BANK" && x.bankAccountId) links.push({ id: `${clientId}_bank:${x.bankAccountId}`, posCustomerId: `bank:${x.bankAccountId}`, partyId: x.bankAccountId, partyName: String(x.bankName || "") });
+  for (const t of transfers) for (const side of [t.from, t.to]) if (side?.account === "BANK" && side.bankAccountId) links.push({ id: `${clientId}_bank:${side.bankAccountId}`, posCustomerId: `bank:${side.bankAccountId}`, partyId: side.bankAccountId, partyName: String(side.label || "") });
+  for (const c of summary.creditCustomers) links.push({ id: `${clientId}_${c.posCustomerId}`, posCustomerId: c.posCustomerId, partyId: c.posCustomerId, partyName: c.name });
+  const batch = db.batch();
+  const seen = new Set();
+  for (const l of links) {
+    if (seen.has(l.id)) continue;
+    seen.add(l.id);
+    batch.set(db.collection("pos_party_links").doc(l.id), { clientId, posCustomerId: l.posCustomerId, partyId: l.partyId, partyName: l.partyName, auto: "shop" }, { merge: true });
+  }
+  batch.set(db.collection(POS_DAY_SUMMARIES).doc(`${clientId}_${date}`), {
+    clientId, businessDate: date, summary, filePath: "", source: "WEB", receivedAt: Date.now(), sendCount: admin.firestore.FieldValue.increment(1),
+  }, { merge: true });
+  batch.set(db.collection("shop_money_state").doc(clientId), {
+    lastClose: { businessDate: date, lines: closeLines.map((l) => ({ key: l.key, label: l.label, cents: cents(l.cents) })) }, updatedAt: Date.now(),
+  }, { merge: true });
+  batch.update(dayRef, { "closing.lines": closeLines, status: "CLOSED", closedAtMs: Date.now(), closedBy: uid, closedByName: String(user.displayName || user.name || "").slice(0, 80) });
+  await batch.commit();
+  return { ok: true, expected, payouts: payouts.length, transfers: transfers.length };
 });
 
 /**

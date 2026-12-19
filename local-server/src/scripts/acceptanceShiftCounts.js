@@ -41,7 +41,8 @@ try {
   // Form: Admin only; CLOSE is blind.
   let r=await api('GET','/v1/shift-counts/form?kind=CLOSE',cashier); must(r.status===403,'cashier refused');
   r=await api('GET','/v1/shift-counts/form?kind=CLOSE',admin);
-  must(r.status===200 && r.json.accounts.map(a=>a.key).join()===['DRAWER','LOCKER','PETTY',`BANK:${bank}`,`BANK:${res}`].join(),'accounts '+JSON.stringify(r.json.accounts));
+  must(r.status===200 && r.json.accounts.map(a=>a.key).join()===['DRAWER','PETTY',`BANK:${bank}`,`BANK:${res}`].join(),'accounts (no locker) '+JSON.stringify(r.json.accounts));
+  must(r.json.locker?.key==='LOCKER' && r.json.locker.optional===true,'locker optional');
   must(!JSON.stringify(r.json).match(/expected|lastClose/i),'close form shows nothing expected');
   pass('close-form-admin-and-blind');
 
@@ -50,21 +51,25 @@ try {
   must(r.status===200,'opening saved '+JSON.stringify(r.json));
   await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'EXPENSE',totalCents:700,parts:[{account:'CASH',amountCents:500},{account:'BANK',bankAccountId:bank,amountCents:200}]});
   await api('POST','/v1/payouts',admin,{submissionId:sub('q'),kind:'OTHER',totalCents:100,parts:[{account:'PETTY',amountCents:100}]});
+  const tr=(from,to,cents)=>api('POST','/v1/transfers',admin,{submissionId:sub('t'),from:{account:from},to:{account:to},amountCents:cents});
+  must((await tr('DRAWER','LOCKER',3000)).status===201,'drawer to locker');
 
   // Closing count: every account needed.
   r=await api('POST','/v1/shift-counts',admin,{kind:'CLOSE',lines:[{key:'DRAWER',cents:1}]});
   must(r.status===400 && r.json.code==='MISSING_ACCOUNT','all accounts needed');
-  const close=[{key:'DRAWER',cents:5000+o.total_cents-500-200},{key:'LOCKER',cents:20000},{key:'PETTY',cents:900},{key:`BANK:${bank}`,cents:99800},{key:`BANK:${res}`,cents:300000}];
+  const close=[{key:'DRAWER',cents:5000+o.total_cents-500-3000-200},{key:'PETTY',cents:900},{key:`BANK:${bank}`,cents:99800},{key:`BANK:${res}`,cents:300000}];
   r=await api('POST','/v1/shift-counts',admin,{kind:'CLOSE',note:'BD 2 to rider',lines:close});
   must(r.status===200 && r.json.count.kind==='CLOSE','close saved');
+  const lk=r.json.count.lines.find(l=>l.key==='LOCKER');
+  must(lk && lk.cents===23000 && lk.note==='Not counted (worked out)','locker worked out: 200 + 30 in '+JSON.stringify(lk));
   pass('closing-count-saved');
 
   // Expected per account (Analytics only): opening + the shift's movements.
   const sum=buildDaySummary(shop,day1);
   const c=sum.counts.find(x=>x.shiftId===shift.shiftId);
   must(c && c.close && c.open,'counts in day summary');
-  must(c.expected.DRAWER===5000+o.total_cents-500,`drawer expected ${c.expected.DRAWER}`);
-  must(c.expected.PETTY===900 && c.expected.LOCKER===20000,'petty / locker expected');
+  must(c.expected.DRAWER===5000+o.total_cents-500-3000,`drawer expected ${c.expected.DRAWER}`);
+  must(c.expected.PETTY===900 && c.expected.LOCKER===23000 && c.close.lines.find(l=>l.key==='LOCKER').cents===23000,'petty / locker expected');
   must(c.expected[`BANK:${bank}`]===99800 && c.expected[`BANK:${res}`]===300000,'bank expected');
   const diff=c.close.lines.find(l=>l.key==='DRAWER').cents-c.expected.DRAWER;
   must(diff===-200 && c.close.note==='BD 2 to rider','drawer short 2.00 visible to Analytics');
@@ -79,6 +84,8 @@ try {
   const auto=db.prepare(`SELECT source FROM shift_counts WHERE shift_id = ? AND kind = 'OPEN'`).get(s2);
   const drawer2=db.prepare(`SELECT l.amount_cents, l.last_close_cents FROM shift_count_lines l JOIN shift_counts c ON c.count_id = l.count_id WHERE c.shift_id = ? AND c.kind='OPEN' AND l.account_key='DRAWER'`).get(s2);
   must(auto?.source==='AUTO' && drawer2.amount_cents===close[0].cents && drawer2.last_close_cents===close[0].cents,'auto opening from last close');
+  const lk2=db.prepare(`SELECT l.amount_cents FROM shift_count_lines l JOIN shift_counts c ON c.count_id = l.count_id WHERE c.shift_id = ? AND c.kind='OPEN' AND l.account_key='LOCKER'`).get(s2);
+  must(lk2?.amount_cents===23000,'next opening locker '+JSON.stringify(lk2));
   pass('cashier-open-copies-last-close');
 
   // Admin opening screen: filled from the last close; a change needs a note.
@@ -96,6 +103,20 @@ try {
   const s2sum=buildDaySummary(shop,day2).counts.find(x=>x.shiftId===s2);
   must(s2sum.open.lines.find(l=>l.key==='DRAWER').lastCloseCents-s2sum.open.lines.find(l=>l.key==='DRAWER').cents===200,'opening difference for Analytics');
   pass('admin-opening-change-needs-note');
+
+  // Locker not counted: a transfer after the closing count still shows in the report.
+  const close2=close.map(l=>({...l})); close2[0].cents=open2[0].cents;
+  r=await api('POST','/v1/shift-counts',admin,{kind:'CLOSE',lines:close2});
+  must(r.status===200 && r.json.count.lines.find(l=>l.key==='LOCKER').cents===23000,'day 2 close locker');
+  must((await tr('LOCKER','DRAWER',1000)).status===201,'locker to drawer after the count');
+  let d2=buildDaySummary(shop,day2).counts.find(x=>x.shiftId===s2);
+  must(d2.close.lines.find(l=>l.key==='LOCKER').cents===22000 && d2.expected.LOCKER===22000,'locker follows later transfer '+JSON.stringify(d2.close.lines));
+  // Counted once in a while: the entered amount is kept.
+  r=await api('POST','/v1/shift-counts',admin,{kind:'CLOSE',lines:[...close2,{key:'LOCKER',cents:21500,note:'counted'}]});
+  must(r.status===200 && r.json.count.lines.find(l=>l.key==='LOCKER').cents===21500,'counted locker kept');
+  d2=buildDaySummary(shop,day2).counts.find(x=>x.shiftId===s2);
+  must(d2.close.lines.find(l=>l.key==='LOCKER').cents===21500 && d2.expected.LOCKER===22000,'counted locker vs expected for Analytics');
+  pass('locker-worked-out-or-counted');
   console.log(`\n${passed} passed`);
 } catch (e) { console.error('FAIL', e.stack||e); process.exitCode=1; }
 finally { server?.close(); }

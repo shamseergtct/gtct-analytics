@@ -39,7 +39,7 @@ try {
   // Opening: drawer 50.00, locker 200.00, petty 10.00, Benefit 1000.00, NBB 3000.00
   const form = (await api('GET', '/v1/shift-counts/form?kind=OPEN', admin)).json;
   const openAmt = { DRAWER: 5000, LOCKER: 20000, PETTY: 1000, [`BANK:${bank}`]: 100000, [`BANK:${reserve}`]: 300000 };
-  await api('POST', '/v1/shift-counts', admin, { kind: 'OPEN', lines: form.accounts.map((a) => ({ key: a.key, cents: openAmt[a.key] })) });
+  await api('POST', '/v1/shift-counts', admin, { kind: 'OPEN', lines: [...form.accounts, ...(form.locker ? [form.locker] : [])].map((a) => ({ key: a.key, cents: openAmt[a.key] })) });
   const before = getShopReports(shop, {});
   const T = (from, to, cents, extra = {}) => api('POST', '/v1/transfers', admin, { submissionId: sid('t'), from, to, amountCents: cents, ...extra });
 

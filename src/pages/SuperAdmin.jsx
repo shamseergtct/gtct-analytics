@@ -643,6 +643,7 @@ export default function SuperAdmin() {
       role: u?.role || "admin",
       isActive: u?.isActive === false ? false : true,
       assignedShops: Array.isArray(u?.assignedShops) ? u.assignedShops : [],
+      shopMoney: u?.shopMoney === true,
     });
 
     setEditShopSearch("");
@@ -700,6 +701,8 @@ export default function SuperAdmin() {
         role: editForm.role, // admin | shop_admin | partner | staff | super_admin
         isActive: editForm.isActive,
         assignedShops: editForm.assignedShops,
+        // Shop page (Basic shops): staff allowed to enter the shop's money (payouts, transfers, counts, Z-report).
+        shopMoney: editForm.role === "staff" && editForm.shopMoney === true,
         updatedAt: Date.now(),
         updatedBy: user?.uid || null,
       });
@@ -1565,6 +1568,17 @@ export default function SuperAdmin() {
                   </span>
                 </div>
               </div>
+
+              {editForm.role === "staff" ? (
+                <label className="flex items-center gap-2 text-sm text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={editForm.shopMoney === true}
+                    onChange={(e) => setEditForm((prev) => ({ ...prev, shopMoney: e.target.checked }))}
+                  />
+                  Shop page — Basic shop: enters the day (Z-report, payouts, transfers, counts) · GTCT POS shop: sees the day the POS sent · both: purchase orders
+                </label>
+              ) : null}
 
               <div className="flex justify-end gap-2 pt-1">
                 <button

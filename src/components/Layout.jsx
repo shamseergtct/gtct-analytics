@@ -36,6 +36,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Inbox,
+  Store,
 } from "lucide-react";
 import { countWaiting, isOfficeRole, markDoc } from "../utils/clientDocs.js";
 import FloatingBill from "./FloatingBill.jsx";
@@ -54,7 +55,7 @@ function readSidebarOpen() {
 }
 
 export default function Layout() {
-  const { user, role, isSuperAdmin, logout, displayName } = useAuth();
+  const { user, role, isSuperAdmin, logout, displayName, profile } = useAuth();
 
   const { clients, activeClientId, activeClientData, setActiveClient, loadingClients } =
     useClient();
@@ -160,6 +161,8 @@ export default function Layout() {
   const baseNavItems = useMemo(
     () => [
       { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+      // Basic package shops (no GTCT POS): the shop's day — Z-report, money, orders.
+      ...(activeClientData?.moneyEntry === "WEB" ? [{ to: "/shop", label: "Shop", icon: Store }] : []),
       { to: "/clients", label: "Clients", icon: Users },
       { to: "/sales", label: "Sales", icon: ShoppingCart },
       { to: "/restaurant-sales", label: "Restaurant Sales", icon: ShoppingCart },
@@ -183,7 +186,7 @@ export default function Layout() {
       { to: "/party-reports", label: "Party Reports", icon: BarChart3 },
       { to: "/help", label: "Help", icon: CircleHelp },
     ],
-    [activeClientData?.shop_type]
+    [activeClientData?.shop_type, activeClientData?.moneyEntry]
   );
 
   const navItems = useMemo(() => {
@@ -202,9 +205,13 @@ export default function Layout() {
 
     if (isStaff) {
       return [
+        // Chosen staff: Basic shop = enter the day; GTCT POS shop = see the day the POS sent, and orders.
+        ...(profile?.shopMoney === true ? [{ to: "/shop", label: "Shop", icon: Store }] : []),
         { to: "/restaurant-sales", label: "Restaurant Sales", icon: ShoppingCart },
         // Restaurant shops: staff fill the Z-report from the POS and link customers / banks (saving stays with shop admin).
-        ...(activeClientData?.shop_type === "restaurant" ? [{ to: "/shift-close", label: "Z-Report", icon: Clock3 }] : []),
+        // Basic shops: staff enter the Z-report on the Shop page (simple steps), not here.
+        // Staff with the Shop page use it instead of the full Z-Report page.
+        ...(activeClientData?.shop_type === "restaurant" && activeClientData?.moneyEntry !== "WEB" && profile?.shopMoney !== true ? [{ to: "/shift-close", label: "Z-Report", icon: Clock3 }] : []),
         { to: "/staff-inventory", label: "Staff Inventory", icon: Package },
         { to: "/documents", label: "Documents", icon: Inbox },
         { to: "/help", label: "Help", icon: CircleHelp },
@@ -234,7 +241,7 @@ export default function Layout() {
       items.unshift({ to: "/superadmin", label: "Super Admin", icon: Shield });
     }
     return items;
-  }, [baseNavItems, role, isPartner, isStaff, activeClientData?.shop_type]);
+  }, [baseNavItems, role, isPartner, isStaff, activeClientData?.shop_type, activeClientData?.moneyEntry, profile?.shopMoney]);
 
   const noAccessibleShops = !isSuperAdmin && !loadingClients && clients.length === 0;
 

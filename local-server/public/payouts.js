@@ -372,7 +372,9 @@ export async function openMoney(opts) {
   // ---- Transfer between the shop's own accounts ----
   // Any account to any other (Locker ↔ Bank / Petty go to the office as two steps through the drawer).
   async function showTransfer() {
-    const bankRes = await api("/v1/bank-accounts");
+    // All active banks, operational and reserve (from and to). The plain list has only operational banks.
+    let bankRes = await api("/v1/bank-accounts?manage=1");
+    if (!bankRes.ok) bankRes = await api("/v1/bank-accounts");
     const banks = (bankRes.ok ? bankRes.json?.accounts || [] : []).filter((a) => a.isActive);
     const accounts = [["DRAWER|", "Drawer cash", "Cash"], ["LOCKER|", "Locker", "Cash"], ["PETTY|", "Petty cash", "Cash"],
       ...banks.map((b) => [`BANK|${b.accountId}`, b.displayName, b.accountType === "RESERVE" ? "Bank · Reserve" : "Bank · Operational"])];

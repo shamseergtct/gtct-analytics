@@ -29,6 +29,7 @@ const CSS = `
 .sc-row.changed .sc-amt{border:2px solid #c77700}
 .sc-why{height:40px;border-radius:10px;border:1px solid #e0b26b;padding:0 12px;font:inherit;font-size:.9rem}
 .sc-note{height:44px;border-radius:12px;border:1px solid #c9d3df;padding:0 12px;font:inherit}
+.sc-link{align-self:flex-start;border:0;background:none;padding:2px 0;color:#1d4580;font:inherit;font-size:.85rem;text-decoration:underline;cursor:pointer}
 .sc-hint{margin:0;font-size:.85rem;color:#4f5d70;background:#f5f7fa;border-radius:10px;padding:9px 12px}
 .sc-err{margin:0;color:#b42318;font-weight:600;font-size:.88rem}
 .sc-actions{display:flex;gap:10px}
@@ -96,11 +97,35 @@ export async function openCountDialog({ api, money, kind, action }) {
 
     const rows = [];
     let group = "";
+    // Locker: not counted every time (worked out from transfers). A small link opens it when it was counted.
+    let lockerShown = false;
+    const addLocker = () => {
+      if (lockerShown || !form.locker) return;
+      lockerShown = true;
+      const savedL = savedBy.get("LOCKER");
+      const counted = savedL && savedL.note !== "Not counted (worked out)" && (!isOpen || savedL.cents !== form.locker.lastCloseCents || savedL.note);
+      const link = el("button", "sc-link", isOpen
+        ? `Locker${form.locker.lastCloseCents != null ? ` ${money.format(form.locker.lastCloseCents)}` : ""} · not counted — counted it? Enter`
+        : "Locker is not counted — counted it today? Enter");
+      link.type = "button";
+      body.append(link);
+      const r = addRow(form.locker);
+      r.optional = true;
+      r.on = Boolean(counted);
+      r.row.style.display = r.on ? "" : "none"; // .sc-row is display:flex, so "hidden" alone would not hide it
+      link.hidden = r.on;
+      link.addEventListener("click", () => { r.on = true; r.row.style.display = ""; link.hidden = true; r.inp.focus(); paint(); });
+    };
     for (const a of form.accounts) {
       if (a.group !== group) {
+        if (group === "CASH") addLocker();
         group = a.group;
         body.append(el("p", "sc-group", group === "CASH" ? "CASH" : isOpen ? "BANK" : "BANK (FROM THE BANK APP)"));
       }
+      addRow(a);
+    }
+    addLocker();
+    function addRow(a) {
       const row = el("div", "sc-row");
       const line = el("div", "sc-line");
       const lab = el("label", "", a.label);
@@ -130,6 +155,7 @@ export async function openCountDialog({ api, money, kind, action }) {
       rows.push(r);
       inp.addEventListener("input", paint);
       why.addEventListener("input", paint);
+      return r;
     }
     const noteLab = el("label", "sc-group", "NOTE (OPTIONAL)");
     noteLab.htmlFor = "sc-note";
@@ -153,6 +179,7 @@ export async function openCountDialog({ api, money, kind, action }) {
       let changed = 0;
       let ok = true;
       for (const r of rows) {
+        if (r.optional && !r.on) continue;
         const c = cents(r.inp.value);
         if (!Number.isFinite(c) || c < 0) ok = false;
         if (isOpen) {
@@ -174,7 +201,7 @@ export async function openCountDialog({ api, money, kind, action }) {
       err.hidden = true;
       const r = await api("/v1/shift-counts", {
         method: "POST",
-        body: JSON.stringify({ kind, note: note.value, lines: rows.map((x) => ({ key: x.a.key, cents: cents(x.inp.value), note: x.why.hidden ? "" : x.why.value })) }),
+        body: JSON.stringify({ kind, note: note.value, lines: rows.filter((x) => !x.optional || x.on).map((x) => ({ key: x.a.key, cents: cents(x.inp.value), note: x.why.hidden ? "" : x.why.value })) }),
       });
       if (!r.ok) {
         err.textContent = r.json?.error || "Not saved. Try again.";

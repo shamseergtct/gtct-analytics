@@ -121,14 +121,20 @@ function emptyForm(businessDate) {
   };
 }
 
-export default function PurchaseOrders() {
-  const { user, displayName, isSuperAdmin } = useAuth();
+/**
+ * embedded: shown inside the Shop page (Basic shops). Staff there can make, send and receive orders;
+ * the supplier bill is entered by the office (shop admin / admin / super admin).
+ * businessDate: the Shop page's day (default date for new orders).
+ */
+export default function PurchaseOrders({ embedded = false, businessDate = "" } = {}) {
+  const { user, displayName, isSuperAdmin, canManageShopOps } = useAuth();
   const { activeClientId, activeClientData } = useClient();
   const { activeShift } = useShift();
+  const canBill = canManageShopOps !== false;
   const [searchParams, setSearchParams] = useSearchParams();
 
   const clientId = String(activeClientId || "").trim();
-  const defaultDate = activeShift?.businessDate || todayYYYYMMDD();
+  const defaultDate = (embedded && businessDate) || activeShift?.businessDate || todayYYYYMMDD();
   const currencyDecimals = resolveCurrencyDecimals(activeClientData);
   const currency = String(activeClientData?.currency || "BHD").trim() || "BHD";
 
@@ -1104,6 +1110,7 @@ export default function PurchaseOrders() {
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-3 pb-28 sm:p-4 sm:pb-10">
       {/* Page header */}
+      {embedded ? null : (
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-white">
@@ -1115,6 +1122,7 @@ export default function PurchaseOrders() {
         </div>
         <ModuleExitButton />
       </header>
+      )}
 
       {/* Segmented tabs */}
       <div
@@ -2225,7 +2233,7 @@ export default function PurchaseOrders() {
                             >
                               Edit
                             </button>
-                            {String(order.status || "").toUpperCase() !== PO_STATUS.CANCELLED && !order.bill?.purchaseId ? (
+                            {canBill && String(order.status || "").toUpperCase() !== PO_STATUS.CANCELLED && !order.bill?.purchaseId ? (
                               <button
                                 type="button"
                                 className={`${BTN_SECONDARY} min-h-11 border-emerald-700/60 text-emerald-200 hover:bg-emerald-950/40`}

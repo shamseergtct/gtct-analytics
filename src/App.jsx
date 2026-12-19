@@ -27,6 +27,7 @@ import BankAccounts from "./pages/BankAccounts";
 import EndOfDay from "./pages/EndOfDay";
 import PosDayDetails from "./pages/PosDayDetails.jsx";
 import Documents from "./pages/Documents.jsx";
+import ShopDay from "./pages/ShopDay.jsx";
 import Help from "./pages/Help";
 
 
@@ -153,6 +154,15 @@ export default function App() {
               <RequireActiveShift>
                 <ExternalSales />
               </RequireActiveShift>
+            </RoleRoute>
+          }
+        />
+        {/* Shop page (Basic package shops, no GTCT POS): own day, no Analytics shift needed */}
+        <Route
+          path="/shop"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin", "staff"]}>
+              <ShopDay />
             </RoleRoute>
           }
         />

@@ -4,6 +4,8 @@
  *  OPEN:  filled from the last close; a changed amount needs a note. A shift opened
  *         by a cashier (or an Admin who skips the screen) gets the last close as AUTO.
  * Accounts: DRAWER, LOCKER, PETTY and every active bank account (operational and reserve).
+ * The Locker is not counted at the shop: its amount is worked out (last amount + transfers in / out)
+ * and saved with the count, so reports and the office still have it.
  * Expected amounts (opening + the shift's money movements) go only to GTCT Analytics.
  */
 import { getDb } from "../db/db.js";
@@ -57,6 +59,37 @@ function readCount(db, row) {
   };
 }
 
+export const LOCKER_AUTO_NOTE = "Not counted (worked out)";
+
+/** Net money moved into the locker during a shift (transfers in − out). */
+function lockerMoves(db, shiftId) {
+  try {
+    const r = db.prepare(`SELECT
+        COALESCE(SUM(CASE WHEN to_account = 'LOCKER' THEN amount_cents ELSE 0 END), 0)
+        - COALESCE(SUM(CASE WHEN from_account = 'LOCKER' THEN amount_cents ELSE 0 END), 0) AS net
+      FROM pos_transfers WHERE shift_id = ? AND status = 'ACTIVE'`).get(shiftId);
+    return Number(r?.net || 0);
+  } catch {
+    return 0;
+  }
+}
+
+/** Locker at the start of a shift: the last close's locker (worked out again if it was not counted). */
+function baseLocker(db, shopId, shiftId, depth = 0) {
+  const base = lastClose(shopId, shiftId, db);
+  const line = base?.lines.find((l) => l.key === "LOCKER");
+  if (!line) return 0;
+  if (line.note === LOCKER_AUTO_NOTE && base.shiftId && depth < 50) return lockerBook(db, shopId, base.shiftId, depth + 1);
+  return line.cents;
+}
+
+/** Locker at the end of a shift = its opening locker + the shift's locker transfers. */
+function lockerBook(db, shopId, shiftId, depth = 0) {
+  const open = getCount(shopId, shiftId, "OPEN", db)?.lines.find((l) => l.key === "LOCKER");
+  const start = open ? open.cents : baseLocker(db, shopId, shiftId, depth);
+  return start + lockerMoves(db, shiftId);
+}
+
 /** The latest closing count before this shift (the base for its opening amounts). */
 export function lastClose(shopId, beforeShiftId = "", db = getDb()) {
   if (!hasCountTables(db)) return null;
@@ -94,6 +127,7 @@ export function autoOpening(shopId, shiftId, auth = null) {
   if (!shift || getCount(shopId, shiftId, "OPEN", db)) return null;
   const base = lastClose(shopId, shiftId, db);
   const baseBy = new Map((base?.lines || []).map((l) => [l.key, l.cents]));
+  if (base) baseBy.set("LOCKER", baseLocker(db, shopId, shiftId));
   const lines = countAccounts(shopId, db).map((a) => ({ ...a, cents: baseBy.get(a.key) ?? 0, lastCloseCents: baseBy.has(a.key) ? baseBy.get(a.key) : null }));
   db.transaction(() => writeCount(db, shopId, shift, "OPEN", "AUTO", lines, "", auth))();
   return getCount(shopId, shiftId, "OPEN", db);
@@ -106,16 +140,21 @@ export function countForm(shopId, kind) {
   if (!["OPEN", "CLOSE"].includes(kind)) fail(400, "Unknown count.", "BAD_KIND");
   const shift = activeShift(db, shopId);
   if (!shift) fail(409, "Open a shift first.", "BUSINESS_SHIFT_CLOSED");
-  const accounts = countAccounts(shopId, db);
+  // The Locker is not counted every time: it is worked out from transfers, and can be entered when it is counted.
+  const all = countAccounts(shopId, db);
+  const accounts = all.filter((a) => a.key !== "LOCKER");
+  const lockerAcc = all.find((a) => a.key === "LOCKER");
   const saved = getCount(shopId, shift.shift_id, kind, db);
   if (kind === "CLOSE") {
-    return { kind, shiftId: shift.shift_id, businessDate: shift.business_date, accounts, saved: saved && saved.source === "ADMIN" ? saved : null };
+    return { kind, shiftId: shift.shift_id, businessDate: shift.business_date, accounts,
+      locker: lockerAcc ? { ...lockerAcc, optional: true } : null, saved: saved && saved.source === "ADMIN" ? saved : null };
   }
   const base = lastClose(shopId, shift.shift_id, db);
   const baseBy = new Map((base?.lines || []).map((l) => [l.key, l.cents]));
   return {
     kind, shiftId: shift.shift_id, businessDate: shift.business_date,
     accounts: accounts.map((a) => ({ ...a, lastCloseCents: baseBy.has(a.key) ? baseBy.get(a.key) : null })),
+    locker: lockerAcc ? { ...lockerAcc, optional: true, lastCloseCents: base ? baseLocker(db, shopId, shift.shift_id) : null } : null,
     lastCloseDate: base?.businessDate || "", saved,
   };
 }
@@ -131,7 +170,7 @@ export function saveCount(config, input, auth) {
   for (const l of Array.isArray(input?.lines) ? input.lines : []) {
     const key = String(l?.key || "");
     const cents = Number(l?.cents);
-    if (!form.accounts.some((a) => a.key === key)) fail(400, "Unknown account in the count.", "BAD_ACCOUNT");
+    if (!form.accounts.some((a) => a.key === key) && !(key === "LOCKER" && form.locker)) fail(400, "Unknown account in the count.", "BAD_ACCOUNT");
     if (!Number.isInteger(cents) || cents < 0) fail(400, "Enter each amount (0 if empty).", "BAD_AMOUNT");
     given.set(key, { cents, note: String(l?.note || "").trim().slice(0, 200) });
   }
@@ -145,6 +184,20 @@ export function saveCount(config, input, auth) {
     return { key: a.key, label: a.label, cents: g.cents, lastCloseCents, note: kind === "OPEN" && g.cents === lastCloseCents ? "" : g.note };
   });
   const shift = activeShift(db, shopId);
+  // Locker: opening = last close's locker; closing = opening + this shift's locker transfers.
+  // When the Locker was counted (entered), that amount is kept like any other line.
+  const locker = form.locker;
+  if (locker) {
+    const g = given.get("LOCKER");
+    if (g) {
+      const last = kind === "OPEN" ? locker.lastCloseCents ?? null : null;
+      if (kind === "OPEN" && last != null && g.cents !== last && g.note.length < 3) fail(400, "Locker is different from the last close: write why.", "NOTE_REQUIRED");
+      lines.splice(1, 0, { key: "LOCKER", label: locker.label, cents: g.cents, lastCloseCents: last, note: kind === "OPEN" && g.cents === last ? "" : g.note });
+    } else {
+      const cents = kind === "OPEN" ? baseLocker(db, shopId, shift.shift_id) : lockerBook(db, shopId, shift.shift_id);
+      lines.splice(1, 0, { key: "LOCKER", label: locker.label, cents, lastCloseCents: kind === "OPEN" ? cents : null, note: kind === "OPEN" ? "" : LOCKER_AUTO_NOTE });
+    }
+  }
   const note = String(input?.note || "").trim().slice(0, 300);
   db.transaction(() => {
     writeCount(db, shopId, shift, kind, "ADMIN", lines, note, auth);
@@ -183,7 +236,9 @@ export function countsForDay(shopId, businessDate, report) {
       const openBy = new Map(open.lines.map((l) => [l.key, l.cents]));
       for (const k of keys) expected[k] = (openBy.get(k) || 0) + (move[k] || 0);
     }
-    out.push({ shiftId: s.shift_id, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at || null, open, close, expected });
+    const closeOut = close ? { ...close, lines: close.lines.map((l) => (l.key === "LOCKER" && l.note === LOCKER_AUTO_NOTE
+      ? { ...l, cents: expected?.LOCKER ?? lockerBook(db, shopId, s.shift_id) } : l)) } : close;
+    out.push({ shiftId: s.shift_id, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at || null, open, close: closeOut, expected });
   }
   return out;
 }
@@ -207,7 +262,10 @@ export function countsInRange(shopId, { from = "", to = "", shiftId = "" } = {})
     const open = getCount(shopId, s.shift_id, "OPEN", db);
     const close = getCount(shopId, s.shift_id, "CLOSE", db);
     if (!open && !close) continue;
-    out.push({ shiftId: s.shift_id, businessDate: s.business_date, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at || null, open, close });
+    // A worked-out (not counted) locker follows transfers made after the closing count.
+    const closeOut = close ? { ...close, lines: close.lines.map((l) => (l.key === "LOCKER" && l.note === LOCKER_AUTO_NOTE
+      ? { ...l, cents: lockerBook(db, shopId, s.shift_id) } : l)) } : close;
+    out.push({ shiftId: s.shift_id, businessDate: s.business_date, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at || null, open, close: closeOut });
   }
   return out;
 }

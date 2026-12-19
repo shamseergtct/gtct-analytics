@@ -60,6 +60,17 @@ service cloud.firestore {
       return isStaff() && assignedTo(clientId);
     }
 
+    /** Shop page (Basic shops, no GTCT POS): shop admin / admin / super admin, or staff allowed to handle money. */
+    function canShopMoney(clientId) {
+      return canManageClient(clientId)
+        || (isStaffForClient(clientId) && profile().get('shopMoney', false) == true);
+    }
+
+    function shopDayOpen(clientId, businessDate) {
+      return exists(/databases/$(database)/documents/shop_days/$(clientId + '_' + businessDate))
+        && get(/databases/$(database)/documents/shop_days/$(clientId + '_' + businessDate)).data.status == 'OPEN';
+    }
+
     /** Staff checklist + admin/super_admin for the same shop. */
     function canReviewInventoryDaily(clientId) {
       return canManageClient(clientId) || isStaffForClient(clientId);
@@ -759,6 +770,80 @@ service cloud.firestore {
       allow delete: if canReadTenantResource();
     }
 
+    // Shop page (Basic shops): the shop's day — opening / closing count, Z-report. Closed by the
+    // shopCloseDay function (builds the POS-style day summary); shop admin can reopen it.
+    match /shop_days/{dayId} {
+      allow get: if resource == null || canAccessClient(resource.data.clientId);
+      allow list: if canReadTenantResource();
+      allow create: if canShopMoney(request.resource.data.clientId)
+        && dayId == request.resource.data.clientId + '_' + request.resource.data.businessDate
+        && request.resource.data.businessDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.status == 'OPEN';
+      allow update: if request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.businessDate == resource.data.businessDate
+        && (
+          (canShopMoney(resource.data.clientId) && resource.data.status == 'OPEN' && request.resource.data.status == 'OPEN')
+          || (canManageClient(resource.data.clientId) && request.resource.data.status == 'OPEN')
+        );
+      allow delete: if false;
+    }
+
+    // Shop page: money paid out / moved between accounts (same shape as the POS), only while the day is open.
+    match /shop_payouts/{id} {
+      allow read: if canReadTenantResource();
+      allow create: if canShopMoney(request.resource.data.clientId)
+        && shopDayOpen(request.resource.data.clientId, request.resource.data.businessDate)
+        && request.resource.data.status == 'ACTIVE'
+        && request.resource.data.totalCents is int
+        && request.resource.data.totalCents > 0
+        && request.resource.data.parts is list
+        && request.resource.data.parts.size() > 0
+        && request.resource.data.parts.size() <= 6
+        && request.resource.data.kind in ['PURCHASE', 'EXPENSE', 'SALARY', 'OTHER']
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if canShopMoney(resource.data.clientId)
+        && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.businessDate == resource.data.businessDate
+        && request.resource.data.no == resource.data.no
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.totalCents is int
+        && request.resource.data.totalCents > 0
+        && shopDayOpen(resource.data.clientId, resource.data.businessDate);
+      allow delete: if false;
+    }
+    match /shop_transfers/{id} {
+      allow read: if canReadTenantResource();
+      allow create: if canShopMoney(request.resource.data.clientId)
+        && shopDayOpen(request.resource.data.clientId, request.resource.data.businessDate)
+        && request.resource.data.status == 'ACTIVE'
+        && request.resource.data.cents is int
+        && request.resource.data.cents > 0
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if canShopMoney(resource.data.clientId)
+        && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.businessDate == resource.data.businessDate
+        && request.resource.data.no == resource.data.no
+        && request.resource.data.createdBy == resource.data.createdBy
+        && shopDayOpen(resource.data.clientId, resource.data.businessDate);
+      allow delete: if false;
+    }
+    // Running numbers for shop payouts / transfers (taken in a transaction).
+    match /shop_counters/{clientId} {
+      allow read: if canShopMoney(clientId);
+      allow create, update: if canShopMoney(clientId)
+        && request.resource.data.keys().hasOnly(['payoutNo', 'transferNo', 'updatedAt'])
+        && request.resource.data.get('payoutNo', 0) is int
+        && request.resource.data.get('transferNo', 0) is int
+        && request.resource.data.get('payoutNo', 0) >= (resource == null ? 0 : resource.data.get('payoutNo', 0))
+        && request.resource.data.get('transferNo', 0) >= (resource == null ? 0 : resource.data.get('transferNo', 0));
+      allow delete: if false;
+    }
+    // Last closing count of the shop (written by shopCloseDay): the next day's opening amounts.
+    match /shop_money_state/{clientId} {
+      allow read: if canAccessClient(clientId);
+      allow write: if false;
+    }
+
     // Shop Item ID counter: the next inventory itemNo is taken in a transaction (never repeated).
     match /inventory_counters/{clientId} {
       allow read: if canManageClient(clientId);
@@ -984,6 +1069,20 @@ service cloud.firestore {
           && resource.data.currentStock is number
           && request.resource.data.currentStock < resource.data.currentStock
           && request.resource.data.updatedBy == request.auth.uid
+        )
+        || (
+          // Shop page: staff receiving a purchase order — stock goes up (cost may follow the order's rate).
+          isStaffForClient(resource.data.clientId)
+          && canShopMoney(resource.data.clientId)
+          && request.resource.data.clientId == resource.data.clientId
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['currentStock', 'cost', 'updatedAt', 'updatedBy'])
+          && request.resource.data.currentStock is number
+          && resource.data.currentStock is number
+          && request.resource.data.currentStock > resource.data.currentStock
+          && request.resource.data.cost is number
+          && request.resource.data.cost >= 0
+          && request.resource.data.updatedBy == request.auth.uid
         );
       allow delete: if canManageClient(resource.data.clientId);
 
@@ -1099,7 +1198,19 @@ service cloud.firestore {
           canReviewInventoryDaily(request.resource.data.clientId)
           && validStockUsageMovementCreate()
         )
-        || isStaffRestaurantSaleMovementCreate();
+        || isStaffRestaurantSaleMovementCreate()
+        || (
+          // Shop page: staff receiving a purchase order into stock.
+          isStaffForClient(request.resource.data.clientId)
+          && canShopMoney(request.resource.data.clientId)
+          && request.resource.data.type == 'IN'
+          && request.resource.data.source == 'STOCK_RECEIVING'
+          && request.resource.data.reason == 'PO_RECEIVE'
+          && request.resource.data.purchaseOrderId is string
+          && request.resource.data.qty is number
+          && request.resource.data.qty > 0
+          && request.resource.data.createdBy == request.auth.uid
+        );
       allow update: if canManageClient(resource.data.clientId)
         && request.resource.data.clientId == resource.data.clientId;
       allow delete: if isSuperAdmin();
@@ -1401,7 +1512,9 @@ service cloud.firestore {
     match /purchase_orders/{poId} {
       allow read: if canReadTenantResource();
 
-      allow create: if canManageClient(request.resource.data.clientId)
+      // Shop page (Basic shops): staff allowed to handle the shop's money also make / send / receive orders.
+      allow create: if (canManageClient(request.resource.data.clientId)
+          || (canShopMoney(request.resource.data.clientId) && !('bill' in request.resource.data)))
         && request.resource.data.clientId is string
         && request.resource.data.businessDate is string
         && request.resource.data.businessDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
@@ -1426,7 +1539,10 @@ service cloud.firestore {
         && request.resource.data.createdAtMs is number
         && request.resource.data.updatedAtMs is number;
 
-      allow update: if canManageClient(resource.data.clientId)
+      allow update: if (canManageClient(resource.data.clientId)
+          || (canShopMoney(resource.data.clientId)
+            && request.resource.data.get('bill', null) == resource.data.get('bill', null)
+            && request.resource.data.get('lastVoidedBill', null) == resource.data.get('lastVoidedBill', null)))
         && request.resource.data.clientId == resource.data.clientId
         && request.resource.data.poNumber == resource.data.poNumber
         && request.resource.data.createdBy == resource.data.createdBy

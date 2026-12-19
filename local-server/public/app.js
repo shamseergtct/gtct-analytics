@@ -1198,7 +1198,7 @@ async function confirmShiftDialog() {
 /** Closing count / opening amounts (Admin). Resolves true when saved. */
 async function countMoney(kind, action) {
   try {
-    const { openCountDialog } = await import("./shiftCounts.js?v=1");
+    const { openCountDialog } = await import("./shiftCounts.js?v=2");
     return await openCountDialog({ api, money: state.money, kind, action });
   } catch (err) {
     showToast(err?.message || "Could not open the money count.", { duration: 2500 });
@@ -10466,7 +10466,7 @@ function bindUi() {
   $("money-btn")?.addEventListener("click", async () => {
     const menu = $("settings-menu");
     if (menu) menu.open = false;
-    const { openMoney } = await import("./payouts.js?v=po6");
+    const { openMoney } = await import("./payouts.js?v=po7");
     void openMoney({ api, money: state.money, countMoney, onAlertsChanged: () => void refreshMoneyBadge() });
   });
   $("shift-analytics-btn")?.addEventListener("click", () => {

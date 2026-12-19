@@ -52,10 +52,11 @@ export async function shrinkImage(file) {
 }
 
 /** Upload the pages, then create the document (WAITING). */
-export async function sendClientDocument({ clientId, clientName, type, note, files, user, userName, onProgress }) {
+export async function sendClientDocument({ clientId, clientName, type, note, files, user, userName, onProgress, docId = "" }) {
   if (!files.length) throw new Error("Add at least one page or file.");
   if (files.length > 20) throw new Error("Up to 20 pages per document.");
-  const ref = doc(collection(db, "client_documents"));
+  // docId: a chosen id (Shop page uses "<clientId>_<id>", like documents sent by the POS).
+  const ref = docId ? doc(db, "client_documents", docId) : doc(collection(db, "client_documents"));
   const pages = [];
   for (let i = 0; i < files.length; i += 1) {
     onProgress?.(i + 1, files.length);
