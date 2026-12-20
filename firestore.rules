@@ -2424,6 +2424,26 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Recipes for POS menu items (office): the stock items one sale uses. Used at "Day checked".
+    match /pos_recipes/{id} {
+      allow read: if canReadTenantResource();
+      allow create: if canManageClient(request.resource.data.clientId)
+        && id == request.resource.data.clientId + '_' + request.resource.data.itemId + '_' + request.resource.data.variantKey
+        && request.resource.data.lines is list
+        && request.resource.data.lines.size() <= 40;
+      allow update: if canManageClient(resource.data.clientId)
+        && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.key == resource.data.key
+        && request.resource.data.lines is list
+        && request.resource.data.lines.size() <= 40;
+      allow delete: if canManageClient(resource.data.clientId);
+    }
+    // What "Day checked" took out of stock for POS sales (written by the function only).
+    match /pos_usage_posts/{id} {
+      allow read: if canReadTenantResource();
+      allow write: if false;
+    }
+
     // Which Analytics party a POS credit customer is (remembered by "Fill from POS").
     match /pos_party_links/{id} {
       allow read: if canReadTenantResource();

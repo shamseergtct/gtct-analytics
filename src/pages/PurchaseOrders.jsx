@@ -73,10 +73,12 @@ import {
 } from "../utils/inventorySubCategory.js";
 import {
   formatPackHint,
+  formatStockDisplay,
   hasPackConversion,
   packFieldsFromItem,
   purchaseUnitRateFromBaseCost,
 } from "../utils/inventoryPack.js";
+import { fetchLastCounts } from "../utils/inventoryStockUsage.js";
 
 const ITEM_STATUS_FILTERS = [
   { id: "all", label: "All statuses" },
@@ -406,6 +408,37 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
     for (const item of items) map.set(item.id, item);
     return map;
   }, [items]);
+
+  // Stock when ordering: the system stock and the latest staff count ("Count what's left").
+  const [lastCounts, setLastCounts] = useState(() => new Map());
+  useEffect(() => {
+    let alive = true;
+    if (!clientId) return undefined;
+    fetchLastCounts(clientId, defaultDate)
+      .then((m) => { if (alive) setLastCounts(m); })
+      .catch(() => { if (alive) setLastCounts(new Map()); });
+    return () => { alive = false; };
+  }, [clientId, defaultDate]);
+  const today = todayYYYYMMDD();
+  function stockHint(itemId) {
+    const it = itemById.get(itemId);
+    if (!it) return null;
+    const unit = String(it.baseUnit || "pcs").trim() || "pcs";
+    const c = lastCounts.get(itemId);
+    const sys = numMoney(it.currentStock);
+    // A count today that differs from the system stock is worth a look (e.g. usage not synced yet).
+    const off = c && c.date === today && Math.abs(sys - numMoney(c.qty)) > Math.max(0.1, Math.abs(numMoney(c.qty)) * 0.02);
+    return (
+      <div className="mt-0.5 text-xs text-slate-400">
+        Stock: <span className="font-medium text-sky-200">{formatStockDisplay(it, currencyDecimals).label}</span>
+        {c ? (
+          <span className={off ? "text-amber-300" : ""}>
+            {" "}· Last count {numMoney(c.qty)} {unit} · {c.by || "staff"} · {c.date === today ? "today" : c.date}{off ? " ⚠ differs from system" : ""}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
 
   const requirements = useMemo(() => {
     const selected = new Set(form.lines.map((row) => row.itemId));
@@ -1494,6 +1527,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                                   </span>
                                 ) : null}
                               </div>
+                              {stockHint(item.id)}
                             </div>
                             <button
                               type="button"
@@ -1658,6 +1692,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                             {" / "}
                             {row.unit || "unit"}
                           </div>
+                          {stockHint(row.itemId)}
                         </div>
                         <div className="flex shrink-0 items-start gap-2">
                           <label className="w-[4.5rem]">
@@ -1916,6 +1951,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                       <div className="truncate text-sm font-medium text-white">
                         {row.itemName || row.itemCode || "Item"}
                       </div>
+                      {stockHint(row.itemId)}
                       <div className="mt-0.5 text-xs text-slate-500">
                         Ordered:{" "}
                         {[

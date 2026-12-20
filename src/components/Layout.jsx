@@ -167,6 +167,7 @@ export default function Layout() {
       { to: "/sales", label: "Sales", icon: ShoppingCart },
       { to: "/restaurant-sales", label: "Restaurant Sales", icon: ShoppingCart },
       { to: "/restaurant-menu", label: "Menu Setup", icon: Package },
+      ...(activeClientData?.shop_type === "restaurant" && activeClientData?.moneyEntry !== "WEB" ? [{ to: "/pos-recipes", label: "Recipes", icon: ClipboardList }] : []),
       { to: "/external-sales", label: "External Sales", icon: ClipboardList },
       { to: "/shift-close", label: "Z-Report", icon: Clock3 },
       { to: "/purchases", label: "Purchases & Expenses", icon: ReceiptText },
@@ -231,6 +232,8 @@ export default function Layout() {
         label: "Daily Inv. Expense",
         icon: ReceiptText,
       },
+      ...(activeClientData?.shop_type === "restaurant" && activeClientData?.moneyEntry !== "WEB"
+        ? [{ to: "/usage-check", label: "Usage Check", icon: BarChart3 }] : []),
     ];
     if (inventoryNavIndex >= 0) {
       items.splice(inventoryNavIndex + 1, 0, ...inventoryExtraNav);

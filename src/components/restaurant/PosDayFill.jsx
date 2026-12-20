@@ -205,7 +205,12 @@ export default function PosDayFill({
       }
       const out = await sendDayFn({ clientId, businessDate });
       setSentFor({ key, at: Number(out?.data?.sentAt) || Date.now(), busy: false });
-      setNote(`Sent ${businessDate} to the shop.${postedNow ? ` ${postedNow} transfer${postedNow === 1 ? "" : "s"} posted to Internal Transfers.` : ""}${waitingNote} The POS picks it up at its next check (shift open, Money or Reports, or within a few hours).`);
+      // What the sales should have used (recipes) — for the usage report; stock is not changed.
+      const u = out?.data?.usage;
+      const usageNote = u?.error ? ` ${u.error}`
+        : u?.noRecipe ? ` ${u.noRecipe} sold item${u.noRecipe === 1 ? " has" : "s have"} no recipe${u.noRecipeTop?.length ? ` (${u.noRecipeTop.join(", ")}…)` : ""} — add them in Recipes for the usage report.`
+          : "";
+      setNote(`Sent ${businessDate} to the shop.${postedNow ? ` ${postedNow} transfer${postedNow === 1 ? "" : "s"} posted to Internal Transfers.` : ""}${usageNote}${waitingNote} The POS picks it up at its next check (shift open, Money or Reports, or within a few hours).`);
     } catch (err) {
       setSentFor({ key, at: 0, busy: false });
       setNote(err?.message || "Could not send the day to the shop.");

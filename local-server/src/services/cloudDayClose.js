@@ -166,6 +166,10 @@ export function buildDaySummary(shopId, businessDate) {
       by: t.createdByName || "", createdAt: t.createdAt })),
     // Closing count / opening amounts of the day's shifts, with expected per account (Analytics only).
     counts: safeCounts(shopId, businessDate),
+    // Items sold (per menu item and size) — Analytics takes the ingredients out of stock with the recipes.
+    itemsSold: (report.items || []).filter((r) => Number(r.quantity) > 0).slice(0, 2000).map((r) => ({
+      itemId: r.itemId, variantId: r.variantId || "", name: String(r.itemName || "").slice(0, 120),
+      category: String(r.category || "").slice(0, 60), qty: Number(r.quantity) })),
     payouts: (report.payouts?.list || []).map((p) => ({
       id: `PO:${p.payoutId}`, no: p.payoutNo, kind: p.kind, totalCents: p.totalCents,
       parts: p.parts.map((x) => ({ account: x.account, bankAccountId: x.bankAccountId || "", bankName: x.bankName || "", cents: x.amountCents })),

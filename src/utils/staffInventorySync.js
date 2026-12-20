@@ -119,6 +119,7 @@ async function syncOneEntry(record) {
       qty: record.qty,
       usageReason: record.usageReason,
       notes: record.notes,
+      countedQty: record.countedQty ?? null,
       userUid: record.userUid,
       userName: record.userName,
       shiftId: record.shiftId,

@@ -259,6 +259,7 @@ export async function enqueueStaffUsage({
   userUid,
   userName = "",
   shiftId = "",
+  countedQty = null,
 }) {
   const shop = String(clientId || "").trim();
   const date = String(businessDate || "").trim();
@@ -279,6 +280,8 @@ export async function enqueueStaffUsage({
     qty: String(qty ?? "").trim(),
     usageReason: String(usageReason || "").trim().toUpperCase(),
     notes: String(notes || "").trim().slice(0, 500),
+    // "Count what's left": the counted stock (usage = stock − counted).
+    countedQty: Number.isFinite(Number(countedQty)) && countedQty !== null && countedQty !== "" ? Number(countedQty) : null,
     userUid: String(userUid || "").trim(),
     userName: String(userName || "").trim(),
     shiftId: String(shiftId || "").trim(),

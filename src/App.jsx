@@ -28,6 +28,8 @@ import EndOfDay from "./pages/EndOfDay";
 import PosDayDetails from "./pages/PosDayDetails.jsx";
 import Documents from "./pages/Documents.jsx";
 import ShopDay from "./pages/ShopDay.jsx";
+import PosRecipes from "./pages/PosRecipes.jsx";
+import UsageCheck from "./pages/UsageCheck.jsx";
 import Help from "./pages/Help";
 
 
@@ -135,6 +137,24 @@ export default function App() {
               <RequireActiveShift>
                 <RestaurantSales />
               </RequireActiveShift>
+            </RoleRoute>
+          }
+        />
+        {/* Usage check: sales × recipes vs usage entered by staff */}
+        <Route
+          path="/usage-check"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+              <UsageCheck />
+            </RoleRoute>
+          }
+        />
+        {/* Recipes for POS menu items: what one sale uses (for the usage check) */}
+        <Route
+          path="/pos-recipes"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+              <PosRecipes />
             </RoleRoute>
           }
         />

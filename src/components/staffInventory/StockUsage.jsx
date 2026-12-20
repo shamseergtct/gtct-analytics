@@ -57,6 +57,9 @@ export default function StockUsage({
   const [subCategoryFilter, setSubCategoryFilter] = useState("all");
   const [activeItemId, setActiveItemId] = useState("");
   const [qty, setQty] = useState("");
+  // "count": staff type what is left; usage = on hand − counted (saved as normal usage).
+  const [mode, setMode] = useState("usage");
+  const [counted, setCounted] = useState("");
   const [usageReason, setUsageReason] = useState("DAILY_USE");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -238,6 +241,8 @@ export default function StockUsage({
 
   function openItem(item, preset = null) {
     setActiveItemId(item.id);
+    setMode("usage");
+    setCounted("");
     if (preset) {
       setQty(
         preset.qty === "" || preset.qty == null ? "" : String(preset.qty)
@@ -270,7 +275,7 @@ export default function StockUsage({
     });
   }
 
-  async function handleSave(overrideQty) {
+  async function handleSave(overrideQty, overrideNotes, countedQty = null) {
     if (!activeItem || saving) return;
     onError?.("");
     onMessage?.("");
@@ -295,7 +300,8 @@ export default function StockUsage({
         item: activeItem,
         qty: qtyNum,
         usageReason,
-        notes,
+        notes: overrideNotes !== undefined ? overrideNotes : notes,
+        countedQty,
         userUid,
         userName,
         shiftId,
@@ -324,6 +330,25 @@ export default function StockUsage({
     } finally {
       setSaving(false);
     }
+  }
+
+  // Count what's left → usage = on hand − counted.
+  function handleSaveCount() {
+    const onHand = numMoney(activeItem?.currentStock);
+    const c = numMoney(counted);
+    if (counted === "" || !Number.isFinite(c) || c < 0) {
+      onError?.("Enter the counted quantity (0 if none is left).");
+      return;
+    }
+    if (c > onHand) {
+      onError?.(`Counted ${c} but stock shows ${onHand}. Was a delivery not entered? Tell the office.`);
+      return;
+    }
+    const used = numMoney(onHand - c);
+    const unit = activeItem?.baseUnit ? ` ${activeItem.baseUnit}` : "";
+    const note = `Counted ${c}${unit} left (stock was ${onHand}${unit})${notes.trim() ? ` · ${notes.trim()}` : ""}`;
+    setQty(String(used));
+    void handleSave(used, note.slice(0, 500), c);
   }
 
   function handleNil() {
@@ -390,6 +415,40 @@ export default function StockUsage({
             </div>
           </div>
 
+          <div className="mt-4 grid grid-cols-2 gap-2" role="group" aria-label="How to enter">
+            {[["usage", "Enter usage"], ["count", "Count what's left"]].map(([k, l]) => (
+              <button key={k} type="button" disabled={saving} onClick={() => { setMode(k); onError?.(""); }}
+                className={`min-h-11 rounded-xl border text-sm font-semibold ${mode === k ? "border-sky-400 bg-sky-500 text-slate-950" : "border-slate-700 bg-slate-950 text-slate-200"}`}>
+                {l}
+              </button>
+            ))}
+          </div>
+
+          {mode === "count" ? (
+            <div className="mt-3">
+              <label className="block text-xs font-medium uppercase tracking-wide text-slate-500">
+                Counted now{activeItem.baseUnit ? ` (${activeItem.baseUnit})` : ""} <span className="text-rose-300">(required)</span>
+                <input
+                  type="number" inputMode="decimal" min="0" step="any" disabled={saving} value={counted}
+                  aria-label="Counted now"
+                  onChange={(e) => { setCounted(e.target.value); onError?.(""); }}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-base text-white outline-none focus:border-sky-500"
+                  placeholder="What is left now"
+                />
+              </label>
+              {counted !== "" && Number.isFinite(Number(counted)) ? (
+                Number(counted) > onHand ? (
+                  <p className="mt-2 text-sm text-amber-300">Counted is more than the stock ({onHand}). Was a delivery not entered? Tell the office.</p>
+                ) : (
+                  <p className="mt-2 text-sm text-sky-200">
+                    Usage = {onHand} − {Number(counted)} = <span className="font-semibold">{numMoney(onHand - Number(counted))}{activeItem.baseUnit ? ` ${activeItem.baseUnit}` : ""}</span>
+                  </p>
+                )
+              ) : null}
+            </div>
+          ) : null}
+
+          {mode === "usage" ? (<>
           <label className="mt-4 block text-xs font-medium uppercase tracking-wide text-slate-500">
             Usage qty
             {activeItem.baseUnit ? ` (${activeItem.baseUnit})` : ""}{" "}
@@ -417,6 +476,7 @@ export default function StockUsage({
           <p className="mt-1.5 text-xs text-slate-500">
             Use Nil when this item had no usage today — stock stays the same.
           </p>
+          </>) : null}
 
           <div className="mt-3">
             <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
@@ -454,6 +514,16 @@ export default function StockUsage({
             />
           </label>
 
+          {mode === "count" ? (
+            <button
+              type="button"
+              disabled={saving || counted === "" || !Number.isFinite(Number(counted)) || Number(counted) < 0 || Number(counted) > onHand || !usageReason}
+              onClick={handleSaveCount}
+              className="mt-4 w-full min-h-12 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 disabled:opacity-40"
+            >
+              {saving ? "Saving…" : "Save count"}
+            </button>
+          ) : (
           <button
             type="button"
             disabled={
@@ -468,6 +538,7 @@ export default function StockUsage({
           >
             {saving ? "Saving…" : "Save usage"}
           </button>
+          )}
           <p className="mt-2 text-xs text-slate-500">
             Saves on this device instantly, then syncs stock when online. Enter 0
             or tap Nil if not used.

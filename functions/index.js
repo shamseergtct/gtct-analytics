@@ -1647,9 +1647,58 @@ exports.restaurantPosOfficeSendDay = onCall({ region: "asia-south1" }, async (re
   } catch (err) {
     console.warn("officeCheckedAt not saved", clientId, date, err?.message || err);
   }
+  // Items sold × recipes → what the sales should have used (for the usage report; stock is not changed).
+  let usage = null;
+  try {
+    usage = await postPosSalesUsage(clientId, date, uid);
+  } catch (err) {
+    usage = { error: "Usage from sales was not worked out." };
+    console.warn("restaurantPosOfficeSendDay usage failed", clientId, date, err?.message || err);
+  }
   const snap = await ref.get();
-  return { ok: true, version: Number(snap.data()?.d?.[date] || 0), sentAt: Date.now(), duesNote };
+  return { ok: true, version: Number(snap.data()?.d?.[date] || 0), sentAt: Date.now(), duesNote, usage };
 });
+
+/** Recipe key of a POS item (menu item + size). */
+const posRecipeKey = (itemId, variantId) => `${String(itemId || "")}|${String(variantId || "")}`;
+
+/**
+ * POS sales → "should have used" (for the usage report; stock is NOT changed — staff usage entered by
+ * hand stays the only thing that reduces stock, so nothing is taken out twice).
+ * The day file's items sold × the shop's recipes (pos_recipes) give the ingredients the sales should
+ * have used that day, saved in pos_usage_posts/{clientId}_{date}: lines { itemId: qty } and the items
+ * sold behind each. Pressing "Day checked" again recalculates the day with the current recipes.
+ */
+async function postPosSalesUsage(clientId, date, uid) {
+  const sumSnap = await db.collection(POS_DAY_SUMMARIES).doc(`${clientId}_${date}`).get();
+  const sold = sumSnap.exists ? sumSnap.data()?.summary?.itemsSold : null;
+  if (!Array.isArray(sold)) return { posted: 0, note: "This day file has no items sold (POS update needed)." };
+  const recSnap = await db.collection("pos_recipes").where("clientId", "==", clientId).get();
+  const recipes = new Map(recSnap.docs.map((d) => [d.data().key, d.data()]));
+  const lines = {};
+  const from = {};
+  const noRecipe = [];
+  for (const it of sold) {
+    const r = recipes.get(posRecipeKey(it.itemId, it.variantId));
+    if (!r || !Array.isArray(r.lines) || !r.lines.length) {
+      noRecipe.push({ name: String(it.name || ""), qty: Number(it.qty || 0) });
+      continue;
+    }
+    for (const l of r.lines) {
+      const per = Number(l.qty);
+      if (!l.itemId || !(per > 0)) continue;
+      const use = Math.round(per * Number(it.qty || 0) * 10000) / 10000;
+      lines[l.itemId] = Math.round(((lines[l.itemId] || 0) + use) * 10000) / 10000;
+      (from[l.itemId] ||= []).length < 30 && from[l.itemId].push({ name: String(it.name || ""), qty: Number(it.qty || 0) });
+    }
+  }
+  noRecipe.sort((a, b) => b.qty - a.qty);
+  await db.collection("pos_usage_posts").doc(`${clientId}_${date}`).set({
+    clientId, businessDate: date, lines, from, noRecipe: noRecipe.length, noRecipeTop: noRecipe.slice(0, 10), postedAt: Date.now(), postedBy: uid,
+  });
+  return { posted: Object.keys(lines).length, noRecipe: noRecipe.length, noRecipeTop: noRecipe.slice(0, 3).map((x) => x.name) };
+}
+
 
 /**
  * Shop page Pay out (Basic shops): suppliers and staff from Parties with what is due — the same

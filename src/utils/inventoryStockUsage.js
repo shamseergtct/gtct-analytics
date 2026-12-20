@@ -50,6 +50,7 @@ export async function recordInventoryStockUsage({
   userName = "",
   shiftId = "",
   entryLocalId = "",
+  countedQty = null,
 }) {
   const shop = String(clientId || "").trim();
   const date = String(businessDate || "").trim();
@@ -138,6 +139,8 @@ export async function recordInventoryStockUsage({
       usageReason: reason,
       notes: noteText,
       shiftId: String(shiftId || "").trim(),
+      // Staff counted what was left (usage = stock − counted); shown as "Last count" when ordering.
+      ...(countedQty !== null && Number.isFinite(Number(countedQty)) ? { countedQty: Number(countedQty) } : {}),
       sourceLocalId: localId || "",
       userId: uid,
       userName: String(userName || "").trim(),
@@ -164,6 +167,36 @@ function mapUsageSnap(snap) {
   return snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => numMoney(b.dateMs) - numMoney(a.dateMs));
+}
+
+/**
+ * Latest staff count per item ("Count what's left") over the last `days` business days up to
+ * endDate — for showing "Last count" when ordering. Map itemId → { qty, by, date, dateMs }.
+ */
+export async function fetchLastCounts(clientId, endDate, days = 14) {
+  const shop = String(clientId || "").trim();
+  const end = /^\d{4}-\d{2}-\d{2}$/.test(String(endDate || "")) ? new Date(`${endDate}T12:00:00`) : new Date();
+  const dates = [];
+  for (let i = 0; i < days; i += 1) {
+    const d = new Date(end);
+    d.setDate(d.getDate() - i);
+    dates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+  }
+  const out = new Map();
+  if (!shop) return out;
+  const snaps = await Promise.all(dates.map((date) => getDocs(todayStockUsageQuery(shop, date)).catch(() => null)));
+  for (const snap of snaps) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      const m = d.data() || {};
+      if (typeof m.countedQty !== "number" || !m.itemId) continue;
+      const prev = out.get(m.itemId);
+      if (!prev || numMoney(m.dateMs) > prev.dateMs) {
+        out.set(m.itemId, { qty: m.countedQty, by: String(m.userName || ""), date: String(m.businessDate || ""), dateMs: numMoney(m.dateMs) });
+      }
+    }
+  }
+  return out;
 }
 
 /** One-shot fetch for Today's usage (used after sync + as listener fallback). */
