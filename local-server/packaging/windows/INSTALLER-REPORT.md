@@ -7,9 +7,11 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.48.exe` after build (from `5190823`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.49.exe` after build (from `34b10f6`).
 
 Includes:
+- Day file sends the items sold to the office (for recipes and the usage check)
+- Phone: Shop Settings and Menu Setup fit the screen (tabs scroll); Orders invoice numbers are easier to tap
 - Phone: remove an item from the order ("−" at 1 with Undo, cart with bin and Clear, Remove in Edit)
 - Phone: Reports, Rider Cash and the top bar fit the screen
 - Closing / opening count: the Locker is not counted every time (worked out from transfers; can still be entered)
