@@ -800,6 +800,7 @@ service cloud.firestore {
         && request.resource.data.parts.size() > 0
         && request.resource.data.parts.size() <= 6
         && request.resource.data.kind in ['PURCHASE', 'EXPENSE', 'SALARY', 'OTHER']
+        && request.resource.data.get('payType', '') in ['', 'SUPPLIER', 'SALARY', 'ADVANCE', 'BILL']
         && request.resource.data.createdBy == request.auth.uid;
       allow update: if canShopMoney(resource.data.clientId)
         && request.resource.data.clientId == resource.data.clientId
@@ -827,6 +828,25 @@ service cloud.firestore {
         && shopDayOpen(resource.data.clientId, resource.data.businessDate);
       allow delete: if false;
     }
+    // Shop page Pay out: the shop's fixed bills (rent, electricity…). Shop admin keeps the list; chosen staff pay them.
+    match /shop_fixed_bills/{id} {
+      allow read: if canShopMoney(resource.data.clientId);
+      allow create: if canManageClient(request.resource.data.clientId)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.amountCents is int
+        && request.resource.data.amountCents > 0
+        && request.resource.data.dayOfMonth is int
+        && request.resource.data.dayOfMonth >= 1
+        && request.resource.data.dayOfMonth <= 31;
+      allow update: if canManageClient(resource.data.clientId)
+        && request.resource.data.clientId == resource.data.clientId
+        && request.resource.data.amountCents is int
+        && request.resource.data.amountCents > 0;
+      allow delete: if false;
+    }
+
     // Running numbers for shop payouts / transfers (taken in a transaction).
     match /shop_counters/{clientId} {
       allow read: if canShopMoney(clientId);

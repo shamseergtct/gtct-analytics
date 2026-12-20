@@ -1651,6 +1651,25 @@ exports.restaurantPosOfficeSendDay = onCall({ region: "asia-south1" }, async (re
   return { ok: true, version: Number(snap.data()?.d?.[date] || 0), sentAt: Date.now(), duesNote };
 });
 
+/**
+ * Shop page Pay out (Basic shops): suppliers and staff from Parties with what is due — the same
+ * calculation as the dues list the office sends to a GTCT POS. Shop admin / admin / super admin,
+ * or staff with the Shop page.
+ */
+exports.shopDues = onCall({ region: "asia-south1" }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "You must be logged in.");
+  const clientId = String(request.data?.clientId || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(clientId)) throw new HttpsError("invalid-argument", "Shop is required.");
+  const user = (await db.collection("users").doc(request.auth.uid).get()).data() || {};
+  const role = String(user.role || "");
+  const shops = Array.isArray(user.assignedShops) ? user.assignedShops : [];
+  const allowed = user.isActive !== false && (role === "super_admin"
+    || (["admin", "shop_admin"].includes(role) && shops.includes(clientId))
+    || (role === "staff" && shops.includes(clientId) && user.shopMoney === true));
+  if (!allowed) throw new HttpsError("permission-denied", "You cannot see this shop's dues.");
+  return posPartyDues(clientId);
+});
+
 /** Banks of a shop day: card sales from the Z-report, plus banks used only by payouts / transfers (0 sales), like the POS. */
 function shopDayBanks(z, payouts, transfers) {
   const out = new Map();
@@ -1768,7 +1787,11 @@ exports.shopCloseDay = onCall({ region: "asia-south1" }, async (request) => {
       parts: (p.parts || []).map((x) => ({ account: x.account, bankAccountId: x.bankAccountId || "", bankName: String(x.bankName || ""), cents: cents(x.cents) })),
       note: String(p.note || ""), posDocId: p.posDocId || "", detailsStatus: "NEEDS_DETAILS", status: p.status, cancelReason: String(p.cancelReason || ""),
       by: String(p.createdByName || ""), createdAt: p.createdAtMs ? new Date(p.createdAtMs).toISOString() : "",
-      ...(p.payTo ? { payTo: p.payTo, payMonth: String(p.payMonth || "") } : {}), ...(p.billNo ? { billNo: String(p.billNo) } : {}) })),
+      // Pay out (supplier / salary / advance / fixed bill) as the POS sends it; quick payout keeps payTo + month.
+      ...(p.payType ? { payType: p.payType, payTo: p.payTo || null, payMonth: String(p.payMonth || ""),
+        billName: p.payType === "BILL" ? String(p.billName || p.payTo?.name || "") : "", billCategory: p.payType === "BILL" ? String(p.billCategory || "") : "" }
+        : p.payTo ? { payTo: p.payTo, payMonth: String(p.payMonth || "") } : {}),
+      ...(p.billNo ? { billNo: String(p.billNo) } : {}) })),
     creditCollected: null, advance: null, cashInHand, byOrderType: [], voids: { count: 0, cents: 0 },
     zReport: { docId: z.docId, by: String(z.by || ""), at: z.at || null },
   };

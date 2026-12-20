@@ -8,6 +8,7 @@ import ShopPosDay from "./ShopPosDay.jsx";
 import {
   ACCOUNT_LABEL, accountKeys, cancelEntry, closeDay, editPayout, getDay, listDayEntries, localDate,
   officeChecked, openDay, openDayOf, saveCount, savePayout, saveTransfer, saveZReport, shopBanks, shopParties,
+  BILL_CATEGORIES, PAY_LABEL, fixedBills, saveFixedBill, shopDues,
 } from "../utils/shopMoney.js";
 
 /**
@@ -60,6 +61,7 @@ export default function ShopDay() {
   const [parties, setParties] = useState({ suppliers: [], staff: [], customers: [] });
   const [entries, setEntries] = useState({ payouts: [], transfers: [] });
   const [checkedAt, setCheckedAt] = useState(0);
+  const [bills, setBills] = useState([]);
   const [msg, setMsg] = useState({ ok: true, text: "" });
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -83,10 +85,12 @@ export default function ShopDay() {
         useDate = open?.businessDate || localDate();
         setDate(useDate);
       }
-      const [dd, e, ck] = await Promise.all([getDay(clientId, useDate), listDayEntries(clientId, useDate), officeChecked(clientId, useDate)]);
+      const [dd, e, ck, fb] = await Promise.all([getDay(clientId, useDate), listDayEntries(clientId, useDate), officeChecked(clientId, useDate),
+        fixedBills(clientId, useDate).catch(() => [])]);
       setDay(dd);
       setEntries(e);
       setCheckedAt(ck);
+      setBills(fb);
     } catch (err) {
       setMsg({ ok: false, text: err?.message || "Could not load the day." });
     } finally {
@@ -133,6 +137,8 @@ export default function ShopDay() {
   const closed = day?.status === "CLOSED";
   const active = (list) => list.filter((x) => x.status === "ACTIVE");
   const common = { clientId, client, date, banks, parties, user, displayName, busy, act, m, toC, fromC, dec, open };
+  // Fixed bills overdue or due within 3 days, not paid this month.
+  const billsDue = bills.filter((b) => b.isActive !== false && !b.paid && b.daysLeft <= 3);
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-3 text-slate-100">
@@ -178,6 +184,17 @@ export default function ShopDay() {
               Payouts {active(entries.payouts).length} · {m(active(entries.payouts).reduce((n, p) => n + p.totalCents, 0))} · Transfers {active(entries.transfers).length}
             </span>
           </div>
+          {billsDue.length ? (
+            <div className="rounded-xl border border-amber-700/60 bg-amber-950/30 p-3 text-sm text-amber-100">
+              <div className="font-semibold">Bills to pay</div>
+              {billsDue.map((b) => (
+                <div key={b.id}>
+                  {b.name} · {m(b.amountCents)} · {b.daysLeft < 0 ? `overdue since ${b.dueDate}` : b.daysLeft === 0 ? "due today" : `due ${b.dueDate} (in ${b.daysLeft} day${b.daysLeft === 1 ? "" : "s"})`}
+                </div>
+              ))}
+              {open ? <button type="button" className="mt-1 text-xs text-sky-300 underline" onClick={() => setTab("money")}>Pay out in Money</button> : null}
+            </div>
+          ) : null}
           <CountCard key={`o${day.opening?.at || 0}${banks.length}`} kind="OPEN" day={day} {...common} />
           <ZReportCard day={day} {...common} />
           <CountCard key={`c${day.closing?.at || 0}${banks.length}`} kind="CLOSE" day={day} {...common} />
@@ -203,9 +220,11 @@ export default function ShopDay() {
 
       {!loading && day && tab === "money" ? (
         <div className="space-y-4">
+          {open ? <PayOutForm {...common} bills={bills} /> : null}
           {open ? <PayoutForm {...common} /> : null}
           {open ? <TransferForm {...common} /> : null}
           <EntryList entries={entries} {...common} />
+          {canManageShopOps ? <FixedBillsCard bills={bills} {...common} /> : null}
         </div>
       ) : null}
 
@@ -599,6 +618,214 @@ function PayoutForm({ banks, parties, busy, act, toC, clientId, client, date, us
   );
 }
 
+/**
+ * Pay out (as on the POS): pay a supplier what is due, a staff salary or advance, or a fixed bill.
+ * Dues come from the office's books (same as the POS's dues list).
+ */
+function PayOutForm({ banks, parties, bills, busy, act, toC, clientId, client, date, user, displayName, m, dec }) {
+  const blank = { type: "", staffMode: "SALARY", partyId: "", newName: "", billId: "", month: thisMonth(), amount: "", parts: [{ acc: "DRAWER", value: "" }], billNo: "", note: "" };
+  const [f, setF] = useState(blank);
+  const [file, setFile] = useState(null);
+  const [dues, setDues] = useState(null);
+  const [duesErr, setDuesErr] = useState("");
+  const accs = accountOptions(banks, false);
+  const total = toC(f.amount);
+  const split = f.parts.length > 1;
+  const partsC = split ? f.parts.map((p) => toC(p.value)) : [total];
+  const left = total - partsC.reduce((n, c) => n + c, 0);
+  const due = (balance) => (Number(balance) > 0 ? ` · due ${m(Math.round(Number(balance) * 10 ** dec))}` : "");
+  const suppliers = dues?.suppliers?.length ? dues.suppliers : parties.suppliers;
+  const staff = dues?.staff?.length ? dues.staff : parties.staff;
+  const billList = (bills || []).filter((b) => b.isActive !== false);
+
+  function choose(type) {
+    setF({ ...blank, type });
+    setFile(null);
+    if (type !== "BILL" && !dues) {
+      setDuesErr("");
+      shopDues(clientId).then(setDues).catch((e) => setDuesErr(e?.message || "Could not load what is due."));
+    }
+  }
+  function pickBill(id) {
+    const b = billList.find((x) => x.id === id);
+    const acc = b?.account && accs.some((a) => a.v === b.account) ? b.account : "DRAWER";
+    setF({ ...f, billId: id, amount: b ? ((b.amountCents || 0) / 10 ** dec).toFixed(dec) : f.amount, parts: [{ acc, value: "" }] });
+  }
+
+  let need = "";
+  if (f.type === "SUPPLIER" && !f.partyId) need = "Choose the supplier";
+  else if (f.type === "SUPPLIER" && f.partyId === "new" && !f.newName.trim()) need = "Type the supplier's name";
+  else if (f.type === "STAFF" && !f.partyId) need = "Choose the staff member";
+  else if (f.type === "BILL" && !f.billId) need = "Choose the bill";
+  else if (!(total > 0)) need = "Enter the amount";
+  else if (split && left !== 0) need = `${m(Math.abs(left))} ${left > 0 ? "not given to an account" : "too much"}`;
+
+  async function save() {
+    const ok = await act(async () => {
+      const payType = f.type === "STAFF" ? f.staffMode : f.type;
+      const bill = billList.find((x) => x.id === f.billId);
+      let payTo = null;
+      if (f.type === "SUPPLIER") {
+        if (f.partyId === "new") {
+          const same = suppliers.find((x) => String(x.name).trim().toLowerCase() === f.newName.trim().toLowerCase());
+          if (same) throw new Error(`${same.name} is on the list — choose it.`);
+          payTo = { id: "", code: "", name: f.newName.trim(), isNew: true };
+        } else {
+          const x = suppliers.find((y) => y.id === f.partyId);
+          payTo = x ? { id: x.id, code: x.code || "", name: x.name } : null;
+        }
+      } else if (f.type === "STAFF") {
+        const x = staff.find((y) => y.id === f.partyId);
+        payTo = x ? { id: x.id, code: x.code || "", name: x.name } : null;
+      } else if (bill) {
+        payTo = { id: "", code: "", name: bill.name };
+      }
+      let posDocId = "";
+      if (file) posDocId = await uploadPhoto({ clientId, client, file, type: payType === "SUPPLIER" ? "PURCHASE" : payType === "BILL" ? "EXPENSE" : "SALARY",
+        note: `${PAY_LABEL[payType]}${payTo?.name ? ` · ${payTo.name}` : ""}`, user, userName: displayName });
+      await savePayout(clientId, date, {
+        payType, totalCents: total, note: f.note, posDocId, payTo, payMonth: f.month, billNo: f.billNo,
+        billId: bill?.id || "", billName: bill?.name || "", billCategory: bill?.category || "OTHER",
+        parts: f.parts.map((x, i) => ({ ...sideOf(x.acc, banks), cents: partsC[i] })),
+      }, user, displayName);
+    }, "Paid out.");
+    if (ok) { setF(blank); setFile(null); }
+  }
+
+  const choice = (on) => `flex-1 rounded-lg border px-3 py-2 text-sm ${on ? "border-sky-500 bg-sky-900/40 text-sky-100" : "border-slate-700 text-slate-200"}`;
+  return (
+    <div className={box}>
+      <div className="font-semibold">Pay out</div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" className={choice(f.type === "SUPPLIER")} onClick={() => choose("SUPPLIER")}>Supplier</button>
+        <button type="button" className={choice(f.type === "STAFF")} onClick={() => choose("STAFF")}>Staff salary / advance</button>
+        <button type="button" className={choice(f.type === "BILL")} onClick={() => choose("BILL")}>Fixed bill</button>
+      </div>
+      {f.type ? (
+        <div className="mt-3 space-y-2 text-sm">
+          {duesErr && f.type !== "BILL" ? <p className="text-xs text-amber-300">{duesErr} The list below has no due amounts.</p> : null}
+          {f.type !== "BILL" && !dues && !duesErr ? <p className="text-xs text-slate-400">Loading what is due…</p> : null}
+          {f.type === "SUPPLIER" ? (
+            <>
+              <select aria-label="Supplier" className={`${input} w-full`} value={f.partyId} onChange={(e) => setF({ ...f, partyId: e.target.value })}>
+                <option value="">Supplier…</option>
+                {suppliers.map((x) => <option key={x.id} value={x.id}>{[x.code, x.name].filter(Boolean).join(" · ")}{due(x.balance)}</option>)}
+                <option value="new">+ Supplier not on the list</option>
+              </select>
+              {f.partyId === "new" ? <input aria-label="New supplier name" className={`${input} w-full`} placeholder="Supplier's name (the office adds it to Parties)" value={f.newName} onChange={(e) => setF({ ...f, newName: e.target.value })} /> : null}
+              <input aria-label="Supplier bill number" className={`${input} w-full`} placeholder="Bill no. (optional)" value={f.billNo} onChange={(e) => setF({ ...f, billNo: e.target.value })} />
+            </>
+          ) : null}
+          {f.type === "STAFF" ? (
+            <>
+              <div className="flex gap-2">
+                <button type="button" className={choice(f.staffMode === "SALARY")} onClick={() => setF({ ...f, staffMode: "SALARY" })}>Salary</button>
+                <button type="button" className={choice(f.staffMode === "ADVANCE")} onClick={() => setF({ ...f, staffMode: "ADVANCE" })}>Advance</button>
+              </div>
+              <select aria-label="Staff member" className={`${input} w-full`} value={f.partyId} onChange={(e) => setF({ ...f, partyId: e.target.value })}>
+                <option value="">Staff member…</option>
+                {staff.map((x) => <option key={x.id} value={x.id}>{[x.code, x.name].filter(Boolean).join(" · ")}{due(x.balance)}</option>)}
+              </select>
+              {f.staffMode === "SALARY" ? <input aria-label="Salary month" type="month" className={input} value={f.month} onChange={(e) => setF({ ...f, month: e.target.value })} /> : null}
+            </>
+          ) : null}
+          {f.type === "BILL" ? (
+            billList.length ? (
+              <>
+                <select aria-label="Fixed bill" className={`${input} w-full`} value={f.billId} onChange={(e) => pickBill(e.target.value)}>
+                  <option value="">Bill…</option>
+                  {billList.map((b) => <option key={b.id} value={b.id}>{b.name} · {m(b.amountCents)} · day {b.dayOfMonth}{b.paid ? " · paid this month" : ""}</option>)}
+                </select>
+                <input aria-label="Bill month" type="month" className={input} value={f.month} onChange={(e) => setF({ ...f, month: e.target.value })} />
+              </>
+            ) : <p className="text-xs text-slate-400">No fixed bills yet. The shop admin adds them under Fixed bills below.</p>
+          ) : null}
+          <input aria-label="Pay out amount" className={`${input} w-full`} inputMode="decimal" placeholder="Amount" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
+          <div className="space-y-1">
+            <span className="text-slate-400">Paid from</span>
+            {f.parts.map((p, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <select aria-label={`Pay out from ${i + 1}`} className={input} value={p.acc}
+                  onChange={(e) => setF({ ...f, parts: f.parts.map((x, j) => (j === i ? { ...x, acc: e.target.value } : x)) })}>
+                  {accs.map((a) => <option key={a.v} value={a.v}>{a.label}</option>)}
+                </select>
+                {split ? <input aria-label={`Pay out amount from ${i + 1}`} className={`${input} w-28`} inputMode="decimal" value={p.value}
+                  onChange={(e) => setF({ ...f, parts: f.parts.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })} /> : null}
+                {split ? <button type="button" className="text-xs text-rose-300" onClick={() => setF({ ...f, parts: f.parts.filter((_, j) => j !== i) })}>Remove</button> : null}
+              </div>
+            ))}
+            {f.parts.length < 4 ? (
+              <button type="button" className="text-xs text-sky-300" onClick={() => setF({ ...f, parts: [...f.parts, { acc: accs.find((a) => !f.parts.some((x) => x.acc === a.v))?.v || "DRAWER", value: "" }] })}>
+                + Pay part from another account
+              </button>
+            ) : null}
+          </div>
+          <input aria-label="Pay out note" className={`${input} w-full`} placeholder="Note (optional)" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
+          <label className="block">
+            <span className="text-slate-400">Receipt photo or PDF (optional)</span>
+            <input aria-label="Pay out photo" type="file" accept="image/*,application/pdf" capture="environment" className="mt-1 block text-xs"
+              onChange={(e) => setFile(e.target.files?.[0] || null)} />
+          </label>
+          <div className="flex items-center gap-3">
+            <button type="button" className={btn} disabled={busy || !!need} onClick={save}>Pay out</button>
+            <button type="button" className={btn2} onClick={() => setF(blank)}>Cancel</button>
+            {need ? <span className="text-xs text-amber-300">{need}</span> : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Shop admin: the shop's fixed bills (rent, electricity…) — staff pay them from Pay out. */
+function FixedBillsCard({ bills, banks, busy, act, toC, fromC, clientId, user, m }) {
+  const [edit, setEdit] = useState(null);
+  const accs = accountOptions(banks, false);
+  const blank = { id: "", name: "", amount: "", dayOfMonth: "1", category: "UTILITY BILL", account: "DRAWER", isActive: true };
+  const start = (b) => setEdit(b ? { id: b.id, name: b.name, amount: fromC(b.amountCents), dayOfMonth: String(b.dayOfMonth), category: b.category || "OTHER", account: b.account || "DRAWER", isActive: b.isActive !== false } : blank);
+  return (
+    <div className={box}>
+      <div className="flex items-center justify-between">
+        <span className="font-semibold">Fixed bills</span>
+        {!edit ? <button type="button" className={btn2} onClick={() => start(null)}>+ Add bill</button> : null}
+      </div>
+      {bills.length ? (
+        <ul className="mt-2 divide-y divide-slate-800 text-sm">
+          {bills.map((b) => (
+            <li key={b.id} className={`flex flex-wrap items-center justify-between gap-2 py-2 ${b.isActive === false ? "opacity-50" : ""}`}>
+              <span>{b.name} · {m(b.amountCents)} · day {b.dayOfMonth} · {b.category}{b.isActive === false ? " · stopped" : b.paid ? " · ✓ paid this month" : ""}</span>
+              <button type="button" className="text-xs text-sky-300" onClick={() => start(b)}>Change</button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="mt-1 text-sm text-slate-400">Rent, electricity, internet… Add them once; a reminder shows on Today when one is due.</p>}
+      {edit ? (
+        <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+          <input aria-label="Bill name" className={input} placeholder="Name (e.g. Shop rent)" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
+          <input aria-label="Bill amount" className={input} inputMode="decimal" placeholder="Usual amount" value={edit.amount} onChange={(e) => setEdit({ ...edit, amount: e.target.value })} />
+          <label className="flex items-center gap-2"><span className="text-slate-400">Due on day</span>
+            <input aria-label="Bill day" className={`${input} w-20`} inputMode="numeric" value={edit.dayOfMonth} onChange={(e) => setEdit({ ...edit, dayOfMonth: e.target.value.replace(/\D/g, "") })} />
+          </label>
+          <select aria-label="Bill category" className={input} value={edit.category} onChange={(e) => setEdit({ ...edit, category: e.target.value })}>
+            {BILL_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <select aria-label="Bill paid from" className={input} value={edit.account} onChange={(e) => setEdit({ ...edit, account: e.target.value })}>
+            {accs.map((a) => <option key={a.v} value={a.v}>Usually paid from {a.label}</option>)}
+          </select>
+          {edit.id ? (
+            <label className="flex items-center gap-2"><input type="checkbox" checked={edit.isActive} onChange={(e) => setEdit({ ...edit, isActive: e.target.checked })} /> Still paid every month</label>
+          ) : null}
+          <div className="flex gap-2 sm:col-span-2">
+            <button type="button" className={btn} disabled={busy}
+              onClick={async () => { const ok = await act(() => saveFixedBill(clientId, { ...edit, amountCents: toC(edit.amount) }, user), "Bill saved."); if (ok) setEdit(null); }}>Save</button>
+            <button type="button" className={btn2} onClick={() => setEdit(null)}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function TransferForm({ banks, busy, act, toC, clientId, date, user, displayName }) {
   const accs = accountOptions(banks, true);
   const blank = { from: "DRAWER", to: banks[0] ? `BANK:${banks[0].id}` : "LOCKER", amount: "", note: "" };
@@ -644,7 +871,7 @@ function EntryList({ entries, open, busy, act, m, toC, fromC, user }) {
           {entries.payouts.map((p) => (
             <li key={p.id} className="py-2">
               <div className={`flex flex-wrap justify-between gap-2 ${p.status === "CANCELLED" ? "line-through opacity-60" : ""}`}>
-                <span>Payout #{p.no} · {KIND[p.kind]}{p.payTo?.name ? ` · ${p.payTo.name}${p.payTo.isNew ? " (new)" : ""}` : ""}{p.payMonth ? ` · ${p.payMonth}` : ""} · {parts(p)}</span>
+                <span>Payout #{p.no} · {PAY_LABEL[p.payType] || KIND[p.kind]}{p.payTo?.name ? ` · ${p.payTo.name}${p.payTo.isNew ? " (new)" : ""}` : ""}{p.payMonth ? ` · ${p.payMonth}` : ""} · {parts(p)}</span>
                 <span className="font-semibold">{m(p.totalCents)}</span>
               </div>
               {p.note ? <div className="text-xs text-slate-500">{p.note}</div> : null}

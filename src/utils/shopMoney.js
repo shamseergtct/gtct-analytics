@@ -138,6 +138,55 @@ async function nextNo(clientId, field) {
  *   payTo: { id, code, name, isNew? } | null, payMonth, billNo }
  * Same rules as the POS: purchase needs the bill photo and a supplier; salary needs staff and month.
  */
+export const PAY_KIND = { SUPPLIER: "PURCHASE", SALARY: "SALARY", ADVANCE: "SALARY", BILL: "EXPENSE" };
+export const PAY_LABEL = { SUPPLIER: "Supplier payment", SALARY: "Salary", ADVANCE: "Staff advance", BILL: "Fixed bill" };
+export const BILL_CATEGORIES = ["UTILITY BILL", "RENT", "MAINTENANCE", "WAGE", "SALARY", "OTHER"];
+
+/** Suppliers and staff with what is due (same as the POS's dues list). */
+export async function shopDues(clientId) {
+  const out = await httpsCallable(functions, "shopDues")({ clientId });
+  return out.data || { suppliers: [], staff: [] };
+}
+
+/** Due date of a bill in a month (day 31 → last day of a short month). */
+export function dueDateIn(month, day) {
+  const [y, m] = month.split("-").map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return `${month}-${String(Math.min(Number(day) || 1, last)).padStart(2, "0")}`;
+}
+
+/** The shop's fixed bills with this month's due date and whether it is paid. */
+export async function fixedBills(clientId, date) {
+  const month = String(date || localDate()).slice(0, 7);
+  const [bs, ps] = await Promise.all([
+    getDocs(query(collection(db, "shop_fixed_bills"), where("clientId", "==", clientId))),
+    getDocs(query(collection(db, "shop_payouts"), where("clientId", "==", clientId), where("payType", "==", "BILL"), where("payMonth", "==", month))),
+  ]);
+  const paid = new Set(ps.docs.map((d) => d.data()).filter((p) => p.status === "ACTIVE").map((p) => p.billId));
+  const today = new Date(`${String(date || localDate())}T12:00:00`);
+  return bs.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .map((b) => {
+      const dueDate = dueDateIn(month, b.dayOfMonth);
+      const daysLeft = Math.round((new Date(`${dueDate}T12:00:00`) - today) / 86400000);
+      return { ...b, month, dueDate, daysLeft, paid: paid.has(b.id) };
+    })
+    .sort((a, b) => a.dayOfMonth - b.dayOfMonth || String(a.name).localeCompare(String(b.name)));
+}
+
+/** Shop admin: add or change a fixed bill. */
+export async function saveFixedBill(clientId, bill, user) {
+  const name = String(bill.name || "").trim().slice(0, 80);
+  const amountCents = Math.round(Number(bill.amountCents) || 0);
+  const dayOfMonth = Math.round(Number(bill.dayOfMonth) || 0);
+  if (!name) throw new Error("Write the bill's name.");
+  if (!(amountCents > 0)) throw new Error("Enter the usual amount.");
+  if (!(dayOfMonth >= 1 && dayOfMonth <= 31)) throw new Error("Choose the day of the month it is due (1–31).");
+  const data = { clientId, name, amountCents, dayOfMonth, category: BILL_CATEGORIES.includes(bill.category) ? bill.category : "OTHER",
+    account: String(bill.account || "DRAWER"), isActive: bill.isActive !== false, updatedAtMs: Date.now(), updatedBy: user?.uid || "" };
+  if (bill.id) await updateDoc(doc(db, "shop_fixed_bills", bill.id), data);
+  else await setDoc(doc(collection(db, "shop_fixed_bills")), { ...data, createdAtMs: Date.now(), createdBy: user?.uid || "" });
+}
+
 export async function savePayout(clientId, date, p, user, userName) {
   const total = Math.round(Number(p.totalCents) || 0);
   if (!(total > 0)) throw new Error("Enter the amount.");
@@ -147,15 +196,30 @@ export async function savePayout(clientId, date, p, user, userName) {
   if (parts.reduce((n, x) => n + x.cents, 0) !== total) throw new Error("The accounts must add up to the amount.");
   const keys = parts.map((x) => `${x.account}:${x.bankAccountId}`);
   if (new Set(keys).size !== keys.length) throw new Error("The same account is chosen twice.");
-  if (p.kind === "PURCHASE" && !p.posDocId) throw new Error("Add the bill photo or PDF — a purchase needs its bill.");
-  if (p.kind === "PURCHASE" && !p.payTo?.name) throw new Error("Choose the supplier.");
-  if (p.kind === "SALARY" && (!p.payTo?.id || !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(p.payMonth || "")))) throw new Error("Choose the staff member and the month.");
+  const payType = PAY_KIND[p.payType] ? p.payType : "";
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(p.payMonth || "")) ? p.payMonth : "";
+  if (payType) {
+    // Pay out (as on the POS): supplier due, staff salary / advance, fixed bill.
+    if (payType === "SUPPLIER" && !p.payTo?.name) throw new Error("Choose the supplier.");
+    if ((payType === "SALARY" || payType === "ADVANCE") && !p.payTo?.id) throw new Error("Choose the staff member.");
+    if ((payType === "SALARY" || payType === "BILL") && !month) throw new Error("Choose the month.");
+    if (payType === "BILL" && !p.billId) throw new Error("Choose the bill.");
+    p = { ...p, kind: PAY_KIND[payType] };
+  } else {
+    if (p.kind === "PURCHASE" && !p.posDocId) throw new Error("Add the bill photo or PDF — a purchase needs its bill.");
+    if (p.kind === "PURCHASE" && !p.payTo?.name) throw new Error("Choose the supplier.");
+    if (p.kind === "SALARY" && (!p.payTo?.id || !month)) throw new Error("Choose the staff member and the month.");
+  }
   const u = who(user, userName);
   const no = await nextNo(clientId, "payoutNo");
   const ref = doc(collection(db, "shop_payouts"));
   const data = {
     clientId, businessDate: date, no, kind: p.kind, totalCents: total, parts, note: String(p.note || "").trim().slice(0, 200),
-    posDocId: p.posDocId || "", payTo: p.payTo || null, payMonth: p.kind === "SALARY" ? p.payMonth : "", billNo: String(p.billNo || "").trim().slice(0, 60),
+    posDocId: p.posDocId || "", payTo: p.payTo || null,
+    payMonth: payType === "SALARY" || payType === "BILL" || (!payType && p.kind === "SALARY") ? month : "",
+    billNo: String(p.billNo || "").trim().slice(0, 60),
+    ...(payType ? { payType } : {}),
+    ...(payType === "BILL" ? { billId: p.billId, billName: String(p.billName || "").slice(0, 80), billCategory: String(p.billCategory || "OTHER") } : {}),
     status: "ACTIVE", cancelReason: "", createdBy: u.uid, createdByName: u.name, createdAtMs: Date.now(), updatedAtMs: Date.now(),
   };
   await setDoc(ref, data);

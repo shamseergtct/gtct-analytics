@@ -607,3 +607,11 @@
 @media(max-width:490px){.split-grid,.payment-allocation-summary{grid-template-columns:minmax(0,1fr);}}
 
 /* Void bill styles live in voidBill.css (shared by list + board dialog). */
+
+/* Invoice number: a finger-sized tap area (the text stays the same size). */
+.order-card button.linkish,
+.orders-table button.linkish {
+  min-height: 40px;
+  padding: 0.35rem 0.25rem;
+  margin: -0.35rem -0.25rem;
+}

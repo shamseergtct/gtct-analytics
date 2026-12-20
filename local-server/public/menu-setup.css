@@ -1427,3 +1427,27 @@ body.item-editor-open {
 .station-switch.is-on .station-switch-track::after { transform: translateX(14px); }
 .station-switch:focus-within { outline: 2px solid #378add; outline-offset: 2px; }
 .station-admin-row.is-off .station-admin-main strong { color: #8a96a6; }
+
+/* Menu Setup / Shop Settings: never wider than the screen. The page column may shrink
+   (it sits in a flex column), and on a phone the tab row scrolls sideways inside itself. */
+.menu-shell {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 700px) {
+  /* In a centred flex column the page takes its content's width; on a phone it takes the screen's. */
+  .menu-shell { width: 100%; }
+  .ms-tabs {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+  }
+  .ms-tabs::-webkit-scrollbar { display: none; }
+  .ms-tab {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 0.8rem 0.8rem;
+  }
+}
