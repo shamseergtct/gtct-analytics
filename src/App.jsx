@@ -30,6 +30,7 @@ import Documents from "./pages/Documents.jsx";
 import ShopDay from "./pages/ShopDay.jsx";
 import PosRecipes from "./pages/PosRecipes.jsx";
 import UsageCheck from "./pages/UsageCheck.jsx";
+import DailyMatch from "./pages/DailyMatch.jsx";
 import Help from "./pages/Help";
 
 
@@ -137,6 +138,15 @@ export default function App() {
               <RequireActiveShift>
                 <RestaurantSales />
               </RequireActiveShift>
+            </RoleRoute>
+          }
+        />
+        {/* Daily Match: counted vs expected per account per day, and what is still open for the office */}
+        <Route
+          path="/reports/daily-match"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+              <DailyMatch />
             </RoleRoute>
           }
         />
