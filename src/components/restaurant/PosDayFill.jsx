@@ -11,6 +11,7 @@ import PosPayouts from "./PosPayouts.jsx";
 import PosCounts from "./PosCounts.jsx";
 import PosTransfers from "./PosTransfers.jsx";
 import { findPostedTransferRefs, postTransfer, transferBlocker } from "./posTransferPost.js";
+import PartyPicker from "./PartyPicker.jsx";
 
 const norm = (s) => String(s || "").trim().toLowerCase();
 const rowId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `r${Date.now()}${Math.random()}`);
@@ -44,6 +45,8 @@ export default function PosDayFill({
 }) {
   const key = `${clientId}_${businessDate}`;
   const [loaded, setLoaded] = useState({ key: "", data: null });
+  const [linkQ, setLinkQ] = useState("");
+  const [onlyUnlinked, setOnlyUnlinked] = useState(false);
   const [linksFor, setLinksFor] = useState({ key: "", map: new Map() });
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState("");
@@ -380,29 +383,48 @@ export default function PosDayFill({
               {toLink ? `${toLink} to link` : "All linked"}
             </span>
           </div>
+          {rows.length > 6 ? (
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-800 px-3 py-2 text-sm">
+              <input value={linkQ} onChange={(e) => setLinkQ(e.target.value)} placeholder="Search this list"
+                aria-label="Search POS links" className="min-w-[12rem] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-slate-100" />
+              <label className="flex items-center gap-2 text-slate-300">
+                <input type="checkbox" checked={onlyUnlinked} onChange={(e) => setOnlyUnlinked(e.target.checked)} /> Only not linked
+              </label>
+            </div>
+          ) : null}
           <ul className="divide-y divide-slate-800">
-            {rows.map((r) => (
+            {rows.filter((r) => (!onlyUnlinked || !r.id)
+              && (!linkQ.trim() || `${r.label} ${rowSub(r)}`.toLowerCase().includes(linkQ.trim().toLowerCase()))).map((r) => (
               <li key={r.key} className="grid grid-cols-1 items-center gap-2 px-3 py-2 text-sm sm:grid-cols-[minmax(0,1.2fr)_auto_minmax(0,1.3fr)_7rem]">
                 <div className="min-w-0">
                   <div className="truncate text-slate-100">{r.kind === "bank" ? "🏦 " : ""}{r.label}</div>
                   <div className="text-xs text-slate-400">{rowSub(r)}</div>
                 </div>
                 <span className="hidden text-slate-500 sm:inline" aria-hidden="true">→</span>
-                <select
-                  value={r.id}
-                  disabled={saving === r.key}
-                  onChange={(e) => void choose(r, e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm text-slate-100"
-                  aria-label={`Analytics ${r.kind === "bank" ? "bank account" : "party"} for ${r.label}`}
-                >
-                  <option value="">{r.kind === "bank" ? "Choose bank account…" : "Choose party…"}</option>
-                  {r.kind === "party" && r.pos && canCreateParty && onAddCustomer ? (
-                    <option value={NEW_PARTY}>+ Create new party “{r.pos.name || r.label}”</option>
-                  ) : null}
-                  {r.kind === "bank"
-                    ? bankAccounts.map((a) => <option key={a.id} value={a.id}>{[a.accountName, a.bankName].filter(Boolean).join(" · ")}</option>)
-                    : sortedParties.map((p) => <option key={p.id} value={p.id}>{[p.partyCode, p.name, p.contact || p.phone].filter(Boolean).join(" · ")}</option>)}
-                </select>
+                {r.kind === "party" ? (
+                  <PartyPicker
+                    parties={sortedParties}
+                    value={r.id}
+                    disabled={saving === r.key}
+                    hint={r.pos?.name || r.label}
+                    onChange={(id) => void choose(r, id)}
+                    extraOption={r.pos && canCreateParty && onAddCustomer ? { value: NEW_PARTY, label: `+ Create new party “${r.pos.name || r.label}”` } : null}
+                    ariaLabel={`Analytics party for ${r.label}`}
+                  />
+                ) : (
+                  <select
+                    value={r.id}
+                    disabled={saving === r.key}
+                    onChange={(e) => void choose(r, e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm text-slate-100"
+                    aria-label={`Analytics ${r.kind === "bank" ? "bank account" : "party"} for ${r.label}`}
+                  >
+                    <option value="">{r.kind === "bank" ? "Choose bank account…" : "Choose party…"}</option>
+                    {r.kind === "bank"
+                      ? bankAccounts.map((a) => <option key={a.id} value={a.id}>{[a.accountName, a.bankName].filter(Boolean).join(" · ")}</option>)
+                      : sortedParties.map((p) => <option key={p.id} value={p.id}>{[p.partyCode, p.name, p.contact || p.phone].filter(Boolean).join(" · ")}</option>)}
+                  </select>
+                )}
                 <span className={`text-xs ${r.id ? (r.how === "linked" ? "text-emerald-300" : "text-sky-300") : "text-amber-300"}`}>
                   {saving === r.key ? "Saving…" : r.id ? `✓ ${howText[r.how] || "Linked"}` : "Not linked"}
                 </span>
