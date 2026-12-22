@@ -215,12 +215,14 @@ export async function enqueueStaffReview({
   notes = "",
   userUid,
   userName = "",
+  countedQty = null,
 }) {
   const shop = String(clientId || "").trim();
   const date = String(businessDate || "").trim();
   const itemId = String(item?.id || "").trim();
   const nowMs = Date.now();
   const entryLocalId = reviewEntryLocalId(shop, date, itemId);
+  const counted = countedQty === "" || countedQty == null || !Number.isFinite(Number(countedQty)) ? null : Number(countedQty);
 
   const record = {
     entryLocalId,
@@ -237,6 +239,8 @@ export async function enqueueStaffReview({
     requestedQty:
       requestedQty === "" || requestedQty == null ? "" : String(requestedQty),
     notes: String(notes || "").trim().slice(0, 500),
+    // Daily check count (optional): what staff counted on the shelf.
+    countedQty: counted,
     userUid: String(userUid || "").trim(),
     userName: String(userName || "").trim(),
     createdAtMs: nowMs,

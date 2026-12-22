@@ -119,7 +119,6 @@ export default function StaffInventory() {
     if (!clientId) {
       setItems([]);
       setLoadingItems(false);
-      setLocalStockDelta({});
       return undefined;
     }
 
@@ -266,6 +265,7 @@ export default function StaffInventory() {
 
       {tab === "today" ? (
         <TodayChecklist
+          shiftId={activeShift?.id || ""}
           clientId={clientId}
           businessDate={businessDate}
           items={displayItems}

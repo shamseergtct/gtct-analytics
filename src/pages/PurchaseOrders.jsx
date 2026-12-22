@@ -476,6 +476,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
         unitRate: purchaseUnitRateFromBaseCost(item?.cost, pack),
         attentionStatus: resolved.status,
         notes: resolved.notes,
+        countedQty: row.countedQty ?? null,
         source: "staff",
         alreadyOnPo: selected.has(itemId),
       });
@@ -513,6 +514,13 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
       String(a.itemName || "").localeCompare(String(b.itemName || ""))
     );
   }, [reviewLines, form.lines, itemById, items]);
+
+  // Staff counted more than the system at the daily check: the office decides (stock is never raised by a count).
+  const countAbove = useMemo(
+    () => (reviewLines || []).filter((r) => r.countedQty != null && Number(r.countedQty) > Number(r.stockSnapshot || 0))
+      .map((r) => ({ itemName: String(r.itemName || r.itemCode || "Item"), countedQty: Number(r.countedQty), stockSnapshot: Number(r.stockSnapshot || 0) })),
+    [reviewLines]
+  );
 
   function lineUnitRate(row) {
     if (row.unitRate != null && row.unitRate !== "") {
@@ -1574,6 +1582,12 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                 </button>
               ) : null}
             </div>
+            {countAbove.length ? (
+              <div className="border-b border-slate-800 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
+                Counted more than the system (stock not raised; check for a delivery not entered):{" "}
+                {countAbove.map((r) => `${r.itemName} ${r.countedQty} vs ${r.stockSnapshot}`).join(" · ")}
+              </div>
+            ) : null}
             {!requirements.length ? (
               <div className="px-4 py-6 text-center text-sm text-slate-500">
                 No requirements
@@ -1603,6 +1617,9 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                             </span>
                           ) : null}
                           {req.notes ? ` · ${req.notes}` : ""}
+                          {req.countedQty != null ? (
+                            <span className="text-slate-300"> · counted {req.countedQty}</span>
+                          ) : null}
                         </div>
                       </div>
                       <div className="text-right">

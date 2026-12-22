@@ -19,10 +19,13 @@ export default function ChecklistItemCard({
   onStatus,
   onQtyChange,
   onNotesChange,
+  onCountChange,
   onSave,
   completed = false,
 }) {
   const status = draft?.attentionStatus || "";
+  const countNum = draft?.countedQty === "" || draft?.countedQty == null ? null : Number(draft.countedQty);
+  const countAbove = countNum != null && Number.isFinite(countNum) && countNum > (Number(item?.currentStock) || 0);
   const pending = saveState === "saving";
   const saved = saveState === "saved";
   const failed = saveState === "error";
@@ -58,6 +61,26 @@ export default function ChecklistItemCard({
           ) : null}
         </div>
       </div>
+
+      <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-slate-500">
+        Counted now{item.baseUnit ? ` (${item.baseUnit})` : ""} <span className="normal-case text-slate-600">(optional)</span>
+        <input
+          type="number"
+          inputMode="decimal"
+          min="0"
+          step="any"
+          disabled={pending}
+          value={draft?.countedQty ?? ""}
+          onChange={(e) => onCountChange?.(e.target.value)}
+          className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-base text-white outline-none focus:border-sky-500"
+          placeholder="What is on the shelf now"
+        />
+      </label>
+      {countAbove ? (
+        <p className="mt-1.5 rounded-lg bg-amber-950/50 px-2.5 py-1.5 text-xs text-amber-200">
+          More than the system shows. Stock is not raised; the office will check.
+        </p>
+      ) : null}
 
       <div className="mt-3 grid grid-cols-2 gap-2">
         {ATTENTION_STATUSES.map((key) => {

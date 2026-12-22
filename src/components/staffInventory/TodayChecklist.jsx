@@ -16,12 +16,13 @@ import { formatPackHint, formatStockDisplay } from "../../utils/inventoryPack.js
 import {
   STAFF_INV_ENTRY_TYPE,
   enqueueStaffReview,
+  enqueueStaffUsage,
   listPendingStaffInvEntries,
 } from "../../utils/staffInventoryQueue.js";
 import { runStaffInventorySync } from "../../utils/staffInventorySync.js";
 
 function emptyDraft() {
-  return { attentionStatus: "", requestedQty: "", notes: "" };
+  return { attentionStatus: "", requestedQty: "", notes: "", countedQty: "" };
 }
 
 function ItemListRow({ item, line, currencyDecimals, onOpen }) {
@@ -78,6 +79,7 @@ export default function TodayChecklist({
   currencyDecimals,
   userUid,
   userName,
+  shiftId = "",
   focusItemId = "",
   onFocusConsumed,
   onError,
@@ -157,6 +159,7 @@ export default function TodayChecklist({
             ? null
             : Number(row.requestedQty),
         notes: row.notes || "",
+        countedQty: row.countedQty ?? null,
         completed: true,
         pendingSync: true,
         syncStatus: row.syncStatus,
@@ -197,6 +200,7 @@ export default function TodayChecklist({
                 ? ""
                 : String(line.requestedQty),
             notes: line.notes || "",
+            countedQty: line.countedQty == null ? "" : String(line.countedQty),
           };
         } else if (!next[id]) {
           next[id] = emptyDraft();
@@ -279,6 +283,33 @@ export default function TodayChecklist({
         );
       }
 
+      // Optional count at the daily check. Below stock = usage (same as "Count what's left");
+      // above stock = recorded only, stock is not raised (the office checks it in Purchase Orders).
+      const countRaw = String(draft.countedQty ?? "").trim();
+      const counted = countRaw === "" ? null : Number(countRaw);
+      if (counted != null && (!Number.isFinite(counted) || counted < 0)) {
+        throw new Error("Counted now must be zero or more.");
+      }
+      const savedCount = lineByItemId.get(item.id)?.countedQty;
+      const countChanged = counted != null && (savedCount == null || Number(savedCount) !== counted);
+      const onHand = Number(item.currentStock) || 0;
+      if (countChanged && counted <= onHand) {
+        const used = Math.round((onHand - counted) * 1000) / 1000;
+        const unit = item.baseUnit ? ` ${item.baseUnit}` : "";
+        await enqueueStaffUsage({
+          clientId,
+          businessDate,
+          item,
+          qty: used,
+          usageReason: "DAILY_USE",
+          notes: `Counted ${counted}${unit} left at the daily check (stock was ${onHand}${unit})`,
+          countedQty: counted,
+          userUid,
+          userName,
+          shiftId,
+        });
+      }
+
       await enqueueStaffReview({
         clientId,
         businessDate,
@@ -286,6 +317,7 @@ export default function TodayChecklist({
         attentionStatus: status,
         requestedQty: qty == null ? "" : String(qty),
         notes: draft.notes,
+        countedQty: counted,
         userUid,
         userName,
       });
@@ -373,6 +405,7 @@ export default function TodayChecklist({
             patchDraft(activeItem.id, { requestedQty: value })
           }
           onNotesChange={(value) => patchDraft(activeItem.id, { notes: value })}
+          onCountChange={(value) => patchDraft(activeItem.id, { countedQty: value })}
           onSave={() => void handleSave(activeItem)}
         />
       </div>

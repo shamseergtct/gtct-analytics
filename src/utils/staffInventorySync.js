@@ -100,6 +100,7 @@ async function syncOneEntry(record) {
       attentionStatus: record.attentionStatus,
       requestedQty: record.requestedQty,
       notes: record.notes,
+      countedQty: record.countedQty ?? null,
       userUid: record.userUid,
       userName: record.userName,
     });

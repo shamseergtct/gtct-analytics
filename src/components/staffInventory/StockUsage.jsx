@@ -480,7 +480,9 @@ export default function StockUsage({
 
           <div className="mt-3">
             <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Reason <span className="text-rose-300">(required)</span>
+              Reason {mode === "count"
+                ? <span className="normal-case text-slate-500">(Daily use unless you pick another)</span>
+                : <span className="text-rose-300">(required)</span>}
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2">
               {USAGE_REASONS.map((key) => (

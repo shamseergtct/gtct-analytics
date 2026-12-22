@@ -99,10 +99,13 @@ export async function upsertDailyReviewLine({
   notes = "",
   userUid,
   userName = "",
+  countedQty = null,
 }) {
   const shop = String(clientId || "").trim();
   const date = String(businessDate || "").trim();
   const uid = String(userUid || "").trim();
+  const counted = countedQty === "" || countedQty == null || !Number.isFinite(Number(countedQty)) || Number(countedQty) < 0
+    ? null : numMoney(countedQty);
   const itemId = String(item?.id || "").trim();
   const status = String(attentionStatus || "")
     .trim()
@@ -179,6 +182,8 @@ export async function upsertDailyReviewLine({
       attentionStatus: status,
       requestedQty: qty,
       notes: noteText,
+      // What staff counted at the daily check (null = not counted).
+      countedQty: counted,
       completed: true,
       reviewedBy: uid,
       reviewedByName: String(userName || "").trim(),
