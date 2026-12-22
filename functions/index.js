@@ -1896,7 +1896,11 @@ async function posPartyDues(clientId) {
       if (String(v.category || "").toLowerCase().includes("loan") || String(v.liabilityType || "").toUpperCase() === "LOAN") continue;
       const type = String(v.type || "").trim().toLowerCase();
       const mode = String(v.mode || v.paymentMode || "").trim().toLowerCase().replaceAll(" ", "_");
-      const amount = num(v.amountIn) > 0 ? num(v.amountIn) : num(v.amountOut) > 0 ? num(v.amountOut) : num(v.totalAmount);
+      let amount = num(v.amountIn) > 0 ? num(v.amountIn) : num(v.amountOut) > 0 ? num(v.amountOut) : num(v.totalAmount);
+      // Supplier discount reduces what is owed (same as Party Reports).
+      const disc = num(v.discountAmount ?? v.discountAmt ?? v.discount?.amount);
+      const discSide = String(v.discountSide ?? v.discountPartySide ?? v.discount?.side ?? "").trim().toLowerCase();
+      if (v.discountEnabled && disc > 0 && discSide === "supplier") amount = Math.max(0, amount - disc);
       let delta = 0;
       if ((type.startsWith("pur") || type.startsWith("exp")) && mode === "credit") delta = amount;
       else if (type.startsWith("pay")) delta = -amount;
