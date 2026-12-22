@@ -148,3 +148,23 @@ export function applyTestBackupRetention(env = process.env, options = {}) {
   }
   return { ...plan, deleted, deletionPerformed: true };
 }
+
+/**
+ * Automatic clean-up after the daily backup (no confirmations needed): keeps the newest
+ * `keep` verified copies and every copy younger than `days`; deletes older verified copies.
+ * Damaged or unknown files are never deleted. Only the configured backup folder is touched.
+ */
+export function pruneAutoBackups(env = process.env, { days = 14, keep = 14, now } = {}) {
+  const plan = planTestBackupRetention(env, { days, keep, now });
+  const { backupDir } = getTestBackupPaths(env);
+  let deleted = 0;
+  for (const item of plan.eligible) {
+    const file = path.join(backupDir, item.name);
+    const current = verifyTestBackup(file, env);
+    if (current.manifest.sha256 !== item.sha256 || current.manifest.bytes !== item.bytes) continue;
+    fs.unlinkSync(file);
+    try { fs.unlinkSync(`${file}.json`); } catch { /* manifest already gone */ }
+    deleted++;
+  }
+  return { deleted, kept: plan.snapshotCount - deleted, skipped: plan.skipped.length };
+}

@@ -272,6 +272,8 @@ func hostCycle() bool {
 	env = setEnv(env, "GTCT_LOCAL_PORT", strconv.Itoa(port))
 	env = setEnv(env, "GTCT_LOCAL_DATA_DIR", data)
 	env = setEnv(env, "GTCT_TEST_BACKUP_DIR", backup)
+	// Daily database backup (at start-up and every 24 h); the POS keeps the newest 14.
+	env = setEnv(env, "GTCT_ENABLE_TEST_AUTO_BACKUP", "true")
 	env = setEnv(env, "GTCT_ALLOW_DEV_TOKEN", "false")
 
 	if useLAN {

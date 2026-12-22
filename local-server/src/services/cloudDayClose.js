@@ -166,10 +166,15 @@ export function buildDaySummary(shopId, businessDate) {
       by: t.createdByName || "", createdAt: t.createdAt })),
     // Closing count / opening amounts of the day's shifts, with expected per account (Analytics only).
     counts: safeCounts(shopId, businessDate),
-    // Items sold (per menu item and size) — Analytics takes the ingredients out of stock with the recipes.
+    // Items sold (per menu item and size): Usage Check (recipes) and item margin in Analytics.
     itemsSold: (report.items || []).filter((r) => Number(r.quantity) > 0).slice(0, 2000).map((r) => ({
       itemId: r.itemId, variantId: r.variantId || "", name: String(r.itemName || "").slice(0, 120),
-      category: String(r.category || "").slice(0, 60), qty: Number(r.quantity) })),
+      category: String(r.category || "").slice(0, 60), qty: Number(r.quantity),
+      // Line totals before the bill discount (minor units) — item margin in Analytics.
+      revenueCents: Number(r.revenueCents || 0) })),
+    // Sales per hour of the day (shop time zone), hours with sales only — busy / quiet hours in Analytics.
+    hourly: (report.hourly?.hours || []).filter((h) => Number(h.orderCount) > 0).map((h) => ({
+      hour: h.hour, orders: Number(h.orderCount), cents: Number(h.totalCents || 0) })),
     payouts: (report.payouts?.list || []).map((p) => ({
       id: `PO:${p.payoutId}`, no: p.payoutNo, kind: p.kind, totalCents: p.totalCents,
       parts: p.parts.map((x) => ({ account: x.account, bankAccountId: x.bankAccountId || "", bankName: x.bankName || "", cents: x.amountCents })),

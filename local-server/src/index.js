@@ -7,7 +7,7 @@ import { startDispatchLoop } from "./print/dispatcher.js";
 import { seedIfEmpty } from "./seed/sampleData.js";
 import { repairStations } from "./services/stations.js";
 import { startTestAutoBackups } from "./backup/testBackup.js";
-import { recordTestBackupAttempt } from "./backup/testBackupManagement.js";
+import { pruneAutoBackups, recordTestBackupAttempt } from "./backup/testBackupManagement.js";
 import { cloudSyncOff, startCloudDeliveryBridgeLoop } from "./services/cloudDeliveryBridge.js";
 import { startCloudOutboxLoop } from "./services/cloudDayClose.js";
 import { startPrintJobCleanupLoop } from "./services/printQueue.js";
@@ -57,7 +57,20 @@ async function boot() {
     log.warn("Removed preparation stations saved without an id", { count: removedBrokenStations });
   }
   // P2-C1: TEST-only; opt-in, checked hot SQLite backup BEFORE serving requests.
-  const testBackups = await startTestAutoBackups({ logger: log, onAttempt: recordTestBackupAttempt });
+  // After each good daily backup, old copies are cleaned up a minute later (keeps 14).
+  const afterBackup = (result) => {
+    recordTestBackupAttempt(result);
+    if (!result?.success) return;
+    setTimeout(() => {
+      try {
+        const r = pruneAutoBackups();
+        if (r.deleted) log.info("Old daily backups removed", r);
+      } catch (err) {
+        log.warn("Daily backup clean-up skipped", { error: err.message });
+      }
+    }, 60_000).unref();
+  };
+  const testBackups = await startTestAutoBackups({ logger: log, onAttempt: afterBackup });
 
   if (!config.loopback && config.lanAccessReady !== true) {
     throw new Error("Refusing to listen outside this computer.");
