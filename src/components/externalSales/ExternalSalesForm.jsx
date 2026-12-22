@@ -1458,9 +1458,6 @@ function TerminalBillForm({
                     >
                       Add customer
                     </h3>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      Saves to Parties as a Customer for this shop.
-                    </p>
                   </div>
                   <button
                     type="button"

@@ -539,10 +539,6 @@ export default function StockUsage({
             {saving ? "Saving…" : "Save usage"}
           </button>
           )}
-          <p className="mt-2 text-xs text-slate-500">
-            Saves on this device instantly, then syncs stock when online. Enter 0
-            or tap Nil if not used.
-          </p>
         </article>
       </div>
     );
@@ -617,9 +613,6 @@ export default function StockUsage({
             style={{ width: `${progressPct}%` }}
           />
         </div>
-        <p className="mt-2 text-xs text-slate-500">
-          Tap an item to record usage. Entered items move to the bottom.
-        </p>
       </section>
 
       <SubCategoryFilter

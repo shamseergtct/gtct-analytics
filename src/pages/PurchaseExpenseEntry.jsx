@@ -44,7 +44,7 @@ import {
   paymentModeSelectionFromSaved,
 } from "../utils/paymentModes.js";
 import { formatMoney, moneyInputStep, roundMoney } from "../utils/money.js";
-import { partyAllowedForPurchaseExpense } from "../utils/partyEntryFilters.js";
+import { isLenderParty, isOwnerOrPartnerParty, partyAllowedForPurchaseExpense } from "../utils/partyEntryFilters.js";
 
 const PURCHASE_CATEGORIES = ["COMMODITY", "CONSUMABLES", "ASSET"];
 const EXPENSE_CATEGORIES = [
@@ -1287,6 +1287,14 @@ export default function PurchaseExpenseEntry() {
                 </div>
               </div>
             ) : null}
+
+            {entryMode === "expense" && (isOwnerOrPartnerParty(selectedParty) || isLenderParty(selectedParty)) ? (
+              <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+                {isLenderParty(selectedParty)
+                  ? "Paying back a loan? Use Payment (category LOAN). A loan repayment is not a business cost."
+                  : "Owner or partner took money? Use Payment. Money taken by the owner is not a business cost."}
+              </p>
+            ) : null}
           </div>
 
           <label className={LABEL_CLASS}>
@@ -1574,9 +1582,6 @@ export default function PurchaseExpenseEntry() {
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <div>
                 <h2 className="font-semibold text-white">Edit Saved Entry</h2>
-                <p className="mt-1 text-xs text-slate-400">
-                  Updates the source record and accounting ledger atomically.
-                </p>
               </div>
               <button
                 type="button"

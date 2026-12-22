@@ -371,10 +371,6 @@ export default function AdvancedAnalytics({
                   )}
                 </ResponsiveContainer>
               </div>
-              <p className="mt-2 text-xs text-slate-500">
-                Net = Revenue − Expenses. Green area highlights profit/deficit
-                gap across the range.
-              </p>
             </div>
 
             <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-4 xl:col-span-2">

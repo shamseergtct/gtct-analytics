@@ -76,7 +76,8 @@ export async function findPostedPayoutRefs(clientId, posRefs) {
  * entry: { entryType, category, billNo } chosen by the office; party: Analytics party.
  * bankFor(posBankAccountId) → linked Analytics bank account (operational) or null.
  */
-export async function postPayout({ clientId, payout, entry, party, bankFor, openShift, posDate, userId, decimals, already = new Set() }) {
+// posDay: Day desk booking: drawer cash is booked on the POS day itself (no Analytics shift).
+export async function postPayout({ clientId, payout, entry, party, bankFor, openShift, posDate, userId, decimals, already = new Set(), posDay = false }) {
   // "payment" = vendor payment (SETTLEMENT); "receipt" = money in (count adjustment, category OTHER).
   const asReceipt = entry.postAs === "receipt";
   const asPayment = entry.postAs === "payment" || asReceipt;
@@ -90,6 +91,7 @@ export async function postPayout({ clientId, payout, entry, party, bankFor, open
     const amount = Number((Number(p.cents) / 10 ** decimals).toFixed(decimals));
     if (!(amount > 0)) throw new Error("Bad amount from the POS.");
     if (p.account === "CASH") {
+      if (posDay) return { p, amount, paymentMode: "CASH", shiftId: "", businessDate: posDate, bank: null };
       if (!openShift?.id) throw new Error("Open a shift to post drawer cash.");
       return { p, amount, paymentMode: "CASH", shiftId: openShift.id, businessDate: openShift.businessDate, bank: null };
     }

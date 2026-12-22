@@ -240,11 +240,6 @@ export default function BankAccounts() {
             <Landmark className="h-6 w-6 text-blue-400" />
             Bank Accounts
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Masters for {activeClientData?.name || activeClientId}. Operational
-            accounts appear in payment modes; Reserve accounts are for Internal
-            Transfer only.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ModuleHelpButton moduleId="bank-accounts" />
@@ -488,10 +483,6 @@ export default function BankAccounts() {
                   className={FIELD_CLASS}
                   placeholder={formatMoney(0, currencyDecimals)}
                 />
-                <span className="mt-1 block text-xs font-normal text-slate-500">
-                  Starting balance before recorded transactions. Used when no
-                  prior day-close split exists for this account.
-                </span>
               </label>
 
               <fieldset className="space-y-2">

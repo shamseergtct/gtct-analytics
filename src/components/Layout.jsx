@@ -184,6 +184,7 @@ export default function Layout() {
       { to: "/reports/end-of-day", label: "End of Day", icon: CalendarCheck2 },
       ...(activeClientData?.shop_type === "restaurant" ? [{ to: "/reports/pos-day", label: "POS Day Details", icon: FileText }] : []),
       ...(activeClientData?.shop_type === "restaurant" || activeClientData?.moneyEntry === "WEB" ? [{ to: "/reports/daily-match", label: "Daily Match", icon: CalendarCheck2 }] : []),
+      ...(activeClientData?.shop_type === "restaurant" && activeClientData?.moneyEntry !== "WEB" ? [{ to: "/day-desk", label: "Day Desk", icon: CalendarCheck2 }] : []),
       { to: "/reports/transactions", label: "Range Reports", icon: FileText },
       { to: "/party-reports", label: "Party Reports", icon: BarChart3 },
       { to: "/help", label: "Help", icon: CircleHelp },
@@ -235,6 +236,7 @@ export default function Layout() {
       },
       ...(activeClientData?.shop_type === "restaurant" && activeClientData?.moneyEntry !== "WEB"
         ? [{ to: "/usage-check", label: "Usage Check", icon: BarChart3 }] : []),
+      { to: "/month-close", label: "Month Close", icon: CalendarCheck2 },
     ];
     if (inventoryNavIndex >= 0) {
       items.splice(inventoryNavIndex + 1, 0, ...inventoryExtraNav);

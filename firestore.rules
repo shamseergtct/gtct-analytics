@@ -48,6 +48,17 @@ service cloud.firestore {
         );
     }
 
+    // Day desk (office): cash of a past GTCT POS day, booked on that POS day with no
+    // Analytics shift. Only office users; the entry must carry the POS reference and date.
+    function posDayEntryOk(data) {
+      return data.shiftId == ''
+        && data.posRef is string
+        && data.posRef.size() > 0
+        && data.posDate is string
+        && data.businessDate == data.posDate
+        && canManageClient(data.clientId);
+    }
+
     function isDeliveryBoy() {
       return activeUser() && profile().role == 'delivery_boy';
     }
@@ -1332,6 +1343,10 @@ service cloud.firestore {
         && (
           (
             request.resource.data.paymentMode == 'CASH'
+            && posDayEntryOk(request.resource.data)
+          )
+          || (
+            request.resource.data.paymentMode == 'CASH'
             && request.resource.data.shiftId is string
             && get(
               /databases/$(database)/documents/shifts/$(request.resource.data.shiftId)
@@ -1412,6 +1427,10 @@ service cloud.firestore {
         && (
           (
             request.resource.data.paymentMode == 'CASH'
+            && posDayEntryOk(request.resource.data)
+          )
+          || (
+            request.resource.data.paymentMode == 'CASH'
             && request.resource.data.shiftId is string
             && get(
               /databases/$(database)/documents/shifts/$(request.resource.data.shiftId)
@@ -1444,12 +1463,17 @@ service cloud.firestore {
         && request.resource.data.shiftId is string
         && request.resource.data.transactionId is string
         && request.resource.data.createdBy == request.auth.uid
-        && get(
-          /databases/$(database)/documents/shifts/$(request.resource.data.shiftId)
-        ).data.clientId == request.resource.data.clientId
-        && get(
-          /databases/$(database)/documents/shifts/$(request.resource.data.shiftId)
-        ).data.status == 'OPEN'
+        && (
+          posDayEntryOk(request.resource.data)
+          || (
+            get(
+              /databases/$(database)/documents/shifts/$(request.resource.data.shiftId)
+            ).data.clientId == request.resource.data.clientId
+            && get(
+              /databases/$(database)/documents/shifts/$(request.resource.data.shiftId)
+            ).data.status == 'OPEN'
+          )
+        )
         && getAfter(
           /databases/$(database)/documents/transactions/$(request.resource.data.transactionId)
         ).data.clientId == request.resource.data.clientId
@@ -1682,6 +1706,10 @@ service cloud.firestore {
             && (
               (
                 request.resource.data.paymentMode == 'CASH'
+                && posDayEntryOk(request.resource.data)
+              )
+              || (
+                request.resource.data.paymentMode == 'CASH'
                 && request.resource.data.shiftId is string
                 && get(
                   /databases/$(database)/documents/shifts/$(request.resource.data.shiftId)
@@ -1760,6 +1788,10 @@ service cloud.firestore {
             ).data.liabilityType == request.resource.data.liabilityType
             && (
               (
+                request.resource.data.paymentMode == 'CASH'
+                && posDayEntryOk(request.resource.data)
+              )
+              || (
                 request.resource.data.paymentMode == 'CASH'
                 && request.resource.data.shiftId is string
                 && get(
@@ -2439,6 +2471,21 @@ service cloud.firestore {
       allow delete: if canManageClient(resource.data.clientId);
     }
     // What "Day checked" took out of stock for POS sales (written by the function only).
+    // Month close: stock value at the end of a month (office only). Id = clientId_YYYY-MM.
+    match /month_closes/{id} {
+      allow read: if canReadTenantResource();
+      allow create, update: if request.resource.data.clientId is string
+        && canManageClient(request.resource.data.clientId)
+        && request.resource.data.month is string
+        && request.resource.data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && id == request.resource.data.clientId + '_' + request.resource.data.month
+        && request.resource.data.stockValue is number
+        && request.resource.data.items is list
+        && request.resource.data.closedBy == request.auth.uid
+        && (resource == null || resource.data.clientId == request.resource.data.clientId);
+      allow delete: if false;
+    }
+
     match /pos_usage_posts/{id} {
       allow read: if canReadTenantResource();
       allow write: if false;

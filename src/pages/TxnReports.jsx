@@ -608,16 +608,6 @@ if (isCreditTab) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-slate-100">Transaction Reports</h1>
-          <p className="text-sm text-slate-400">
-            Range-based reports for Sales / Purchase / Receipt / Payment / Expense / Income
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Active Client:{" "}
-            <span className="text-slate-200 font-semibold">
-              {activeClientData?.name || "No client selected"}
-            </span>{" "}
-            | Currency: <span className="text-slate-200 font-semibold">{currency}</span>
-          </p>
         </div>
 
         <button

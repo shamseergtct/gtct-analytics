@@ -3,6 +3,7 @@ import { collection, doc, getDoc, getDocs, query, where } from "firebase/firesto
 import { db } from "../firebase";
 import { useClient } from "../context/ClientContext";
 import { formatMoney, numMoney, resolveCurrencyDecimals } from "../utils/money.js";
+import ModuleHelpButton from "../components/ModuleHelpButton.jsx";
 
 /**
  * Usage check: what the POS sales should have used (items sold × recipes, saved at "Day checked")
@@ -107,10 +108,10 @@ export default function UsageCheck() {
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-3 text-slate-100">
       <div>
-        <h1 className="text-xl font-bold">Usage check · {client?.name}</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          What the POS sales should have used (items sold × recipes) next to what staff entered as usage. Nothing is changed here.
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-bold">Usage check · {client?.name}</h1>
+          <ModuleHelpButton moduleId="recipes" />
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <label className="flex items-center gap-1">From <input aria-label="From" type="date" className={input} value={from} onChange={(e) => setFrom(e.target.value)} /></label>

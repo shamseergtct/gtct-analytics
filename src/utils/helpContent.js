@@ -96,6 +96,13 @@ export const HELP_MODULES = [
     summary: "Enter and edit shift Z-reports for cash reconciliation.",
     sections: [
       {
+        title: "POS and External",
+        items: [
+          "Z cash is the terminal's cash only; External and Collect are always added separately.",
+          "Cash / bank / credit line items are optional: skip them when Day Sales already covers the Sales module and External.",
+        ],
+      },
+      {
         title: "Z-report entry",
         items: [
           "Day Sales shows Sales module, External bills, and Z sales entry separately.",
@@ -170,6 +177,12 @@ export const HELP_MODULES = [
     summary: "Customers, suppliers, and other party master data.",
     sections: [
       {
+        title: "Opening balance entry",
+        items: [
+          "An opening balance posts a credit opening entry, so the balance shows in ledgers, receivables / payables and the payment / receipt screens.",
+        ],
+      },
+      {
         title: "Customer IDs",
         items: [
           "Customers can have a simple ID such as C001.",
@@ -200,6 +213,13 @@ export const HELP_MODULES = [
     summary: "Manage shop bank accounts used for bank tender modes.",
     sections: [
       {
+        title: "Account types and opening balance",
+        items: [
+          "Operational accounts appear as payment modes; Reserve accounts are for Internal Transfers only.",
+          "Opening balance is the balance before the first recorded transaction. It is used when there is no earlier day-close split for the account.",
+        ],
+      },
+      {
         title: "Basics",
         items: [
           "Add account name, bank name, and account number.",
@@ -215,6 +235,16 @@ export const HELP_MODULES = [
     summary:
       "Capture summarized bills from an external POS for monitoring — not a GTCT checkout.",
     sections: [
+      {
+        title: "Delivery boys, charges and counters",
+        items: [
+          "Delivery boys: staff, terminal assignments and Delivery Entry logins. Commission is on the delivery charge only.",
+          "Delivery Entry only allows the terminals ticked for that delivery boy.",
+          "Payment accounts: enable Cash, the delivery account and banks for Delivery Entry. Inactive and reserve banks cannot be enabled.",
+          "Delivery charges: preset amounts for Bill Entry and Delivery Entry. “None” is always there; choose which charge is selected by default.",
+          "Counters: the POS counters used on bills. Use ↑ ↓ to set their left-to-right order on Bill Entry.",
+        ],
+      },
       {
         title: "Setup",
         items: [
@@ -302,6 +332,14 @@ export const HELP_MODULES = [
     summary: "Reports Hub, Daily Pulse, range reports, and party reports.",
     sections: [
       {
+        title: "Daily Pulse and Party Reports",
+        items: [
+          "Daily Pulse: previous-day cash and bank are worked out from transactions, not from saved opening balances. Saving stores only the actual cash count and the comment for the To date.",
+          "Party Reports: discounts are netted (a customer discount reduces the receivable, a supplier discount reduces the payable). Petty-cash refills and internal transfers are left out.",
+          "Payables = credit purchases − payments. Receivables = credit sales − receipts.",
+        ],
+      },
+      {
         title: "Where to look",
         items: [
           "Reports Hub — quick KPIs and detailed ledgers (Sales, Cash, Bank, Locker, and more).",
@@ -319,6 +357,79 @@ export const HELP_MODULES = [
           "Use Invoice / Party / Daily / Weekly / Monthly view types to roll up totals.",
           "Filter by party and payment (Cash / Bank / Credit) when multiple values exist.",
           "Days with no POS sales may show Z-report net sales as a fallback.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "pos-days",
+    title: "POS days (Daily Match, Day desk)",
+    path: "/day-desk",
+    summary: "Check each day the restaurant POS sent, post what the shop paid, and mark the day checked.",
+    sections: [
+      {
+        title: "Daily Match",
+        items: [
+          "Each account shows the closing count minus the expected amount. Expected = opening + the day’s sales, payouts and transfers.",
+          "✓ = counted matches expected. Red = counted less (short). Blue = counted more (over).",
+          "The Office column lists what is still open for that day. Tap a day to finish it in the Day desk.",
+        ],
+      },
+      {
+        title: "Day desk",
+        items: [
+          "Pick any past POS day; no shift is needed. Check the money, post what the shop paid, then press Day checked.",
+          "Cash paid out or moved on a POS day is booked on that POS day, not on today’s shift.",
+          "An account counted as 0.000 while money was expected was usually not counted: ask the shop before explaining it as short.",
+        ],
+      },
+      {
+        title: "Payouts, transfers and receipts",
+        items: [
+          "The money already left the shop. Each payout is posted once: as a payment to the supplier (paying the bill entered from the inbox) or as a direct purchase / expense.",
+          "“Enter bill items” puts the items into stock and the bill on the supplier; the payout then pays that bill.",
+          "Transfers between the shop’s accounts are posted once to Internal Transfers when the day is sent back to the shop.",
+          "Each receipt or payment from the POS is posted once on the customer.",
+          "POS credit customers are linked once by their POS customer ID and remembered. The POS sends names and IDs only (no phone numbers or addresses).",
+          "Bills paid from an advance are filled as credit on that customer; the advance received is posted as a receipt, so the customer balance stays right.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "recipes",
+    title: "Recipes and Usage Check",
+    path: "/pos-recipes",
+    summary: "What one sale of each POS item uses from stock, and how it compares with what staff entered.",
+    sections: [
+      {
+        title: "Recipes",
+        items: [
+          "A recipe says what one sale of a POS item uses from stock.",
+          "At “Day checked”, the items sold × their recipes give what should have been used. Stock itself changes only by staff usage.",
+        ],
+      },
+      {
+        title: "Usage Check",
+        items: [
+          "Shows what the POS sales should have used next to what staff entered as usage. Nothing is changed there.",
+          "Staff used more than sales: wastage, giveaways, or a recipe that is too small. Staff used less: usage not entered yet, or a recipe that is too big.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "month-close",
+    title: "Month Close",
+    path: "/month-close",
+    summary: "Save the stock value at the end of each month for the owner’s profit report.",
+    sections: [
+      {
+        title: "Closing a month",
+        items: [
+          "Saves each stock item’s quantity on the last day of the month × its cost.",
+          "It works out the month-end quantity even when you press it a few days later.",
+          "Enter missing bills first; press Redo if bills or costs change later.",
         ],
       },
     ],
@@ -360,6 +471,9 @@ export function helpModuleIdFromPath(pathname) {
   if (path.startsWith("/bank-accounts")) return "bank-accounts";
   if (path.startsWith("/transactions")) return "transactions";
   if (path.startsWith("/reports/end-of-day")) return "end-of-day";
+  if (path.startsWith("/day-desk") || path.startsWith("/reports/daily-match")) return "pos-days";
+  if (path.startsWith("/pos-recipes") || path.startsWith("/usage-check")) return "recipes";
+  if (path.startsWith("/month-close")) return "month-close";
   if (
     path.startsWith("/reports") ||
     path.startsWith("/reports-hub") ||

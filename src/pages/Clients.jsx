@@ -311,9 +311,6 @@ export default function Clients() {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-white">Clients</h2>
-          <p className="text-sm text-slate-400">
-            Add clients and choose the active client for bookkeeping.
-          </p>
         </div>
 
         <button
@@ -592,7 +589,6 @@ export default function Clients() {
                     Split GST as CGST + SGST (same state)
                   </label>
                 ) : null}
-                <p className="mt-1 text-xs text-slate-500">Used when entering supplier bills: stock cost is without tax; the tax is kept apart for your return.</p>
               </div>
 
               <div>

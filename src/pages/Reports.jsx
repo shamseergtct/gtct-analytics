@@ -839,13 +839,6 @@ export default function Reports() {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 className="text-xl font-bold text-white">Reports</h2>
-          <p className="text-sm text-slate-400">
-            Financial Position Report (Active Client:{" "}
-            <span className="text-slate-200 font-semibold">
-              {activeClientData?.name || "No client selected"}
-            </span>
-            )
-          </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -1024,11 +1017,6 @@ export default function Reports() {
           </div>
         ) : null}
 
-        <div className="mt-2 text-xs text-slate-500">
-          Previous day cash/bank are computed from transactions (not from saved opening
-          balances). Save only stores <b>actual cash count</b> and <b>comment</b> for the To
-          date.
-        </div>
 
         {err ? (
           <div className="mt-3 rounded-xl border border-red-900 bg-red-950/40 p-2 text-sm text-red-200">
@@ -1070,10 +1058,6 @@ export default function Reports() {
               {savingSession ? "Saving..." : "Save Actual Count & Comment"}
             </button>
 
-            <div className="text-xs text-slate-500">
-              Saves actual cash count for <b>{formatIsoDate(toDate, "To date")}</b>. Comment is saved only if
-              you type one.
-            </div>
           </div>
         </div>
       </div>

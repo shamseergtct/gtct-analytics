@@ -21,7 +21,7 @@ const ACCOUNT = { CASH: "Drawer cash", PETTY: "Petty cash" };
  */
 const normName = (s) => String(s || "").trim().replace(/\s+/g, " ").toLowerCase();
 
-export default function PosPayouts({ clientId, businessDate, payouts, bankAccounts, bankLink, openShift, userId, canPost, canCreateParty = false, decimals, m }) {
+export default function PosPayouts({ clientId, businessDate, payouts, bankAccounts, bankLink, openShift, posDay = false, userId, canPost, canCreateParty = false, decimals, m }) {
   const { user, displayName } = useAuth();
   const [parties, setParties] = useState({ clientId: "", list: [] });
   const [postedFor, setPostedFor] = useState({ key: "", map: null });
@@ -124,7 +124,7 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
     if (done.length === parts.length) return { s: "posted", done };
     const needBank = parts.find((x) => x.account === "BANK" && !bankFor(x.bankAccountId));
     if (needBank) return { s: "link-bank", bank: needBank.bankName, done };
-    if (parts.some((x) => x.account === "CASH") && !openShift?.id) return { s: "no-shift", done };
+    if (parts.some((x) => x.account === "CASH") && !openShift?.id && !posDay) return { s: "no-shift", done };
     return { s: done.length ? "part" : "ready", done };
   }
 
@@ -138,7 +138,7 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
       const fresh = await findPostedPayoutRefs(clientId, (p.parts || []).map((x) => payoutPartRef(p, x)));
       if ((p.parts || []).every((x) => fresh.has(payoutPartRef(p, x)))) paid = " The payout was already posted.";
       else {
-        await postPayout({ clientId, payout: p, entry: { postAs: "payment", entryType: "purchase", category: "COMMODITY", billNo }, party: supplier, bankFor, openShift,
+        await postPayout({ clientId, payout: p, entry: { postAs: "payment", entryType: "purchase", category: "COMMODITY", billNo }, party: supplier, bankFor, openShift, posDay,
           posDate: businessDate, userId, decimals, already: new Set(fresh.keys()) });
         paid = " Payout posted as Payment to vendor.";
       }
@@ -163,7 +163,7 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
     setNote({ id: "", text: "", bad: false });
     try {
       const fresh = await findPostedPayoutRefs(clientId, (p.parts || []).map((x) => payoutPartRef(p, x)));
-      const ids = await postPayout({ clientId, payout: p, entry: f, party: partyById.get(f.partyId), bankFor, openShift,
+      const ids = await postPayout({ clientId, payout: p, entry: f, party: partyById.get(f.partyId), bankFor, openShift, posDay,
         posDate: businessDate, userId, decimals, already: new Set(fresh.keys()) });
       if (p.posDocId && f.postAs !== "payment") {
         // Direct expense: the bill photo sent with the payout is now entered. (Paid as a
@@ -280,7 +280,6 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
                       className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50">
                       🧾 Enter bill items
                     </button>
-                    <span className="text-xs text-slate-400">Items into stock, bill to the supplier, then this payout pays it.</span>
                   </div>
                 ) : null
               ) : null}
@@ -332,10 +331,6 @@ export default function PosPayouts({ clientId, businessDate, payouts, bankAccoun
           onClose={(msg) => { if (msg) setNote({ id: billFor.id, text: msg, bad: false }); setBillFor(null); }}
           onConfirmed={(out, info) => afterBill(billFor, out, info)} />
       ) : null}
-      <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
-        The money already left the shop; each payout is posted once — as a payment to the vendor (pays the bill entered from the inbox) or as a direct purchase / expense. Drawer cash goes on the open shift, petty cash as Petti, bank on the linked account on the POS date.
-        {!canPost ? " A shop admin posts these." : ""}
-      </p>
     </div>
   );
 }

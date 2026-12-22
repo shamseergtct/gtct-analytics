@@ -162,9 +162,6 @@ function ExpectedCashHint({
               {hint.loading ? "…" : moneyHint(hint.expectedCash)}
             </p>
           </div>
-          <p className="mt-1 text-[10px] text-slate-500">
-            Z cash is terminal-only. External + Collect always add separately.
-          </p>
           <div className="mt-3 space-y-1.5 border-t border-slate-800 pt-3 text-xs text-slate-300">
             <div className="flex justify-between gap-3">
               <span>Last closed day</span>
@@ -1750,10 +1747,6 @@ export default function ShiftClose() {
                 <div className="text-sm font-semibold text-white">
                   Z sales breakdown
                 </div>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Optional cash / bank / credit line items — skip when Day Sales
-                  already covers Sales module + External.
-                </p>
               </div>
               <ChevronDown
                 className={`h-5 w-5 shrink-0 text-slate-400 transition-transform duration-200 ${
@@ -1904,9 +1897,6 @@ export default function ShiftClose() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 className="font-semibold text-white">Recent Z-Reports</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Z-entry totals only (Sales module + External are in Day Sales).
-            </p>
           </div>
           <div className="flex flex-wrap items-end gap-2">
             <label className="text-xs font-medium uppercase tracking-wider text-slate-400">
@@ -2122,10 +2112,6 @@ export default function ShiftClose() {
                   <div className="text-sm font-semibold text-white">
                     Z sales breakdown
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Optional cash / bank / credit line items — skip when Day
-                    Sales already covers Sales module + External.
-                  </p>
                 </div>
                 <ChevronDown
                   className={`h-5 w-5 shrink-0 text-slate-400 transition-transform duration-200 ${

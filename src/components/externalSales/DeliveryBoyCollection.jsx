@@ -1753,14 +1753,6 @@ export default function DeliveryBoyCollection({
                 />
                 Pay commission (records expense &amp; deducts cash/bank)
               </label>
-              {payCommission && displayCommission > 0 ? (
-                <p className="mt-1.5 text-xs text-slate-400">
-                  Auto-filled from bill commission (
-                  {currency ? `${currency} ` : ""}
-                  {formatMoney(displayCommission, currencyDecimals)}). Edit if
-                  needed.
-                </p>
-              ) : null}
             </div>
           ) : null}
 

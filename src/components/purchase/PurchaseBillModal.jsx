@@ -302,7 +302,6 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                 ) : (
                   <>
                     <div className="flex justify-between font-semibold text-amber-300"><span>Due to supplier</span><span className="tabular-nums">{m(bill.total)}</span></div>
-                    <div className="text-xs text-slate-500">On credit: pay it from the shop (Pay out → Suppliers) or in Payments &amp; Receipts.</div>
                   </>
                 )}
               </div>

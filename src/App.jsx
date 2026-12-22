@@ -31,6 +31,8 @@ import ShopDay from "./pages/ShopDay.jsx";
 import PosRecipes from "./pages/PosRecipes.jsx";
 import UsageCheck from "./pages/UsageCheck.jsx";
 import DailyMatch from "./pages/DailyMatch.jsx";
+import MonthClose from "./pages/MonthClose.jsx";
+import DayDesk from "./pages/DayDesk.jsx";
 import Help from "./pages/Help";
 
 
@@ -147,6 +149,24 @@ export default function App() {
           element={
             <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
               <DailyMatch />
+            </RoleRoute>
+          }
+        />
+        {/* Day desk: finish any past POS day without an Analytics shift */}
+        <Route
+          path="/day-desk"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+              <DayDesk />
+            </RoleRoute>
+          }
+        />
+        {/* Month close: stock value at each month end, for the owner's profit report */}
+        <Route
+          path="/month-close"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+              <MonthClose />
             </RoleRoute>
           }
         />

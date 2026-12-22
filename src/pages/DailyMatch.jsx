@@ -1,97 +1,19 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
-import { db } from "../firebase";
 import { useClient } from "../context/ClientContext";
 import { formatMoney, resolveCurrencyDecimals } from "../utils/money.js";
-import { findPostedPayoutRefs, payoutPartRef } from "../components/restaurant/posPayoutPost.js";
-import { findPostedTransferRefs } from "../components/restaurant/posTransferPost.js";
+import { datesBetween, keyOrder, loadShop, ymd } from "../utils/dayMatch.js";
+import ModuleHelpButton from "../components/ModuleHelpButton.jsx";
 
 /**
  * Daily Match: per day (and per shop), each account's closing count minus expected (from the day file
  * the POS / Shop page sent) and what is still open for the office: not sent, counts missing, count
  * differences not resolved, payouts / transfers not posted, Day checked. Read only.
- * Tap a day to open its Z-Report card, where the office fixes things.
+ * Tap a day to finish it in the Day desk (POS shops).
  */
 
-const MAX_DAYS = 31;
 const box = "rounded-xl border border-slate-800 bg-slate-950/40 p-3";
 const input = "rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm text-slate-100";
-const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const ACC = { DRAWER: "Cash", PETTY: "Petty", LOCKER: "Locker" };
-const keyLabel = (key, label) => ACC[key] || String(label || "Bank").split(" · ")[0];
-const keyOrder = (k) => (k === "DRAWER" ? 0 : k === "PETTY" ? 1 : k === "LOCKER" ? 2 : 3);
-
-function datesBetween(from, to) {
-  const out = [];
-  const d = new Date(`${to}T12:00:00`);
-  const start = new Date(`${from}T12:00:00`);
-  while (d >= start && out.length < MAX_DAYS) {
-    out.push(ymd(d));
-    d.setDate(d.getDate() - 1);
-  }
-  return out; // newest first
-}
-
-/** One shop: a row per day with account differences and the office's open items. */
-async function loadShop(shop, dates) {
-  const clientId = shop.id;
-  const [sums, reviews] = await Promise.all([
-    Promise.all(dates.map((d) => getDoc(doc(db, "pos_day_summaries", `${clientId}_${d}`)).catch(() => null))),
-    Promise.all(dates.map((d) => getDocs(query(collection(db, "pos_count_reviews"), where("clientId", "==", clientId),
-      where("businessDate", "==", d))).catch(() => null))),
-  ]);
-  const days = dates.map((date, i) => ({ date, data: sums[i]?.exists() ? sums[i].data() : null, reviews: reviews[i]?.docs?.map((x) => x.data()) || [] }));
-  // Posted payouts / transfers (one lookup for the whole range).
-  const payRefs = [];
-  const trRefs = [];
-  for (const d of days) {
-    const s = d.data?.summary;
-    for (const p of s?.payouts || []) if (p.status !== "CANCELLED") for (const x of p.parts || []) payRefs.push(payoutPartRef(p, x));
-    for (const t of s?.transfers || []) if (t.status !== "CANCELLED") trRefs.push(t.id);
-  }
-  const [postedPay, postedTr] = await Promise.all([
-    payRefs.length ? findPostedPayoutRefs(clientId, payRefs).catch(() => null) : new Map(),
-    trRefs.length ? findPostedTransferRefs(clientId, trRefs).catch(() => null) : new Set(),
-  ]);
-  const accounts = new Map();
-  const rows = days.map(({ date, data, reviews: rv }) => {
-    const s = data?.summary;
-    if (!s) return { shop, date, missing: true, diffs: {}, open: ["POS didn't send"], salesCents: null };
-    const diffs = {};
-    let countsMissing = false;
-    let unresolved = 0;
-    for (const c of s.counts || []) {
-      if (!c.close) countsMissing = true;
-      const resolved = rv.some((r) => r.shiftId === c.shiftId && r.status === "RESOLVED");
-      let issue = false;
-      for (const l of c.close?.lines || []) {
-        accounts.set(l.key, keyLabel(l.key, l.label));
-        if (!c.expected || c.expected[l.key] == null) continue;
-        const diff = Number(l.cents || 0) - Number(c.expected[l.key] || 0);
-        diffs[l.key] = (diffs[l.key] || 0) + diff;
-        if (diff) issue = true;
-      }
-      for (const l of c.open?.lines || []) if (l.lastCloseCents != null && l.cents !== l.lastCloseCents) issue = true;
-      if (issue && !resolved) unresolved += 1;
-    }
-    const open = [];
-    if (!(s.counts || []).length) open.push("No money counts");
-    else if (countsMissing) open.push("Closing count missing");
-    if (unresolved) open.push("Count difference not resolved");
-    const payouts = (s.payouts || []).filter((p) => p.status !== "CANCELLED");
-    const payWaiting = postedPay ? payouts.filter((p) => !(p.parts || []).every((x) => postedPay.has(payoutPartRef(p, x)))).length : 0;
-    if (payWaiting) open.push(`Payouts not posted: ${payWaiting}`);
-    const trWaiting = postedTr ? (s.transfers || []).filter((t) => t.status !== "CANCELLED" && !postedTr.has(t.id)).length : 0;
-    if (trWaiting) open.push(`Transfers not posted: ${trWaiting}`);
-    // Day checked is kept on the day file (officeCheckedAt) since 19 Dec 2026.
-    const checked = Boolean(data.officeCheckedAt);
-    if (!checked) open.push("Not checked");
-    return { shop, date, diffs, open, checked, salesCents: Number(s.grossSalesCents ?? s.totalCents ?? 0), decimals: Number(s.currencyDecimals ?? 3) };
-  });
-  return { rows, accounts };
-}
-
 export default function DailyMatch() {
   const navigate = useNavigate();
   const { clients, activeClientId, activeClientData, setActiveClient } = useClient();
@@ -148,7 +70,9 @@ export default function DailyMatch() {
 
   function openDay(r) {
     if (r.shop.id !== activeClientId) setActiveClient(r.shop.id);
-    navigate(`/shift-close?date=${r.date}`);
+    // Day desk (POS shops) finishes any past day without a shift; Basic shops: the read-only POS day.
+    const posShop = r.shop.id === activeClientId ? activeClientData?.moneyEntry !== "WEB" : r.shop.moneyEntry !== "WEB";
+    navigate(posShop ? `/day-desk?date=${r.date}` : `/reports/pos-day?date=${r.date}`);
   }
 
   if (!activeClientId && !allShops) return <div className="p-4 text-slate-300">Choose a shop first.</div>;
@@ -156,10 +80,10 @@ export default function DailyMatch() {
   return (
     <div className="mx-auto max-w-6xl space-y-4 p-3 text-slate-100">
       <div>
-        <h1 className="text-xl font-bold">Daily Match{allShops ? " · all my shops" : ` · ${activeClientData?.name || ""}`}</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Each account: closing count minus expected. Office: what is still open for the day. Tap a day to open its Z-Report.
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-bold">Daily Match{allShops ? " · all my shops" : ` · ${activeClientData?.name || ""}`}</h1>
+          <ModuleHelpButton moduleId="pos-days" />
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <label className="flex items-center gap-1">From <input aria-label="From" type="date" className={input} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
@@ -187,8 +111,8 @@ export default function DailyMatch() {
                   {allShops ? <th className="px-3 py-2">Shop</th> : null}
                   <th className="px-3 py-2">Day</th>
                   <th className="px-3 py-2 text-right">Sales</th>
-                  {data.accounts.map(([k, l]) => <th key={k} className="px-3 py-2 text-right">{l}</th>)}
-                  <th className="px-3 py-2">Office</th>
+                  {data.accounts.map(([k, l]) => <th key={k} className="whitespace-nowrap px-3 py-2 text-right">{l}</th>)}
+                  <th className="min-w-[260px] px-3 py-2">Office</th>
                 </tr>
               </thead>
               <tbody>
@@ -206,8 +130,12 @@ export default function DailyMatch() {
                           </td>
                         );
                       })}
-                      <td className="px-3 py-2 text-xs">
-                        {r.open.length ? <span className="text-amber-300">{r.open.join(" · ")}</span> : <span className="text-emerald-300">✓ Checked</span>}
+                      <td className="min-w-[260px] px-3 py-2 text-xs">
+                        {r.open.length ? (
+                          <div className="flex flex-wrap gap-1">
+                            {r.open.map((o) => <span key={o} className="whitespace-nowrap rounded bg-amber-900/40 px-1.5 py-0.5 text-amber-200">{o}</span>)}
+                          </div>
+                        ) : <span className="text-emerald-300">✓ Checked</span>}
                       </td>
                     </tr>
                   </Fragment>

@@ -489,13 +489,6 @@ export default function Parties() {
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
           <h1 className="text-xl font-semibold text-slate-100">Parties</h1>
-          <p className="text-sm text-slate-400">
-            Manage Customers & Suppliers (Active Client:{" "}
-            <span className="text-slate-200 font-semibold">
-              {activeClientData?.name || "No client selected"}
-            </span>
-            )
-          </p>
         </div>
 
         <div className="flex flex-wrap gap-2 w-full md:w-auto">
@@ -770,10 +763,6 @@ export default function Parties() {
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                       Opening balance
-                    </p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      Posts a credit opening entry so balances show in ledgers,
-                      receivables/payables, and payment/receipt screens.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">

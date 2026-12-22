@@ -41,19 +41,20 @@ export async function findPostedPosRefs(clientId, posRefs) {
  * Cash goes on the open shift (its date), as Analytics requires for cash;
  * bank keeps the POS business date.
  */
-export async function postPosMoneyPart({ clientId, item, part, party, bankAccount, openShift, posDate, userId, decimals }) {
+// posDay: Day desk booking: cash on the POS day itself (no Analytics shift).
+export async function postPosMoneyPart({ clientId, item, part, party, bankAccount, openShift, posDate, userId, decimals, posDay = false }) {
   const kind = posMoneyKind(item.type);
   if (!kind) throw new Error("Unknown POS item.");
   const amount = Number((part.cents / 10 ** decimals).toFixed(decimals));
   const isCash = part.mode === "CASH";
-  if (isCash && !openShift?.id) throw new Error("Open a shift to post cash.");
+  if (isCash && !posDay && !openShift?.id) throw new Error("Open a shift to post cash.");
   if (!isCash && !bankAccount?.id) throw new Error("Link the bank account first.");
-  const businessDate = isCash ? openShift.businessDate : posDate;
-  const shiftId = isCash ? openShift.id : "";
+  const businessDate = isCash && !posDay ? openShift.businessDate : posDate;
+  const shiftId = isCash && !posDay ? openShift.id : "";
   const note = `POS ${kind.label}${item.ref ? ` ${item.ref}` : ""} · ${posDate}`;
   const sourceRef = doc(collection(db, "payment_receipts"));
   const transactionRef = doc(collection(db, "transactions"));
-  const shiftRef = isCash ? doc(db, "shifts", openShift.id) : null;
+  const shiftRef = shiftId ? doc(db, "shifts", shiftId) : null;
   await runTransaction(db, async (tx) => {
     if (shiftRef) {
       const shiftSnap = await tx.get(shiftRef);

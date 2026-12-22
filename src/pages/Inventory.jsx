@@ -52,6 +52,7 @@ import {
 import { getInventoryLayout } from "../components/inventory/index.js";
 import { normalizeShopType, shopTypeLabel } from "../utils/shopTypes.js";
 import { formatMoney } from "../utils/money.js";
+import { getMonthClose, lastMonth, monthLabel } from "../utils/monthClose.js";
 import ListPagination from "../components/ListPagination.jsx";
 import { usePagination } from "../hooks/usePagination.js";
 
@@ -218,6 +219,18 @@ function SummaryBadge({ label, value }) {
 export default function Inventory() {
   const navigate = useNavigate();
   const { activeClientId, activeClientData } = useClient();
+  // Month close reminder: last month's stock value not saved yet (one small read).
+  const [monthOpen, setMonthOpen] = useState("");
+  useEffect(() => {
+    let live = true;
+    setMonthOpen("");
+    if (!activeClientId) return undefined;
+    const m = lastMonth();
+    getMonthClose(activeClientId, m)
+      .then((c) => { if (live && !c) setMonthOpen(m); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [activeClientId]);
   const { user, displayName } = useAuth();
   const { activeShift } = useShift();
 
@@ -1496,6 +1509,12 @@ export default function Inventory() {
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
         <div>
           <h1 className="text-2xl font-semibold text-slate-100">Inventory</h1>
+          {monthOpen ? (
+            <button type="button" onClick={() => navigate("/month-close")}
+              className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-left text-sm text-amber-200 hover:bg-amber-500/20">
+              {monthLabel(monthOpen)} is not closed yet. Close month →
+            </button>
+          ) : null}
           <p className="mt-1 text-sm text-slate-400">
             {activeClientData?.name || activeClientId}
             <span className="text-slate-600"> · </span>
@@ -1570,9 +1589,6 @@ export default function Inventory() {
         >
           <div className="mb-4">
             <h2 className="font-semibold text-slate-100">Stock Update</h2>
-            <p className="mt-1 text-sm text-slate-400">
-              Add multiple items, reconcile current stock, and record new arrivals.
-            </p>
           </div>
 
           <ItemSearch
@@ -1755,9 +1771,6 @@ export default function Inventory() {
         <div className="mx-auto mt-6 max-w-5xl rounded-xl border border-slate-700/50 bg-slate-900/80 p-6 shadow-xl shadow-black/20 backdrop-blur-sm">
           <div className="mb-6">
             <h2 className="font-semibold text-slate-100">Item Audit</h2>
-            <p className="mt-1 text-sm text-slate-400">
-              Review an item&apos;s current position and complete movement ledger.
-            </p>
           </div>
 
           <ItemSearch

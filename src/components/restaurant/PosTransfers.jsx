@@ -49,9 +49,6 @@ export default function PosTransfers({ clientId, transfers, posted, blockerOf, m
           );
         })}
       </ul>
-      <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
-        Posted once to Internal Transfers when the day is sent back to the shop. Moves with drawer or locker cash use the open shift; bank ↔ bank and bank ↔ petty keep the POS date.
-      </p>
     </div>
   );
 }

@@ -528,12 +528,6 @@ const report = useMemo(() => {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 className="text-xl font-bold text-white">{reportTitle}</h2>
-          <p className="text-sm text-slate-400">
-            Active Client:{" "}
-            <span className="text-slate-200 font-semibold">
-              {activeClientData?.name || "No client selected"}
-            </span>
-          </p>
         </div>
 
         <button
@@ -570,9 +564,6 @@ const report = useMemo(() => {
               <option value="Partner">Partner</option>
               <option value="Lender">Lender (Payable)</option>
             </select>
-            <div className="mt-1 text-xs text-slate-500">
-              Internal transfers (Petti refill) are excluded.
-            </div>
           </div>
 
           {/* Searchable Party Picker */}
@@ -653,9 +644,6 @@ const report = useMemo(() => {
             {loading ? "Loading..." : "Load Report"}
           </button>
 
-          <div className="text-xs text-slate-500">
-            Filter: <span className="text-slate-300">clientId + date range + (partyId/partyName)</span>
-          </div>
         </div>
 
         {err ? (
@@ -742,9 +730,6 @@ const report = useMemo(() => {
   </div>
 )}
 
-        <div className="mt-2 text-xs text-slate-500">
-          Note: Discounts are netted (customer discount reduces receivable; supplier discount reduces payable). Petti refill/internal transfers are excluded.
-        </div>
       </div>
 
       {/* Details */}

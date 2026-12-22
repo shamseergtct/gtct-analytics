@@ -268,7 +268,6 @@ function CountCard({ kind, day, banks, open, busy, act, m, toC, fromC, clientId,
           Check each amount; write a note where it is different.
         </p>
       ) : null}
-      {kind === "CLOSE" && !done ? <p className="mt-1 text-xs text-slate-400">Count the money in each account at the end of the day.</p> : null}
       {show ? (
         <div className="mt-2 space-y-2">
           {lines.map((l, i) => {

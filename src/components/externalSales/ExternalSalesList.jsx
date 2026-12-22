@@ -975,10 +975,6 @@ export default function ExternalSalesList({
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Standing balances
                 </h4>
-                <span className="text-[11px] text-slate-500">
-                  Select cash, bank, or delivery boy — today&apos;s sales update
-                  next to balance
-                </span>
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 <StandingBalanceCard

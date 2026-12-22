@@ -24,13 +24,13 @@ export async function findPostedTransferRefs(clientId, posRefs) {
 }
 
 /** What still stops a transfer from posting ("" = ready). */
-export function transferBlocker(t, bankFor, openShift) {
+export function transferBlocker(t, bankFor, openShift, posDay = false) {
   if (t.status === "CANCELLED") return "cancelled";
   if (!t.type) return "unknown";
   // Moves Analytics has no type for must come with two steps through the drawer.
   if (!KNOWN.has(t.type) && !(Array.isArray(t.legs) && t.legs.length === 2 && t.legs.every((x) => KNOWN.has(x)))) return "unknown";
   for (const side of [t.from, t.to]) if (side.account === "BANK" && !bankFor(side.bankAccountId)) return `link:${side.label || "Bank"}`;
-  if (!openShift?.id) return "no-shift";
+  if (!posDay && !openShift?.id) return "no-shift";
   return "";
 }
 
@@ -47,7 +47,9 @@ export function transferSteps(t) {
   return [{ type: String(legs[0]), from: t.from, to: drawer }, { type: String(legs[1]), from: drawer, to: t.to }];
 }
 
-export async function postTransfer({ clientId, t, bankFor, openShift, posDate, userId, decimals }) {
+// posDay: Day desk booking: every step on the POS day, no Analytics shift.
+export async function postTransfer({ clientId, t, bankFor, openShift, posDate, userId, decimals, posDay = false }) {
+  const shiftId = posDay ? "" : openShift.id;
   const amount = Number((Number(t.cents) / 10 ** decimals).toFixed(decimals));
   if (!(amount > 0)) throw new Error("Bad amount from the POS.");
   const steps = transferSteps(t);
@@ -59,16 +61,18 @@ export async function postTransfer({ clientId, t, bankFor, openShift, posDate, u
     // (source for bank → x, destination for x → bank); destination only for bank → bank.
     const bank = type === "BANK_TO_BANK" ? fromBank : fromBank || toBank;
     const dest = type === "BANK_TO_BANK" ? toBank : type === "CASH_TO_BANK" || type === "PETTI_TO_BANK" ? toBank : null;
-    const businessDate = CASH_LEG.has(type) ? openShift.businessDate : posDate;
+    const businessDate = !posDay && CASH_LEG.has(type) ? openShift.businessDate : posDate;
     const via = steps.length > 1 ? `${t.from.label} → ${t.to.label} via drawer, step ${i + 1} of ${steps.length}` : "";
     const note = [`POS transfer #${t.no}`, via, t.note || "", posDate].filter(Boolean).join(" · ").slice(0, 300);
     return { type, bank, dest, businessDate, note,
       transferRef: doc(collection(db, "internal_transfers")), transactionRef: doc(collection(db, "transactions")) };
   });
-  const shiftRef = doc(db, "shifts", openShift.id);
+  const shiftRef = posDay ? null : doc(db, "shifts", openShift.id);
   await runTransaction(db, async (tx) => {
-    const s = await tx.get(shiftRef);
-    if (!s.exists() || s.data()?.clientId !== clientId || s.data()?.status !== "OPEN") throw new Error("The shift is no longer open.");
+    if (shiftRef) {
+      const s = await tx.get(shiftRef);
+      if (!s.exists() || s.data()?.clientId !== clientId || s.data()?.status !== "OPEN") throw new Error("The shift is no longer open.");
+    }
     plan.forEach((x, i) => {
       tx.set(x.transferRef, {
         schemaVersion: 1,
@@ -83,7 +87,7 @@ export async function postTransfer({ clientId, t, bankFor, openShift, posDate, u
         paymentMode: transferDocPaymentMode(x.type),
         businessDate: x.businessDate,
         businessDateAt: toBusinessDate(x.businessDate),
-        shiftId: openShift.id,
+        shiftId,
         transactionId: x.transactionRef.id,
         status: "POSTED",
         posRef: t.id,
@@ -99,7 +103,7 @@ export async function postTransfer({ clientId, t, bankFor, openShift, posDate, u
           transferType: x.type,
           amount,
           note: x.note,
-          shiftId: openShift.id,
+          shiftId,
           transferId: x.transferRef.id,
           bankAccountId: x.bank?.id || "",
           bankAccountName: x.bank?.accountName || "",

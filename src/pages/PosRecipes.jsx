@@ -3,6 +3,7 @@ import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, where } fro
 import { db } from "../firebase";
 import { useAuth } from "../context/AuthContext";
 import { useClient } from "../context/ClientContext";
+import ModuleHelpButton from "../components/ModuleHelpButton.jsx";
 
 /**
  * Recipes for POS menu items: which stock items one sale uses (e.g. Beef Burger Saudi = 1 pcs patty,
@@ -139,10 +140,10 @@ export default function PosRecipes() {
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-3 text-slate-100">
       <div>
-        <h1 className="text-xl font-bold">Recipes · {client?.name}</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          What one sale of each POS item uses from stock. At &quot;Day checked&quot;, the items sold × these recipes show what should have been used, next to the usage staff entered. Stock itself changes only by staff usage.
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-bold">Recipes · {client?.name}</h1>
+          <ModuleHelpButton moduleId="recipes" />
+        </div>
       </div>
       {msg.text ? <div className={`rounded-lg px-3 py-2 text-sm ${msg.ok ? "bg-emerald-900/40 text-emerald-200" : "bg-rose-900/40 text-rose-200"}`}>{msg.text}</div> : null}
 

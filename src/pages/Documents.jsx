@@ -137,7 +137,7 @@ export default function Documents() {
     <div className="mx-auto max-w-5xl space-y-5 p-4 text-slate-100">
       <div>
         <h1 className="text-2xl font-bold">Documents</h1>
-        <p className="text-sm text-slate-400">{activeClientData?.name || ""} · bills and statements for the office</p>
+        <p className="text-sm text-slate-400">{activeClientData?.name || ""}</p>
       </div>
 
       {/* Send */}

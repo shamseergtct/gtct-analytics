@@ -15,7 +15,7 @@ import { findPostedPayoutRefs, payoutPartRef, postPayout } from "./posPayoutPost
 const keyAccount = (key) => (key === "DRAWER" ? { account: "CASH" } : key === "PETTY" ? { account: "PETTY" }
   : key.startsWith("BANK:") ? { account: "BANK", bankAccountId: key.slice(5) } : null);
 
-export default function PosCounts({ clientId, businessDate, counts, bankAccounts, bankLink, openShift, userId, canPost, decimals, m }) {
+export default function PosCounts({ clientId, businessDate, counts, bankAccounts, bankLink, openShift, posDay = false, userId, canPost, decimals, m }) {
   const { displayName } = useAuth();
   const [reviews, setReviews] = useState({ key: "", map: new Map() });
   const [parties, setParties] = useState({ clientId: "", list: [] });
@@ -87,7 +87,7 @@ export default function PosCounts({ clientId, businessDate, counts, bankAccounts
       const payout = { id: `CNT:${c.shiftId}:OPEN`, no: "", status: "ACTIVE", parts: [{ ...acct, bankName: l.label, cents: Math.abs(d) }] };
       const fresh = await findPostedPayoutRefs(clientId, [payoutPartRef(payout, acct)]);
       await postPayout({
-        clientId, payout, party: partyById.get(partyId), bankFor, openShift, posDate: c.open.businessDate || businessDate, userId, decimals,
+        clientId, payout, party: partyById.get(partyId), bankFor, openShift, posDay, posDate: c.open.businessDate || businessDate, userId, decimals,
         already: new Set(fresh.keys()),
         entry: d < 0
           ? { postAs: "expense", entryType: "expense", category: "OTHER", noteText: `POS opening adjustment · ${l.label} short ${m(-d)} · ${l.note || "no note"} · ${c.open.businessDate || businessDate}` }

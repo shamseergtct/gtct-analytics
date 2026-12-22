@@ -39,7 +39,7 @@ function adjustRiderBank(s) {
  */
 export default function PosDayFill({
   clientId, businessDate, decimals, currency, parties = [], bankAccounts = [],
-  canCreateParty = false, canViewBills = true, canPost = false, openShift = null, userId = "",
+  canCreateParty = false, canViewBills = true, canPost = false, openShift = null, userId = "", posDay = false,
   onAddCustomer, onFill,
 }) {
   const key = `${clientId}_${businessDate}`;
@@ -194,12 +194,12 @@ export default function PosDayFill({
         const already = await findPostedTransferRefs(clientId, transfers.map((t) => t.id));
         const bankFor = (posId) => accountById.get(bankLink.get(posId)) || null;
         for (const t of transfers) {
-          if (already.has(t.id) || transferBlocker(t, bankFor, openShift)) continue;
-          await postTransfer({ clientId, t, bankFor, openShift, posDate: businessDate, userId, decimals: dec });
+          if (already.has(t.id) || transferBlocker(t, bankFor, openShift, posDay)) continue;
+          await postTransfer({ clientId, t, bankFor, openShift, posDate: businessDate, userId, decimals: dec, posDay });
           postedNow += 1;
         }
-        const left = transfers.filter((t) => t.status !== "CANCELLED" && !already.has(t.id) && transferBlocker(t, bankFor, openShift)).length;
-        if (left) waitingNote = ` ${left} transfer${left === 1 ? "" : "s"} still waiting (${openShift?.id ? "link the bank above" : "open a shift"}), then send again.`;
+        const left = transfers.filter((t) => t.status !== "CANCELLED" && !already.has(t.id) && transferBlocker(t, bankFor, openShift, posDay)).length;
+        if (left) waitingNote = ` ${left} transfer${left === 1 ? "" : "s"} still waiting (${openShift?.id || posDay ? "link the bank above" : "open a shift"}), then send again.`;
         const set = await findPostedTransferRefs(clientId, transfers.map((t) => t.id)).catch(() => null);
         setTrPostedFor({ key: `${key}|${trRefs}`, set });
       }
@@ -273,7 +273,7 @@ export default function PosDayFill({
     const done = posted ? parts.filter((p) => posted.has(p.posRef)) : [];
     const partyId = custLink.get(it.posCustomerId) || "";
     const needBank = Number(it.bankCents) > 0 && !bankLink.get(it.bankAccountId);
-    const needCashShift = Number(it.cashCents) > 0 && !openShift?.id;
+    const needCashShift = Number(it.cashCents) > 0 && !openShift?.id && !posDay;
     let state = "ready";
     if (!posted) state = "checking";
     else if (it.status === "CANCELLED") state = done.length ? "cancelled-posted" : "cancelled";
@@ -297,7 +297,7 @@ export default function PosDayFill({
         for (const part of r.parts) {
           if (fresh.has(part.posRef)) continue;
           await postPosMoneyPart({ clientId, item: r.it, part, party, bankAccount: accountById.get(bankLink.get(r.it.bankAccountId)),
-            openShift, posDate: businessDate, userId, decimals: dec });
+            openShift, posDate: businessDate, userId, decimals: dec, posDay });
           fresh.add(part.posRef);
           ok += 1;
         }
@@ -345,10 +345,12 @@ export default function PosDayFill({
               {sent.busy ? "Sending…" : sent.at ? "✓ Sent to shop · send again" : "✅ Day checked — send to shop"}
             </button>
           ) : null}
-          <button type="button" disabled={busy} onClick={() => void fill()}
-            className="rounded-xl bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60">
-            {busy ? "Filling…" : "📥 Fill from POS"}
-          </button>
+          {onFill ? (
+            <button type="button" disabled={busy} onClick={() => void fill()}
+              className="rounded-xl bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60">
+              {busy ? "Filling…" : "📥 Fill from POS"}
+            </button>
+          ) : null}
         </div>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
@@ -407,10 +409,6 @@ export default function PosDayFill({
               </li>
             ))}
           </ul>
-          <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
-            Linked once by the POS customer ID, remembered for this shop. The POS sends names and IDs only (no phone numbers or addresses).
-            {!canCreateParty ? " A shop admin can create new parties." : ""}
-          </p>
         </div>
       ) : null}
 
@@ -442,29 +440,20 @@ export default function PosDayFill({
               </li>
             ))}
           </ul>
-          <p className="border-t border-slate-800 px-3 py-2 text-xs text-slate-400">
-            Each item is posted once, as a receipt or payment on the customer (cash on the open shift, bank on the POS date).
-          </p>
         </div>
       ) : null}
 
       <PosCounts clientId={clientId} businessDate={businessDate} counts={counts} bankAccounts={bankAccounts}
-        bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} decimals={dec} m={m} />
+        bankLink={bankLink} openShift={openShift} posDay={posDay} userId={userId} canPost={canPost} decimals={dec} m={m} />
 
       <PosTransfers clientId={clientId} transfers={transfers} m={m}
         posted={trPostedFor.key === `${key}|${trRefs}` ? trPostedFor.set : null}
-        blockerOf={(t) => transferBlocker(t, (posId) => accountById.get(bankLink.get(posId)) || null, openShift)} />
+        blockerOf={(t) => transferBlocker(t, (posId) => accountById.get(bankLink.get(posId)) || null, openShift, posDay)} />
 
       <PosPayouts clientId={clientId} businessDate={businessDate} payouts={payouts} bankAccounts={bankAccounts}
-        bankLink={bankLink} openShift={openShift} userId={userId} canPost={canPost} canCreateParty={canCreateParty} decimals={dec} m={m} />
+        bankLink={bankLink} openShift={openShift} posDay={posDay} userId={userId} canPost={canPost} canCreateParty={canCreateParty} decimals={dec} m={m} />
 
-      {Array.isArray(s.advanceUsed) ? (
-        Number(s.advanceUsedCents) > 0 ? (
-          <p className="mt-2 text-xs text-slate-400">
-            Bills paid from advance are filled as credit on that customer; the advance received is posted as a receipt, so the customer balance stays right.
-          </p>
-        ) : null
-      ) : Number(s.advanceUsedCents) > 0 ? (
+      {!Array.isArray(s.advanceUsed) && Number(s.advanceUsedCents) > 0 ? (
         <p className="mt-2 text-xs text-amber-300/90">
           This day was sent by an older POS: bills paid from advance are not included. Send the day again from the POS to include them.
         </p>

@@ -219,10 +219,6 @@ export default function TerminalManager({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-white">Billing Terminals</h2>
-          <p className="text-sm text-slate-400">
-            Configure POS counters used on external sales bills. Use ↑ ↓ to set
-            left-to-right order on Bill Entry (e.g. INVO then TRADE EASY).
-          </p>
         </div>
         <button type="button" onClick={openAdd} className={BTN_PRIMARY}>
           <Plus size={16} />

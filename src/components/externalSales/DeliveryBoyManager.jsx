@@ -656,10 +656,6 @@ export default function DeliveryBoyManager({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-white">Delivery Boys</h2>
-          <p className="text-sm text-slate-400">
-            Manage delivery staff, terminal assignments, and Delivery Entry
-            logins. Commission is on delivery charge only.
-          </p>
         </div>
         <button type="button" onClick={openAdd} className={BTN_PRIMARY}>
           <Plus size={16} />
@@ -861,10 +857,6 @@ export default function DeliveryBoyManager({
                 <div className="text-sm font-semibold text-white">
                   Assigned terminals
                 </div>
-                <p className="text-xs text-slate-500">
-                  Delivery Entry only allows these terminals. Enforced in
-                  Firestore rules.
-                </p>
                 {activeTerminals.length ? (
                   activeTerminals.map((terminal) => (
                     <label
@@ -909,11 +901,6 @@ export default function DeliveryBoyManager({
                     </button>
                   </div>
                 </div>
-                <p className="text-xs text-slate-500">
-                  All shop payment accounts are listed. Enable/disable Cash,
-                  delivery account, and banks for Delivery Entry. Inactive and
-                  reserve banks are shown but cannot be enabled for bills.
-                </p>
                 {loadingBanks && !allBankAccounts.length ? (
                   <p className="text-xs text-slate-400">Loading bank accounts…</p>
                 ) : null}

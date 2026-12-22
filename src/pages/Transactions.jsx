@@ -79,7 +79,7 @@ function storageKey(clientId) {
 }
 
 export default function Transactions() {
-  const { activeClientId, activeClientData } = useClient();
+  const { activeClientId } = useClient();
 
   // ✅ Always load from localStorage ONLY for Transactions page
   const [selectedDate, setSelectedDate] = useState(() => toYYYYMMDD(new Date()));
@@ -209,13 +209,6 @@ export default function Transactions() {
     <div className="space-y-5">
       <div>
         <h2 className="text-xl font-bold text-white">Transactions</h2>
-        <p className="text-sm text-slate-400">
-          Daily entries (Active Client:{" "}
-          <span className="text-slate-200 font-semibold">
-            {activeClientData?.name || "No client selected"}
-          </span>
-          )
-        </p>
 
         {editingTxn?.id ? (
           <div className="mt-2 rounded-xl border border-amber-900 bg-amber-950/30 p-2 text-sm text-amber-200">

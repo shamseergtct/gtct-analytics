@@ -1132,9 +1132,6 @@ export default function InternalTransferEntry() {
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <div>
                 <h2 className="font-semibold text-white">Edit Transfer</h2>
-                <p className="mt-1 text-xs text-slate-400">
-                  Updates the transfer and accounting ledger atomically.
-                </p>
               </div>
               <button
                 type="button"

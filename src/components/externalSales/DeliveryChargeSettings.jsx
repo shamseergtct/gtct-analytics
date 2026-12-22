@@ -181,10 +181,6 @@ export default function DeliveryChargeSettings({
         </span>
         <div>
           <h3 className="text-sm font-semibold text-white">Delivery charges</h3>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Preset amounts for Bill Entry and Delivery Entry. “None” is always
-            available. Set which charge is selected by default on new bills.
-          </p>
         </div>
       </div>
 
