@@ -444,8 +444,9 @@ export default function Layout() {
       {mobileOpen ? (
         <div className="lg:hidden fixed inset-0 z-50">
           <div className="absolute inset-0 bg-black/60" onClick={() => setMobileOpen(false)} />
-          <div className="absolute inset-y-0 left-0 w-72 bg-slate-950 border-r border-slate-800/70">
-            <div className="h-16 border-b border-slate-800/70 px-4 flex items-center justify-between">
+          {/* Phone menu: header, Back/Home and shop stay put; the list scrolls on its own. */}
+          <div className="absolute inset-y-0 left-0 flex w-[min(18rem,85vw)] flex-col bg-slate-950 border-r border-slate-800/70">
+            <div className="h-16 shrink-0 border-b border-slate-800/70 px-4 flex items-center justify-between">
               <div className="font-bold">Menu</div>
               <button
                 className="inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 hover:bg-slate-800"
@@ -456,7 +457,7 @@ export default function Layout() {
               </button>
             </div>
 
-            <div className="flex gap-2 border-b border-slate-800/70 p-4">
+            <div className="flex shrink-0 gap-2 border-b border-slate-800/70 p-4">
               <button
                 type="button"
                 onClick={() => {
@@ -482,7 +483,7 @@ export default function Layout() {
             </div>
 
             {showClientDropdownMobile ? (
-              <div className="p-4 border-b border-slate-800/70">
+              <div className="shrink-0 p-4 border-b border-slate-800/70">
                 <div className="text-xs text-slate-400 mb-2">Active Client</div>
                 <select
                   className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-slate-500 disabled:opacity-60"
@@ -517,7 +518,7 @@ export default function Layout() {
               </div>
             ) : null}
 
-            <nav className="p-4 space-y-1">
+            <nav className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-1 p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
               {navItems.map(({ to, label, icon: Icon }) => (
                 <NavLink
                   key={to}
