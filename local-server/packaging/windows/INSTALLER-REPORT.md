@@ -7,9 +7,10 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.50.exe` after build (from `0bdd271`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.51.exe` after build (from `f7391b6`).
 
 Includes:
+- QR menu: POS sends a light menu copy when it changes
 - Day file sends revenue per item and sales per hour (for the owner report)
 - Daily database backup on the shop PC (at start-up and every 24 h, keeps the newest 14)
 
