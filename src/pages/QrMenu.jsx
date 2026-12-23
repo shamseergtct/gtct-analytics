@@ -5,7 +5,8 @@ import ModuleHelpButton from "../components/ModuleHelpButton.jsx";
 import QrLinkTab from "../components/qrMenu/QrLinkTab.jsx";
 import QrLanguagesTab from "../components/qrMenu/QrLanguagesTab.jsx";
 import QrDetailsTab from "../components/qrMenu/QrDetailsTab.jsx";
-import { loadQrMenu, saveQrMenu } from "../utils/qrMenu.js";
+import QrLookTab from "../components/qrMenu/QrLookTab.jsx";
+import { MENU_HOST, loadQrMenu, menuUrl, saveQrMenu } from "../utils/qrMenu.js";
 
 /**
  * QR menu (office): the customer menu page at gtctdaily.com/m/<CODE>.
@@ -17,6 +18,7 @@ const TABS = [
   { id: "link", label: "Link & QR" },
   { id: "langs", label: "Languages" },
   { id: "details", label: "Photos & info" },
+  { id: "look", label: "Look" },
 ];
 
 export default function QrMenu() {
@@ -128,6 +130,11 @@ export default function QrMenu() {
           ) : null}
           {tab === "langs" ? (
             <QrLanguagesTab settings={state.settings} posMenu={state.posMenu} patch={patch} onError={setErr} onNote={setNote} />
+          ) : null}
+          {tab === "look" ? (
+            <QrLookTab clientId={clientId} settings={state.settings} posMenu={state.posMenu} patch={patch} save={save}
+              onError={setErr} onNote={setNote} busy={busy}
+              previewUrl={savedSlug && state.settings.enabled && !dirty ? menuUrl(savedSlug).replace(`https://${MENU_HOST}`, window.location.origin) : ""} />
           ) : null}
           {tab === "details" ? (
             <QrDetailsTab clientId={clientId} settings={state.settings} posMenu={state.posMenu} patch={patch} save={save}

@@ -448,6 +448,8 @@ export const HELP_MODULES = [
           "Languages: add any language and type names, or Download list, fill it in Excel and Upload filled list. Empty = English shows.",
           "Photos & info: an optional photo and a short line per item. Photos are made small automatically.",
           "The customer's phone language opens first if the shop added it; otherwise English. Customers can change it.",
+          "Look: layout (List, Grid, Text only), shop colour, logo and cover, category order, Popular items, shop name in each language and contact buttons.",
+          "Orders on WhatsApp (optional): customers fill a basket with sizes and notes, then send it to the shop's WhatsApp. Staff bill it in the POS as usual; nothing enters the POS by itself.",
         ],
       },
     ],

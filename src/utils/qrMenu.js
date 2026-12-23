@@ -5,7 +5,7 @@
 import { deleteDoc, doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import { db, storage } from "../firebase";
-import { INFO_MAX, englishLangName, sizeKey } from "../menu/menuShared.js";
+import { DEFAULT_COLOR, INFO_MAX, LAYOUTS, MAX_POPULAR, ORDER_TYPES, englishLangName, isDarkColor, sizeKey } from "../menu/menuShared.js";
 
 export const MENU_HOST = "gtctdaily.com";
 export function menuUrl(slug) {
@@ -23,7 +23,44 @@ export function cleanSlug(raw) {
 }
 
 export function emptySettings(clientId) {
-  return { clientId, slug: "", enabled: false, langs: [], hiddenCats: [], names: {}, info: {}, photos: {} };
+  return { clientId, slug: "", enabled: false, langs: [], hiddenCats: [], names: {}, info: {}, photos: {}, look: {} };
+}
+
+/** Look settings: layout, colour, logo/cover, order, popular, shop title and contacts, WhatsApp orders. */
+export function cleanLook(raw, langs) {
+  const l = raw && typeof raw === "object" ? raw : {};
+  const str = (v, n) => String(v == null ? "" : v).trim().slice(0, n);
+  const url = (v) => (/^https:\/\//i.test(String(v || "")) ? str(v, 600) : "");
+  const perLang = (obj) => {
+    const out = {};
+    for (const k of ["en", ...(langs || [])]) { const t = str(obj?.[k], 80); if (t) out[k] = t; }
+    return out;
+  };
+  const shop = l.shop || {};
+  const order = l.order || {};
+  return {
+    layout: LAYOUTS.includes(l.layout) ? l.layout : "list",
+    color: isDarkColor(l.color) ? String(l.color).toLowerCase() : DEFAULT_COLOR,
+    logo: url(l.logo),
+    cover: url(l.cover),
+    catOrder: (Array.isArray(l.catOrder) ? l.catOrder : []).map((x) => str(x, 80)).filter(Boolean).slice(0, 200),
+    popular: [...new Set((Array.isArray(l.popular) ? l.popular : []).map((x) => str(x, 80)).filter(Boolean))].slice(0, MAX_POPULAR),
+    shop: {
+      name: perLang(shop.name),
+      tagline: perLang(shop.tagline),
+      phone: str(shop.phone, 30),
+      whatsapp: str(shop.whatsapp, 30),
+      map: url(shop.map),
+      instagram: str(shop.instagram, 80),
+      hours: str(shop.hours, 120),
+      address: str(shop.address, 160),
+    },
+    order: {
+      on: Boolean(order.on),
+      types: (Array.isArray(order.types) ? order.types : ["pickup"]).filter((t) => ORDER_TYPES.includes(t)),
+      itemNote: order.itemNote !== false,
+    },
+  };
 }
 
 export async function loadQrMenu(clientId) {
@@ -70,6 +107,7 @@ export function compactSettings(settings) {
     langs: [...new Set(settings.langs || [])],
     hiddenCats: [...new Set(settings.hiddenCats || [])],
     names, info, photos,
+    look: cleanLook(settings.look, settings.langs),
   };
 }
 
@@ -89,7 +127,7 @@ export async function saveQrMenu({ settings, previousSlug, posMenu, shopName, cu
   const batch = writeBatch(db);
   batch.set(doc(db, "menu_settings", clean.clientId), { ...clean, updatedAt: serverTimestamp(), updatedBy: userUid || "" });
   if (slug) {
-    const fields = ["clientId", "enabled", "shopName", "currency", "langs", "hiddenCats", "names", "info", "photos", "settingsAt"];
+    const fields = ["clientId", "enabled", "shopName", "currency", "langs", "hiddenCats", "names", "info", "photos", "look", "settingsAt"];
     if (posMenu) fields.push("menu");
     batch.set(doc(db, "public_menus", slug), {
       clientId: clean.clientId,
@@ -101,6 +139,7 @@ export async function saveQrMenu({ settings, previousSlug, posMenu, shopName, cu
       names: clean.names,
       info: clean.info,
       photos: clean.photos,
+      look: clean.look,
       ...(posMenu ? { menu: posMenu } : {}),
       settingsAt: Date.now(),
     }, { mergeFields: fields });
@@ -142,8 +181,8 @@ export async function shrinkPhoto(file, maxSide = 640) {
   }
 }
 
-export async function uploadMenuPhoto(clientId, itemId, file) {
-  const blob = await shrinkPhoto(file);
+export async function uploadMenuPhoto(clientId, itemId, file, maxSide = 640) {
+  const blob = await shrinkPhoto(file, maxSide);
   const ext = blob.type === "image/webp" ? "webp" : "jpg";
   const safeId = String(itemId).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60);
   const r = ref(storage, `menu_photos/${clientId}/${safeId}_${Date.now()}.${ext}`);

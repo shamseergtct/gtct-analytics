@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MENU_HOST, cleanSlug, menuUrl } from "../../utils/qrMenu.js";
-import { catName, nativeLangName, words } from "../../menu/menuShared.js";
+import { catName, lookOf, nativeLangName, shopName, words } from "../../menu/menuShared.js";
 
 const box = "rounded-xl border border-slate-800 bg-slate-950/40 p-4";
 const btn2 = "min-h-11 rounded-lg border border-slate-700 px-4 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-40";
@@ -15,14 +15,14 @@ function escapeHtml(s) {
 }
 
 /** A6 table card: shop name, QR, "Scan for the menu" in each language, the link. */
-function printCard({ shopName, slug, qr, langs }) {
+function printCard({ shopName, slug, qr, langs, color }) {
   const lines = ["en", ...langs].map((l) => `<p class="scan" lang="${l}">${escapeHtml(words(l).scan)}</p>`).join("");
   const w = window.open("", "_blank", "width=480,height=700");
   if (!w) return false;
   w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(shopName)} · QR menu</title>
 <style>@page{size:A6;margin:0}*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Segoe UI",Roboto,"Noto Sans","Noto Sans Arabic",sans-serif;color:#1c1917}
 .card{width:105mm;height:148mm;padding:9mm 8mm;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center}
-h1{margin:0;font-size:22pt;color:#14532d}.qr{width:66mm;height:66mm}.scan{margin:1.2mm 0;font-size:12pt;font-weight:600}.url{font-size:10pt;color:#44403c}</style>
+h1{margin:0;font-size:22pt;color:${color}}.qr{width:66mm;height:66mm}.scan{margin:1.2mm 0;font-size:12pt;font-weight:600}.url{font-size:10pt;color:#44403c}</style>
 </head><body><div class="card"><h1>${escapeHtml(shopName)}</h1><img class="qr" src="${qr}" alt="QR code"><div>${lines}</div>
 <p class="url">${escapeHtml(MENU_HOST)}/m/${escapeHtml(slug)}</p></div>
 <script>window.onload=function(){setTimeout(function(){window.print()},200)}</script></body></html>`);
@@ -30,7 +30,7 @@ h1{margin:0;font-size:22pt;color:#14532d}.qr{width:66mm;height:66mm}.scan{margin
   return true;
 }
 
-export default function QrLinkTab({ settings, savedSlug, posMenu, posMenuAt, menuInfo, shopName, patch, dirty }) {
+export default function QrLinkTab({ settings, savedSlug, posMenu, posMenuAt, menuInfo, shopName: shopTitle, patch, dirty }) {
   const [qrState, setQrState] = useState({ url: "", data: "" });
   const [copied, setCopied] = useState(false);
   const url = savedSlug ? menuUrl(savedSlug) : "";
@@ -122,7 +122,7 @@ export default function QrLinkTab({ settings, savedSlug, posMenu, posMenuAt, men
         ) : null}
 
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={!qr || dirty} onClick={() => printCard({ shopName, slug: savedSlug, qr, langs: settings.langs || [] })}
+          <button type="button" disabled={!qr || dirty} onClick={() => printCard({ shopName: shopName({ ...settings, shopName: shopTitle }, "en"), slug: savedSlug, qr, langs: settings.langs || [], color: lookOf(settings).color })}
             className="min-h-11 rounded-lg bg-slate-50 px-4 text-sm font-semibold text-slate-950 disabled:opacity-40">Print table card</button>
           <button type="button" disabled={!qr} onClick={() => void download()} className={btn2}>Download QR (PNG)</button>
           <button type="button" disabled={!url} onClick={() => void copy()} className={btn2}>{copied ? "Copied" : "Copy link"}</button>
