@@ -23,6 +23,7 @@ import { BACKUP_PUBLIC_KEY_PEM, BACKUP_KEY_ID } from "../backup/backupPublicKey.
 import { sendPendingDocuments } from "./posDocuments.js";
 import { officePullDue, pullOfficeEntries } from "./officeSync.js";
 import { countsForDay } from "./shiftCounts.js";
+import { sendMenuIfChanged } from "./cloudMenuSync.js";
 
 const PART_BYTES = 8 * 1024 * 1024;
 /** Cloud accepts up to 1024 parts of 8 MB (8 GB) per weekly backup. */
@@ -475,6 +476,8 @@ export async function runCloudOutbox(config) {
     }
     // Documents scanned at the shop for the office.
     await sendPendingDocuments(config, target);
+    // QR menu: light menu copy (names, sizes, prices, sold out) only when it changed.
+    await sendMenuIfChanged(shopId, target, { post, syncUrl });
     // Days the office has checked and sent: only every few hours here (also on shift open, Money, Reports).
     if (officePullDue(shopId)) await pullOfficeEntries(shopId, target, { post, syncUrl });
   } catch (err) {

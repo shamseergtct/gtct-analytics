@@ -2460,6 +2460,26 @@ async function posSyncClientId(req, claimed) {
   return { clientId: want };
 }
 
+/** QR menu copy from the POS: keep only the fields a customer may see, with size limits. */
+function cleanPosMenu(raw) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.items) || !Array.isArray(raw.cats)) return null;
+  const str = (v, n) => String(v == null ? "" : v).slice(0, n);
+  const cents = (v) => Math.max(0, Math.min(1e9, Math.round(Number(v) || 0)));
+  const cats = raw.cats.slice(0, 200).map((c) => ({ id: str(c.id, 80), n: str(c.n, 80) })).filter((c) => c.id);
+  const catIds = new Set(cats.map((c) => c.id));
+  const items = raw.items.slice(0, 3000).filter((i) => i && catIds.has(str(i.c, 80))).map((i) => {
+    const out = { id: str(i.id, 80), c: str(i.c, 80), n: str(i.n, 120), p: cents(i.p) };
+    if (i.k) out.k = str(i.k, 30);
+    if (i.so) out.so = 1;
+    if (Array.isArray(i.s) && i.s.length) {
+      out.s = i.s.slice(0, 30).map((v) => ({ id: str(v.id, 80), n: str(v.n, 60), p: cents(v.p), ...(v.so ? { so: 1 } : {}) }));
+    }
+    return out;
+  }).filter((i) => i.id && i.n);
+  const decimals = [0, 2, 3].includes(Number(raw.decimals)) ? Number(raw.decimals) : 3;
+  return { v: 1, decimals, cats, items };
+}
+
 exports.restaurantPosCloudSync = onRequest(
   { region: "asia-south1", timeoutSeconds: 300, memory: "512MiB" },
   async (req, res) => {
@@ -2500,6 +2520,32 @@ exports.restaurantPosCloudSync = onRequest(
           sendCount: admin.firestore.FieldValue.increment(1),
         }, { merge: true });
         res.status(200).json({ ok: true, filePath });
+        return;
+      }
+
+      /* QR menu: light menu copy from the POS (names, codes, sizes, prices, sold out only).
+       *   ?action=menu  JSON { clientId, hash, menu: { v, decimals, cats[], items[] } }
+       * Sent by the POS only when its menu changed. Saved for the office screens, and copied
+       * into the shop's public menu (public_menus/{slug}) when the office has set a link. */
+      if (action === "menu") {
+        const body = req.body || {};
+        const auth = await posSyncClientId(req, body.clientId);
+        if (auth.error) { res.status(auth.error[0]).json({ error: auth.error[1] }); return; }
+        const clientId = auth.clientId;
+        const menu = cleanPosMenu(body.menu);
+        if (!menu) { res.status(400).json({ error: "menu is required." }); return; }
+        const hash = String(body.hash || "").slice(0, 64);
+        const ref = db.collection("pos_menus").doc(clientId);
+        const prev = await ref.get();
+        if (prev.exists && hash && prev.data()?.hash === hash) { res.status(200).json({ ok: true, same: true }); return; }
+        const now = Date.now();
+        await ref.set({ clientId, hash, menu, receivedAt: now });
+        const settings = await db.collection("menu_settings").doc(clientId).get();
+        const slug = settings.exists ? String(settings.data()?.slug || "") : "";
+        if (slug) {
+          await db.collection("public_menus").doc(slug).set({ clientId, menu, menuAt: now }, { merge: true });
+        }
+        res.status(200).json({ ok: true, items: menu.items.length });
         return;
       }
 

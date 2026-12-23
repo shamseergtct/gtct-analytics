@@ -2470,6 +2470,33 @@ service cloud.firestore {
         && request.resource.data.lines.size() <= 40;
       allow delete: if canManageClient(resource.data.clientId);
     }
+    // QR menu. pos_menus: light menu copy from the POS (function only).
+    match /pos_menus/{clientId} {
+      allow read: if canAccessClient(clientId);
+      allow write: if false;
+    }
+    // Office settings for the QR menu: link, languages, names, short info, photos.
+    match /menu_settings/{clientId} {
+      allow read: if canAccessClient(clientId);
+      allow create, update: if canManageClient(clientId)
+        && request.resource.data.clientId == clientId;
+      allow delete: if false;
+    }
+    // Customer menu page (gtctdaily.com/m/{slug}): anyone may read it while the shop has it on.
+    // Holds only names, sizes, prices, sold out, short info and photo links.
+    match /public_menus/{slug} {
+      // resource == null: lets the office check whether a link is still free.
+      allow read: if resource == null
+        || resource.data.enabled == true
+        || canAccessClient(resource.data.clientId);
+      allow create: if slug.matches('^[A-Za-z0-9-]{2,30}$')
+        && request.resource.data.clientId is string
+        && canManageClient(request.resource.data.clientId);
+      allow update: if canManageClient(resource.data.clientId)
+        && request.resource.data.clientId == resource.data.clientId;
+      allow delete: if canManageClient(resource.data.clientId);
+    }
+
     // What "Day checked" took out of stock for POS sales (written by the function only).
     // Month close: stock value at the end of a month (office only). Id = clientId_YYYY-MM.
     match /month_closes/{id} {

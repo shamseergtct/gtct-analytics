@@ -435,6 +435,24 @@ export const HELP_MODULES = [
     ],
   },
   {
+    id: "qr-menu",
+    title: "QR Menu",
+    path: "/qr-menu",
+    summary: "A menu page customers open by scanning a QR code at the table.",
+    sections: [
+      {
+        title: "How it works",
+        items: [
+          "The POS sends names, sizes, prices and sold out a few minutes after any menu change. Costs and sales are never sent.",
+          "Link & QR: set the link (gtctdaily.com/m/CODE), turn the page on, hide categories, print the table card.",
+          "Languages: add any language and type names, or Download list, fill it in Excel and Upload filled list. Empty = English shows.",
+          "Photos & info: an optional photo and a short line per item. Photos are made small automatically.",
+          "The customer's phone language opens first if the shop added it; otherwise English. Customers can change it.",
+        ],
+      },
+    ],
+  },
+  {
     id: "shifts",
     title: "Shifts",
     path: "/dashboard",
@@ -474,6 +492,7 @@ export function helpModuleIdFromPath(pathname) {
   if (path.startsWith("/day-desk") || path.startsWith("/reports/daily-match")) return "pos-days";
   if (path.startsWith("/pos-recipes") || path.startsWith("/usage-check")) return "recipes";
   if (path.startsWith("/month-close")) return "month-close";
+  if (path.startsWith("/qr-menu")) return "qr-menu";
   if (
     path.startsWith("/reports") ||
     path.startsWith("/reports-hub") ||

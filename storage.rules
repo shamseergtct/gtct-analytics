@@ -46,6 +46,16 @@ service firebase.storage {
       allow delete: if canAccessClient(clientId);
     }
 
+    // QR menu photos: anyone may view (the customer menu page); the shop's users upload.
+    // Made small in the browser before upload (about 40 KB), so 400 KB is plenty.
+    match /menu_photos/{clientId}/{fileName} {
+      allow read: if true;
+      allow create: if canAccessClient(clientId)
+        && request.resource.size <= 400 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if canAccessClient(clientId);
+    }
+
     match /inventory/{clientId}/{itemId}/{fileName} {
       allow read: if canAccessClient(clientId);
       allow create, update: if canAccessClient(clientId)

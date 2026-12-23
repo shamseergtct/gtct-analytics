@@ -1,5 +1,6 @@
 {
   "rewrites": [
+    { "source": "/m/(.*)", "destination": "/menu.html" },
     { "source": "/(.*)", "destination": "/" }
   ]
 }

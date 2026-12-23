@@ -17,6 +17,7 @@ import SuperAdmin from "./pages/SuperAdmin";
 import Sales from "./pages/Sales"; // ✅ NEW
 import RestaurantSales from "./pages/RestaurantSales";
 import RestaurantMenuSetup from "./pages/RestaurantMenuSetup";
+import QrMenu from "./pages/QrMenu.jsx";
 import ExternalSales from "./pages/ExternalSales";
 import ShiftClose from "./pages/ShiftClose";
 import PurchaseExpenseEntry from "./pages/PurchaseExpenseEntry";
@@ -185,6 +186,15 @@ export default function App() {
           element={
             <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
               <PosRecipes />
+            </RoleRoute>
+          }
+        />
+        {/* QR menu: customer menu page link, languages, photos (POS shops) */}
+        <Route
+          path="/qr-menu"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+              <QrMenu />
             </RoleRoute>
           }
         />

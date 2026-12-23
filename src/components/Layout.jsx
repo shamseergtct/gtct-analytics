@@ -37,6 +37,7 @@ import {
   PanelLeftOpen,
   Inbox,
   Store,
+  QrCode,
 } from "lucide-react";
 import { countWaiting, isOfficeRole, markDoc } from "../utils/clientDocs.js";
 import FloatingBill from "./FloatingBill.jsx";
@@ -168,6 +169,7 @@ export default function Layout() {
       { to: "/restaurant-sales", label: "Restaurant Sales", icon: ShoppingCart },
       { to: "/restaurant-menu", label: "Menu Setup", icon: Package },
       ...(activeClientData?.shop_type === "restaurant" && activeClientData?.moneyEntry !== "WEB" ? [{ to: "/pos-recipes", label: "Recipes", icon: ClipboardList }] : []),
+      ...(activeClientData?.shop_type === "restaurant" && activeClientData?.moneyEntry !== "WEB" ? [{ to: "/qr-menu", label: "QR Menu", icon: QrCode }] : []),
       { to: "/external-sales", label: "External Sales", icon: ClipboardList },
       { to: "/shift-close", label: "Z-Report", icon: Clock3 },
       { to: "/purchases", label: "Purchases & Expenses", icon: ReceiptText },
