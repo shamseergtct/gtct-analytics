@@ -11,6 +11,7 @@ export default function QrDetailsTab({ clientId, settings, posMenu, patch, save,
   const [sel, setSel] = useState("");
   const [working, setWorking] = useState("");
   const pickRef = useRef(null);
+  const editorRef = useRef(null);
   const camRef = useRef(null);
   const langs = ["en", ...(settings.langs || [])];
 
@@ -67,7 +68,7 @@ export default function QrDetailsTab({ clientId, settings, posMenu, patch, save,
     <div className="flex flex-col gap-3">
       <p className="text-sm text-slate-400">Photos {photoCount} of {items.length} · Info {infoCount} of {items.length}. Both are optional: an item without them still shows.</p>
       <div className="flex flex-col gap-4 lg:flex-row">
-        <div className={`${box} flex max-h-[70vh] flex-none flex-col gap-1 p-2 lg:w-72`}>
+        <div className={`${box} flex max-h-[45vh] flex-none flex-col gap-1 p-2 lg:max-h-[70vh] lg:w-72`}>
           <input aria-label="Search items" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search item or code"
             className="mb-1 h-10 flex-none rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100" />
           <div className="flex flex-col gap-0.5 overflow-y-auto">
@@ -76,7 +77,14 @@ export default function QrDetailsTab({ clientId, settings, posMenu, patch, save,
               const hasI = Boolean(settings.info?.en?.[i.id] || (settings.langs || []).some((l) => settings.info?.[l]?.[i.id]));
               const tag = hasP && hasI ? "Photo · Info" : hasP ? "Photo" : hasI ? "Info" : "—";
               return (
-                <button key={i.id} type="button" onClick={() => setSel(i.id)} aria-current={item?.id === i.id}
+                <button key={i.id} type="button" aria-current={item?.id === i.id}
+                  onClick={() => {
+                    setSel(i.id);
+                    // Phone / narrow screen: the editor is below the list, so jump to it.
+                    if (window.matchMedia("(max-width: 1023px)").matches) {
+                      setTimeout(() => editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                    }
+                  }}
                   className={`flex min-h-11 items-center justify-between gap-2 rounded-lg px-3 text-left text-sm ${item?.id === i.id ? "bg-slate-800 font-semibold text-slate-50" : "text-slate-200 hover:bg-slate-900"}`}>
                   <span className="truncate">{i.n}</span>
                   <span className={`flex-none rounded-full px-2 py-0.5 text-[11px] ${hasP || hasI ? "bg-emerald-950 text-emerald-300" : "bg-slate-800 text-slate-400"}`}>{tag}</span>
@@ -88,7 +96,7 @@ export default function QrDetailsTab({ clientId, settings, posMenu, patch, save,
         </div>
 
         {item ? (
-          <div className={`${box} flex min-w-0 flex-1 flex-col gap-4 p-4`}>
+          <div ref={editorRef} className={`${box} flex min-w-0 flex-1 scroll-mt-20 flex-col gap-4 p-4`}>
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
               {settings.photos?.[item.id] ? (
                 <img src={settings.photos[item.id]} alt={item.n} className="aspect-[4/3] w-44 flex-none rounded-lg object-cover" />
@@ -116,9 +124,9 @@ export default function QrDetailsTab({ clientId, settings, posMenu, patch, save,
               const id = `info-${l}`;
               return (
                 <div key={l} className="flex flex-col gap-1">
-                  <label htmlFor={id} className="flex justify-between text-sm text-slate-400">
-                    <span>Short info · {englishLangName(l)}{l !== "en" ? " (empty = English shows)" : ""}</span>
-                    <span>{v.length} / {INFO_MAX}</span>
+                  <label htmlFor={id} className="flex justify-between gap-3 text-sm text-slate-400">
+                    <span>Short info · {englishLangName(l)}{l !== "en" ? <span className="text-slate-500"> (empty = English)</span> : null}</span>
+                    <span className="flex-none tabular-nums">{v.length} / {INFO_MAX}</span>
                   </label>
                   <textarea id={id} value={v} onChange={(e) => setInfo(l, e.target.value)} maxLength={INFO_MAX} rows={2}
                     dir={isRtl(l) ? "rtl" : "ltr"} lang={l}

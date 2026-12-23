@@ -68,10 +68,6 @@ export default function QrLanguagesTab({ settings, posMenu, patch, onError, onNo
     }
   };
 
-  const head = (text) => (
-    <tr><td colSpan={1 + langs.length} className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-slate-400">{text}</td></tr>
-  );
-
   return (
     <div className="flex flex-col gap-4">
       <div className={`${box} flex flex-col gap-3 p-4`}>
@@ -126,53 +122,36 @@ export default function QrLanguagesTab({ settings, posMenu, patch, onError, onNo
             <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => void upload(e.target.files?.[0])} />
           </div>
 
-          <div className={`${box} overflow-x-auto`}>
-            <table className="w-full min-w-[560px] border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-800 text-left text-xs text-slate-400">
-                  <th className="px-3 py-2 font-semibold">English (from the POS)</th>
-                  {langs.map((l) => <th key={l} className="px-3 py-2 font-semibold">{englishLangName(l)}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {cats.length ? head("Categories") : null}
-                {cats.map((c) => (
-                  <tr key={c.id} className="border-b border-slate-800/70">
-                    <td className="px-3 py-1.5 text-slate-100">{c.n}</td>
+          {/* Phone: each row stacks (English name, then one box per language). Wider screens: one column per language. */}
+          <div className={`${box} flex flex-col`} style={{ "--qr-cols": `minmax(9rem,1fr) repeat(${langs.length}, minmax(9rem,1.4fr))` }}>
+            <div className="hidden gap-3 border-b border-slate-800 px-3 py-2 text-xs font-semibold text-slate-400 sm:grid sm:[grid-template-columns:var(--qr-cols)]">
+              <span>English (from the POS)</span>
+              {langs.map((l) => <span key={l}>{englishLangName(l)}</span>)}
+            </div>
+            {[
+              { title: "Categories", key: "cats", rows: cats.map((c) => ({ id: c.id, en: c.n, label: `Category ${c.n}` })) },
+              { title: "Size names (used for every item)", key: "sizes", rows: sizeRows.map((z) => ({ id: z.key, en: z.label, label: `Size ${z.label}` })) },
+              { title: "Items", key: "items", rows: items.map((it) => ({ id: it.id, en: it.n, code: it.k, label: it.n })) },
+            ].filter((g) => g.rows.length).map((g) => (
+              <div key={g.key} className="flex flex-col">
+                <div className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-slate-400">{g.title}</div>
+                {g.rows.map((r) => (
+                  <div key={r.id} className="grid grid-cols-1 gap-1.5 border-b border-slate-800/70 px-3 py-2 sm:items-center sm:gap-3 sm:[grid-template-columns:var(--qr-cols)]">
+                    <div className="text-sm text-slate-100">{r.en} {r.code ? <span className="text-xs text-slate-500">{r.code}</span> : null}</div>
                     {langs.map((l) => (
-                      <td key={l} className="px-3 py-1.5">
-                        <NameInput lang={l} label={`Category ${c.n} in ${englishLangName(l)}`} value={settings.names?.[l]?.cats?.[c.id]} onChange={(v) => setName(l, "cats", c.id, v)} />
-                      </td>
+                      <div key={l} className="flex items-center gap-2">
+                        {langs.length > 1 ? <span className="w-16 flex-none text-xs text-slate-400 sm:hidden">{englishLangName(l)}</span> : null}
+                        <NameInput lang={l} label={`${r.label} in ${englishLangName(l)}`} value={settings.names?.[l]?.[g.key]?.[r.id]}
+                          onChange={(v) => setName(l, g.key, r.id, v)} />
+                      </div>
                     ))}
-                  </tr>
+                  </div>
                 ))}
-                {sizeRows.length ? head("Size names (used for every item)") : null}
-                {sizeRows.map((s) => (
-                  <tr key={s.key} className="border-b border-slate-800/70">
-                    <td className="px-3 py-1.5 text-slate-300">{s.label}</td>
-                    {langs.map((l) => (
-                      <td key={l} className="px-3 py-1.5">
-                        <NameInput lang={l} label={`Size ${s.label} in ${englishLangName(l)}`} value={settings.names?.[l]?.sizes?.[s.key]} onChange={(v) => setName(l, "sizes", s.key, v)} />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-                {items.length ? head("Items") : null}
-                {items.map((it) => (
-                  <tr key={it.id} className="border-b border-slate-800/70">
-                    <td className="px-3 py-1.5 text-slate-100">{it.n} {it.k ? <span className="text-xs text-slate-500">{it.k}</span> : null}</td>
-                    {langs.map((l) => (
-                      <td key={l} className="px-3 py-1.5">
-                        <NameInput lang={l} label={`${it.n} in ${englishLangName(l)}`} value={settings.names?.[l]?.items?.[it.id]} onChange={(v) => setName(l, "items", it.id, v)} />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-                {!cats.length && !sizeRows.length && !items.length ? (
-                  <tr><td colSpan={1 + langs.length} className="px-3 py-6 text-center text-slate-400">{onlyMissing ? "Nothing missing here." : "No match."}</td></tr>
-                ) : null}
-              </tbody>
-            </table>
+              </div>
+            ))}
+            {!cats.length && !sizeRows.length && !items.length ? (
+              <p className="px-3 py-6 text-center text-sm text-slate-400">{onlyMissing ? "Nothing missing here." : "No match."}</p>
+            ) : null}
           </div>
           <p className="text-xs text-slate-400">Prices, sold out and new items come from the POS. A new item shows in English until its name is added here.</p>
         </>
