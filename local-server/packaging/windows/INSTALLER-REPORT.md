@@ -7,12 +7,14 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.52.exe` after build (from `280c5b3`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.53.exe` after build (from `bb606e7`).
 
 Includes:
-- On-screen keyboard: typing no longer closes the keyboard after each key (Block number and other fields); the field is saved once on Done or when leaving it.
-- QR menu: the POS also sends sub-categories, so customers can filter (e.g. Sandwiches → Burgers).
-- QR menu: sends a light menu copy (names, sizes, prices, sold out) a few minutes after any menu change. No costs, recipes or sales.
+- Send bill to customer: from Orders (bill details) and right after payment, send the exact cashier receipt on WhatsApp as a picture (copied, paste with Ctrl+V), as a PDF, or as text. Unpaid bills show "Amount due".
+- Orders search: find bills by amount (with a dot, e.g. 2.500 or BD 2.5) and by item name; each result shows why it matched.
+- Voided bills count as Done on the Orders board, not Pending.
+- On-screen keyboard: typing no longer closes the keyboard after each key.
+- QR menu: the POS sends a light menu copy with sub-categories a few minutes after any menu change. No costs, recipes or sales.
 - Daily database backup on the shop PC (at start-up and every 24 h, keeps the newest 14)
 
 ## First-run
