@@ -7,11 +7,12 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.51.exe` after build (from `f7391b6`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.52.exe` after build (from `280c5b3`).
 
 Includes:
-- QR menu: POS sends a light menu copy when it changes
-- Day file sends revenue per item and sales per hour (for the owner report)
+- On-screen keyboard: typing no longer closes the keyboard after each key (Block number and other fields); the field is saved once on Done or when leaving it.
+- QR menu: the POS also sends sub-categories, so customers can filter (e.g. Sandwiches → Burgers).
+- QR menu: sends a light menu copy (names, sizes, prices, sold out) a few minutes after any menu change. No costs, recipes or sales.
 - Daily database backup on the shop PC (at start-up and every 24 h, keeps the newest 14)
 
 ## First-run
