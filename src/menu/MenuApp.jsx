@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   catName, formatPrice, fromPrice, instagramLink, isRtl, itemInfo, itemName, lineKey, lookOf, nativeLangName,
   orderMessage, orderTypes, orderedCats, orderingOn, pickLang, safeUrl, shopName, shopSubName, shopTagline,
-  sizeName, telLink, waLink, words,
+  sizeName, subName, telLink, waLink, words,
 } from "./menuShared.js";
 
 /** Customer menu page (gtctdaily.com/m/<CODE>). Read-only: one document per visit. Basket stays on the phone. */
@@ -34,6 +34,7 @@ export default function MenuApp({ slug, load }) {
   const [lines, setLines] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [toast, setToast] = useState("");
+  const [subSel, setSubSel] = useState({}); // catId → subId ("" = All)
   const storeKey = `gtctMenuBasket:${slug}`;
 
   useEffect(() => {
@@ -59,7 +60,8 @@ export default function MenuApp({ slug, load }) {
     return () => { live = false; };
   }, [load, slug, storeKey]);
 
-  useEffect(() => { if (data) writeStore(storeKey, { lines, form }); }, [data, lines, form, storeKey]);
+  // The location is never stored: it only goes into the WhatsApp message.
+  useEffect(() => { if (data) writeStore(storeKey, { lines, form: { ...form, loc: null } }); }, [data, lines, form, storeKey]);
 
   const w = words(lang);
   const rtl = isRtl(lang);
@@ -123,6 +125,10 @@ export default function MenuApp({ slug, load }) {
       return [...prev, line];
     });
   }, []);
+  const lessOf = (itemId) => {
+    const last = [...lines].reverse().find((l) => l.itemId === itemId);
+    if (last) setQty(lineKey(last), last.qty - 1);
+  };
   const setQty = (key, qty) => setLines((prev) => (qty <= 0 ? prev.filter((l) => lineKey(l) !== key) : prev.map((l) => (lineKey(l) === key ? { ...l, qty: Math.min(99, qty) } : l))));
 
   const shareItem = async (it) => {
@@ -160,7 +166,7 @@ export default function MenuApp({ slug, load }) {
   const updated = data.menuAt ? new Date(data.menuAt).toLocaleDateString(lang, { day: "numeric", month: "short", year: "numeric" }) : "";
   const sub = shopSubName(data, lang);
   const tagline = shopTagline(data, lang);
-  const itemProps = (it) => ({ it, data, lang, dec, w, ordering, qty: qtyOf(it.id), onOpen: () => setOpen(it), photo: data.photos?.[it.id] });
+  const itemProps = (it) => ({ it, data, lang, dec, w, ordering, qty: qtyOf(it.id), onOpen: () => setOpen(it), onLess: () => lessOf(it.id), photo: data.photos?.[it.id] });
 
   return (
     <div className={`page layout-${look.layout}${count ? " has-bar" : ""}`} dir={rtl ? "rtl" : "ltr"} style={{ "--brand": look.color }}>
@@ -218,15 +224,29 @@ export default function MenuApp({ slug, load }) {
           </section>
         ) : null}
         {!sections.length ? <p className="none">{w.nothing}</p> : null}
-        {sections.map(({ cat, items }) => (
-          <section key={cat.id} id={`c-${cat.id}`}>
-            <h2>{catName(data, lang, cat)}</h2>
-            {look.layout === "grid" ? (
-              <div className="grid">{items.map((it) => <Card key={it.id} {...itemProps(it)} />)}</div>
-            ) : look.layout === "text" ? items.map((it) => <TextRow key={it.id} {...itemProps(it)} />)
-              : items.map((it) => <ListRow key={it.id} {...itemProps(it)} />)}
-          </section>
-        ))}
+        {sections.map(({ cat, items: all }) => {
+          // Sub-category filter (e.g. Burgers, Wraps & Rolls) when the POS has them for this category.
+          const subs = !q && Array.isArray(cat.s) ? cat.s.filter((x) => all.some((it) => it.sc === x.id)) : [];
+          const pick = subs.some((x) => x.id === subSel[cat.id]) ? subSel[cat.id] : "";
+          const items = pick ? all.filter((it) => it.sc === pick) : all;
+          return (
+            <section key={cat.id} id={`c-${cat.id}`}>
+              <h2>{catName(data, lang, cat)}</h2>
+              {subs.length > 1 ? (
+                <div className="subs" role="group" aria-label={catName(data, lang, cat)}>
+                  {[{ id: "", n: w.all }, ...subs].map((x) => (
+                    <button key={x.id || "all"} type="button" aria-pressed={pick === x.id} className={pick === x.id ? "on" : ""}
+                      onClick={() => setSubSel((m) => ({ ...m, [cat.id]: x.id }))}>{x.id ? subName(data, lang, x) : x.n}</button>
+                  ))}
+                </div>
+              ) : null}
+              {look.layout === "grid" ? (
+                <div className="grid">{items.map((it) => <Card key={it.id} {...itemProps(it)} />)}</div>
+              ) : look.layout === "text" ? items.map((it) => <TextRow key={it.id} {...itemProps(it)} />)
+                : items.map((it) => <ListRow key={it.id} {...itemProps(it)} />)}
+            </section>
+          );
+        })}
 
         {shop.hours || shop.address || shop.phone ? (
           <div className="shop-card">
@@ -248,6 +268,7 @@ export default function MenuApp({ slug, load }) {
 
       {open ? (
         <ItemSheet item={open} data={data} lang={lang} dec={dec} w={w} ordering={ordering}
+          inOrder={basket.filter((l) => l.itemId === open.id)} setLineQty={setQty}
           itemNote={look.order.itemNote !== false} onClose={() => setOpen(null)} onShare={() => void shareItem(open)}
           onAdd={(line) => { addLine(line); setOpen(null); }} />
       ) : null}
@@ -285,7 +306,17 @@ function QtyBadge({ qty, w }) {
   return qty ? <span className="qty-badge" aria-label={`${qty} ${w.inBasket}`}>{qty} ✓</span> : null;
 }
 
-function ListRow({ it, data, lang, dec, w, ordering, qty, onOpen, photo }) {
+function Stepper({ qty, onLess, onMore, w, name }) {
+  return (
+    <span className="stepper">
+      <button type="button" className="qb sm" onClick={onLess} aria-label={qty === 1 ? `${w.remove} ${name}` : `${w.less}: ${name}`}>−</button>
+      <b className="qn" aria-label={`${qty} ${w.inBasket}`}>{qty}</b>
+      <button type="button" className="qb sm on" onClick={onMore} aria-label={`${w.more}: ${name}`}>+</button>
+    </span>
+  );
+}
+
+function ListRow({ it, data, lang, dec, w, ordering, qty, onOpen, onLess, photo }) {
   const info = itemInfo(data, lang, it);
   return (
     <div className={`item${it.so ? " so" : ""}`}>
@@ -298,7 +329,7 @@ function ListRow({ it, data, lang, dec, w, ordering, qty, onOpen, photo }) {
         </span>
         {photo ? <img className="thumb" src={photo} alt="" loading="lazy" decoding="async" width="76" height="76" /> : null}
       </button>
-      {ordering && !it.so ? (qty ? <QtyBadge qty={qty} w={w} /> : (
+      {ordering && !it.so ? (qty ? <Stepper qty={qty} onLess={onLess} onMore={onOpen} w={w} name={itemName(data, lang, it)} /> : (
         <button type="button" className="add" onClick={onOpen} aria-label={`${w.add} ${itemName(data, lang, it)}`}>+</button>
       )) : null}
     </div>
@@ -358,7 +389,7 @@ const ShareIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M16 6l-4-4-4 4M12 2v13" /></svg>
 );
 
-function ItemSheet({ item, data, lang, dec, w, ordering, itemNote, onClose, onShare, onAdd }) {
+function ItemSheet({ item, data, lang, dec, w, ordering, itemNote, onClose, onShare, onAdd, inOrder = [], setLineQty }) {
   const photo = data.photos?.[item.id];
   const info = itemInfo(data, lang, item);
   const name = itemName(data, lang, item);
@@ -385,6 +416,27 @@ function ItemSheet({ item, data, lang, dec, w, ordering, itemNote, onClose, onSh
         <h2 className="sheet-title">{name}</h2>
         {info ? <p className="sheet-info">{info}</p> : null}
         {item.so ? <p className="na">{w.soldOut}</p> : null}
+        {ordering && inOrder.length ? (
+          <div className="in-order">
+            <span className="flabel">{w.inOrder}</span>
+            {inOrder.map((l) => {
+              const key = lineKey(l);
+              return (
+                <div key={key} className="bline">
+                  <div className="bl-txt">
+                    <span>{l.size ? sizeName(data, lang, l.size) : itemName(data, lang, item)}</span>
+                    {l.note ? <span className="muted" dir="auto">{w.prepNote}: {l.note}</span> : null}
+                  </div>
+                  <div className="qs">
+                    <button type="button" className="qb sm" onClick={() => setLineQty(key, l.qty - 1)} aria-label={l.qty === 1 ? w.remove : w.less}>−</button>
+                    <b className="qn">{l.qty}</b>
+                    <button type="button" className="qb sm" onClick={() => setLineQty(key, l.qty + 1)} aria-label={w.more}>+</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
         {canOrder ? (
           <>
             {sizes ? (
@@ -440,6 +492,19 @@ function BasketSheet({ data, lang, dec, w, basket, total, form, setForm, setQty,
   const types = orderTypes(data);
   const type = types.includes(form.type) ? form.type : types[0];
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const [locState, setLocState] = useState("");
+  const getLocation = () => {
+    if (!navigator.geolocation) { setLocState("fail"); return; }
+    setLocState("busy");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setForm((f) => ({ ...f, loc: { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy } }));
+        setLocState("");
+      },
+      (err) => setLocState(err && err.code === 1 ? "denied" : "fail"),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+    );
+  };
   const send = () => {
     const msg = orderMessage(data, basket.map((l) => ({
       qty: l.qty, name: l.item.n, code: l.item.k, sizeName: l.size?.n || "", note: l.note, priceCents: l.priceCents,
@@ -496,8 +561,22 @@ function BasketSheet({ data, lang, dec, w, basket, total, form, setForm, setQty,
             ) : null}
             {type === "delivery" ? (
               <>
+                <p className="charge" role="note">{w.deliveryCharge}</p>
                 <label htmlFor="ba" className="flabel">{w.deliveryAddress}</label>
                 <input id="ba" className="finput" value={form.address} onChange={set("address")} maxLength={160} autoComplete="street-address" dir="auto" />
+                {form.loc ? (
+                  <div className="loc-ok">
+                    <span>✓ {w.locAdded}{form.loc.acc ? ` (±${Math.round(form.loc.acc)} m)` : ""}</span>
+                    <button type="button" className="linkbtn" onClick={() => setForm((f) => ({ ...f, loc: null }))}>{w.locRemove}</button>
+                  </div>
+                ) : (
+                  <button type="button" className="loc-btn" onClick={getLocation} disabled={locState === "busy"}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></svg>
+                    {locState === "busy" ? w.locBusy : w.shareLoc}
+                  </button>
+                )}
+                {locState === "denied" ? <p className="warn" role="alert">{w.locDenied}</p> : null}
+                {locState === "fail" ? <p className="warn" role="alert">{w.locFail}</p> : null}
               </>
             ) : null}
             <label htmlFor="bo" className="flabel">{w.orderNote} <span className="muted">({w.optional})</span></label>

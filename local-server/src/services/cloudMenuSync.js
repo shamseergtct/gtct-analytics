@@ -37,8 +37,22 @@ export function buildPublicMenu(shopId) {
   const pick = (c, fallback) => (ic.has(c) ? c : `${fallback} AS ${c}`);
   const items = db.prepare(`SELECT item_id, name, ${pick("code", "NULL")}, ${pick("category", "''")},
       ${pick("category_id", "NULL")}, ${pick("price_cents", "0")}, ${pick("is_sold_out", "0")},
-      ${pick("sort_order", "0")}, ${pick("has_variants", "0")}
+      ${pick("sort_order", "0")}, ${pick("has_variants", "0")},
+      ${pick("subcategory", "''")}, ${pick("subcategory_id", "NULL")}
       FROM menu_items WHERE is_active = 1 ORDER BY sort_order, name`).all();
+
+  // Sub-categories (e.g. Sandwiches → Burgers, Wraps & Rolls) for the customer page filter.
+  const subsByCat = new Map();
+  const subById = new Map();
+  if (hasTable(db, "menu_subcategories")) {
+    for (const s of db.prepare(`SELECT subcategory_id, category_id, name FROM menu_subcategories WHERE is_active = 1
+        ORDER BY sort_order, name`).all()) {
+      const row = { id: s.subcategory_id, n: String(s.name || "").trim(), c: s.category_id };
+      subById.set(row.id, row);
+      if (!subsByCat.has(s.category_id)) subsByCat.set(s.category_id, []);
+      subsByCat.get(s.category_id).push(row);
+    }
+  }
 
   const variantsByItem = new Map();
   if (hasTable(db, "menu_item_variants")) {
@@ -56,21 +70,32 @@ export function buildPublicMenu(shopId) {
     const sizes = Number(it.has_variants) ? variantsByItem.get(it.item_id) || [] : [];
     if (Number(it.has_variants) && !sizes.length) continue;
     const allOut = sizes.length ? sizes.every((s) => s.so) : false;
+    let sub = it.subcategory_id ? subById.get(it.subcategory_id) : null;
+    if (sub && sub.c !== cat.category_id) sub = null;
+    if (!sub && it.subcategory) {
+      const want = String(it.subcategory).trim().toLowerCase();
+      sub = (subsByCat.get(cat.category_id) || []).find((x) => x.n.toLowerCase() === want) || null;
+    }
     outItems.push({
       id: it.item_id,
       c: cat.category_id,
       n: String(it.name || "").trim(),
       ...(it.code ? { k: String(it.code) } : {}),
+      ...(sub ? { sc: sub.id } : {}),
       p: Number(it.price_cents) || 0,
       ...(sizes.length ? { s: sizes } : {}),
       ...(Number(it.is_sold_out) || allOut ? { so: 1 } : {}),
     });
   }
   const usedCats = new Set(outItems.map((i) => i.c));
+  const usedSubs = new Set(outItems.map((i) => i.sc).filter(Boolean));
   return {
     v: 1,
     decimals,
-    cats: cats.filter((c) => usedCats.has(c.category_id)).map((c) => ({ id: c.category_id, n: String(c.name).trim() })),
+    cats: cats.filter((c) => usedCats.has(c.category_id)).map((c) => {
+      const subs = (subsByCat.get(c.category_id) || []).filter((x) => usedSubs.has(x.id)).map((x) => ({ id: x.id, n: x.n }));
+      return { id: c.category_id, n: String(c.name).trim(), ...(subs.length ? { s: subs } : {}) };
+    }),
     items: outItems,
   };
 }

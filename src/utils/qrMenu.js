@@ -79,7 +79,7 @@ export function compactSettings(settings) {
   for (const lang of settings.langs || []) {
     const n = settings.names?.[lang] || {};
     const part = {};
-    for (const key of ["items", "cats", "sizes"]) {
+    for (const key of ["items", "cats", "subs", "sizes"]) {
       const out = {};
       for (const [id, text] of Object.entries(n[key] || {})) {
         const t = String(text || "").trim().slice(0, 120);
@@ -222,6 +222,9 @@ export function namesCsv(settings, posMenu) {
   for (const c of posMenu?.cats || []) {
     rows.push(["category", c.id, "", c.n, ...langs.map((l) => settings.names?.[l]?.cats?.[c.id] || ""), "", ...langs.map(() => "")]);
   }
+  for (const c of posMenu?.cats || []) for (const sub of c.s || []) {
+    rows.push(["sub", sub.id, "", `${c.n} › ${sub.n}`, ...langs.map((l) => settings.names?.[l]?.subs?.[sub.id] || ""), "", ...langs.map(() => "")]);
+  }
   for (const s of sizeNames(posMenu)) {
     rows.push(["size", s.key, "", s.label, ...langs.map((l) => settings.names?.[l]?.sizes?.[s.key] || ""), "", ...langs.map(() => "")]);
   }
@@ -290,7 +293,7 @@ export function applyNamesCsv(settings, text) {
     const type = String(r[typeCol] || "").trim().toLowerCase();
     const id = String(r[idCol] || "").trim();
     if (!id) continue;
-    const key = type === "category" ? "cats" : type === "size" ? "sizes" : type === "item" ? "items" : "";
+    const key = type === "category" ? "cats" : type === "sub" ? "subs" : type === "size" ? "sizes" : type === "item" ? "items" : "";
     if (!key) continue;
     for (const { i, lang } of nameCols) if (langs.has(lang)) setText(names, [lang, key, id], r[i]);
     if (key === "items") {

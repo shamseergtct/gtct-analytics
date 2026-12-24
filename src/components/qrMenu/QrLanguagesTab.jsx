@@ -46,6 +46,8 @@ export default function QrLanguagesTab({ settings, posMenu, patch, onError, onNo
     && (!onlyMissing || missing("items", it.id)));
   const cats = (posMenu?.cats || []).filter((c) => (!needle || c.n.toLowerCase().includes(needle)) && (!onlyMissing || missing("cats", c.id)) && (!cat || c.id === cat));
   const sizeRows = cat ? [] : sizes.filter((s) => (!needle || s.label.toLowerCase().includes(needle)) && (!onlyMissing || missing("sizes", s.key)));
+  const subRows = (posMenu?.cats || []).filter((c) => !cat || c.id === cat).flatMap((c) => (c.s || []).map((x) => ({ ...x, cat: c.n })))
+    .filter((x) => (!needle || `${x.cat} ${x.n}`.toLowerCase().includes(needle)) && (!onlyMissing || missing("subs", x.id)));
 
   const download = () => {
     const blob = new Blob([namesCsv(settings, posMenu)], { type: "text/csv;charset=utf-8" });
@@ -130,6 +132,7 @@ export default function QrLanguagesTab({ settings, posMenu, patch, onError, onNo
             </div>
             {[
               { title: "Categories", key: "cats", rows: cats.map((c) => ({ id: c.id, en: c.n, label: `Category ${c.n}` })) },
+              { title: "Sub-categories", key: "subs", rows: subRows.map((x) => ({ id: x.id, en: `${x.cat} › ${x.n}`, label: `Sub-category ${x.n}` })) },
               { title: "Size names (used for every item)", key: "sizes", rows: sizeRows.map((z) => ({ id: z.key, en: z.label, label: `Size ${z.label}` })) },
               { title: "Items", key: "items", rows: items.map((it) => ({ id: it.id, en: it.n, code: it.k, label: it.n })) },
             ].filter((g) => g.rows.length).map((g) => (
@@ -149,7 +152,7 @@ export default function QrLanguagesTab({ settings, posMenu, patch, onError, onNo
                 ))}
               </div>
             ))}
-            {!cats.length && !sizeRows.length && !items.length ? (
+            {!cats.length && !subRows.length && !sizeRows.length && !items.length ? (
               <p className="px-3 py-6 text-center text-sm text-slate-400">{onlyMissing ? "Nothing missing here." : "No match."}</p>
             ) : null}
           </div>

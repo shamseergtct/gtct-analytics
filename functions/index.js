@@ -2465,11 +2465,20 @@ function cleanPosMenu(raw) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.items) || !Array.isArray(raw.cats)) return null;
   const str = (v, n) => String(v == null ? "" : v).slice(0, n);
   const cents = (v) => Math.max(0, Math.min(1e9, Math.round(Number(v) || 0)));
-  const cats = raw.cats.slice(0, 200).map((c) => ({ id: str(c.id, 80), n: str(c.n, 80) })).filter((c) => c.id);
+  const cats = raw.cats.slice(0, 200).map((c) => {
+    const out = { id: str(c.id, 80), n: str(c.n, 80) };
+    // Sub-categories (optional, POS 0.1.52+): [{ id, n }] in the POS order.
+    if (Array.isArray(c.s) && c.s.length) {
+      const subs = c.s.slice(0, 60).map((x) => ({ id: str(x?.id, 80), n: str(x?.n, 80) })).filter((x) => x.id && x.n);
+      if (subs.length) out.s = subs;
+    }
+    return out;
+  }).filter((c) => c.id);
   const catIds = new Set(cats.map((c) => c.id));
   const items = raw.items.slice(0, 3000).filter((i) => i && catIds.has(str(i.c, 80))).map((i) => {
     const out = { id: str(i.id, 80), c: str(i.c, 80), n: str(i.n, 120), p: cents(i.p) };
     if (i.k) out.k = str(i.k, 30);
+    if (i.sc) out.sc = str(i.sc, 80);
     if (i.so) out.so = 1;
     if (Array.isArray(i.s) && i.s.length) {
       out.s = i.s.slice(0, 30).map((v) => ({ id: str(v.id, 80), n: str(v.n, 60), p: cents(v.p), ...(v.so ? { so: 1 } : {}) }));
