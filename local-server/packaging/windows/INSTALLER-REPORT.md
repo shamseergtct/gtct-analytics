@@ -7,9 +7,11 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.53.exe` after build (from `bb606e7`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.54.exe` after build (from `f88878f`).
 
 Includes:
+- Send bill is also in the order Details window on the Orders board.
+- Send bill opens the WhatsApp Desktop app directly on the customer's chat (WhatsApp Web link as a backup).
 - Send bill to customer: from Orders (bill details) and right after payment, send the exact cashier receipt on WhatsApp as a picture (copied, paste with Ctrl+V), as a PDF, or as text. Unpaid bills show "Amount due".
 - Orders search: find bills by amount (with a dot, e.g. 2.500 or BD 2.5) and by item name; each result shows why it matched.
 - Voided bills count as Done on the Orders board, not Pending.
