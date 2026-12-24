@@ -271,11 +271,12 @@ async function main() {
       assert(page.text.includes('id="pk-dialog"'), "pk dialog markup");
       const appJs = await httpText(port, "/app.js");
       assert(appJs.status === 200, "app.js");
-      assert(appJs.text.includes("menu-card-info"), "info button class");
+      // Card info button is now ".mc-info" on a ".mcard-wrap" (was .menu-card-info on an <article>).
+      assert(appJs.text.includes('"mc-info"'), "info button class");
       assert(appJs.text.includes("openProductKnowledge"), "openProductKnowledge");
       assert(appJs.text.includes("View information about"), "accessible name");
       assert(appJs.text.includes("stopPropagation"), "click isolation");
-      assert(appJs.text.includes('createElement("article")'), "article card shell");
+      assert(appJs.text.includes("mcard-wrap"), "card shell");
       pass("7-9 sales info button markup and isolation hooks");
     } catch (err) {
       fail("7-9 sales info button markup and isolation hooks", err);

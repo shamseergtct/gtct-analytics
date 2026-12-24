@@ -84,7 +84,8 @@ async function main() {
     const css = fs.readFileSync(path.join(root, "public/styles.css"), "utf8");
     assert(html.includes('id="customer-dialog"'), "add customer popup");
     assert(html.includes('id="cust-cancel"'), "cancel customer popup");
-    assert(app.includes("Search customer name or phone"), "customer search");
+    // Customer search is by phone or C-number now (one box, phone pad).
+    assert(app.includes('aria-label="Search by phone or C-number"'), "customer search");
     assert(app.includes("Customer already exists. Select existing customer."), "duplicate customer message");
     assert(html.includes('id="address-picker-dialog"'), "address picker");
     assert(app.includes("+ Add"), "add customer button");
@@ -97,8 +98,11 @@ async function main() {
     const closeAt = app.indexOf("function closeCustomerDialog");
     const openAt = app.indexOf("function openCustomerDialog");
     assert(closeAt > 0 && openAt > closeAt, "cancel helper");
-    assert(!app.slice(closeAt, openAt).includes("/v1/customers"), "cancel does not save a customer");
-    assert(css.includes("min-height: 8.5rem"), "cart items keep a scroll area");
+    // Only the cancel helper itself (the Edit customer window now sits between the two functions).
+    const closeEnd = app.indexOf("\n}\n", closeAt);
+    assert(closeEnd > closeAt && !app.slice(closeAt, closeEnd).includes("/v1/customers"), "cancel does not save a customer");
+    // The cart list scrolls on its own inside the space left (flex + overflow-y: auto).
+    assert(/\.cart-lines\s*\{[^}]*overflow-y:\s*auto/s.test(css), "cart items keep a scroll area");
     assert(!html.includes("Kitchen tickets"), "printer panel is not a permanent section");
     assert(html.includes('id="print-jobs-btn"'), "printer status button");
     assert(html.includes('id="print-jobs-drawer"'), "print jobs drawer");
@@ -106,9 +110,9 @@ async function main() {
     assert(app.includes("el.remove()"), "dismissing a notice does not call the print API");
     assert(css.includes("height: 100dvh"), "sales workspace uses the viewport height");
     assert(app.includes('placeholder: "Optional"') && app.includes("ff-vehicle"), "car hop vehicle stays optional");
-    assert(app.includes("Customer (Optional)") && app.includes("Customer (Required)"), "customer label follows the order type");
+    assert(app.includes('"Customer required"') && app.includes('"+ Add customer (optional)"'), "customer label follows the order type");
     const renderAt = app.indexOf("function renderFulfillmentFields");
-    const renderBody = app.slice(renderAt, renderAt + 1800);
+    const renderBody = app.slice(renderAt, renderAt + 4000);
     const pickerAt = renderBody.indexOf("customerPickerHtml");
     const counterAt = renderBody.indexOf('behavior === "COUNTER"');
     assert(pickerAt > 0 && counterAt > pickerAt, "customer search is shared by every order type");
@@ -671,7 +675,8 @@ async function main() {
       device
     );
     assert(/Delivery charge/i.test(cashierText.json.text), "receipt shows the fee");
-    assert(/BLOCK: 8800/i.test(kitchenText.json.text), "kitchen keeps the block");
+    // The kitchen ticket is compact (station, customer, items); the block is on the receipt / rider slip.
+    assert(/Block:?\s*8800/i.test(cashierText.json.text), "receipt keeps the block");
     assert(!/Delivery charge/i.test(kitchenText.json.text), "kitchen omits the fee");
     const dispatched = await httpJson(port, "POST", "/v1/dispatch/run", admin);
     assert(

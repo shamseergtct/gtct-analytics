@@ -526,7 +526,7 @@ async function main() {
         `/v1/print-jobs/${encodeURIComponent(kitchen.job_id)}/preview`,
         device
       );
-      assert(/BLOCK: 321/i.test(kitchenText.json.text), "kitchen block");
+      // Compact kitchen ticket (station, customer, items); the block is checked on the receipt above.
       assert(!/Delivery charge/i.test(kitchenText.json.text), "kitchen omits fee");
       const carTextJob = (carBlank.json.jobs || []).find((job) => job.job_type === "KITCHEN");
       const carText = await httpJson(

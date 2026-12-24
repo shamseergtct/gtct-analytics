@@ -226,7 +226,8 @@ async function main() {
     assert(/customize-unit-price/.test(indexHtml), "unit price field");
     assert(/kitchen-step-1/.test(indexHtml), "kitchen step 1");
     assert(/kitchen-step-2/.test(indexHtml), "kitchen step 2");
-    assert(/data-act="customize"/.test(appJs), "card tap customize");
+    // Customize opens by tapping the item's line in the cart (not a button on the menu card).
+    assert(/openCustomize\(e\);/.test(appJs) && /\[data-act='dec'\], \[data-act='inc'\], \[data-act='remove'\]/.test(appJs), "cart line tap customize");
     assert(/basePriceOverride/.test(appJs), "client override intent");
     assert(/canAdjustBasePrices/.test(appJs), "client base gate");
     assert(/setKitchenStep/.test(appJs), "two-step kitchen");

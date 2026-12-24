@@ -62,6 +62,14 @@ function jobs(orderId) {
   return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ?`).get(orderId).n;
 }
 
+// Payment may print one "paid" cashier receipt (enqueueCashierReceiptAfterPayment); it must never add a kitchen ticket.
+function kitchenJobs(orderId) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ? AND job_type = 'KITCHEN'`).get(orderId).n;
+}
+function paidReceipts(orderId) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ? AND job_type = 'CASHIER' AND idempotency_key LIKE '%::paid::%'`).get(orderId).n;
+}
+
 function settlements(orderId) {
   return getDb().prepare(`SELECT COUNT(*) AS n FROM order_settlements WHERE order_id = ?`).get(orderId).n;
 }
@@ -97,8 +105,9 @@ async function main() {
 
   const appJs = fs.readFileSync(path.join(root, "public/app.js"), "utf8");
   const html = fs.readFileSync(path.join(root, "public/index.html"), "utf8");
+  // Cash, bank and credit share one payment screen now: confirmUnifiedPayment (was confirmCashPayment).
   const confirmFn = appJs.slice(
-    appJs.indexOf("async function confirmCashPayment"),
+    appJs.indexOf("async function confirmUnifiedPayment"),
     appJs.indexOf("async function recoverUncertainPayment")
   );
   const recoverFn = appJs.slice(
@@ -109,12 +118,13 @@ async function main() {
     appJs.indexOf("async function renewPaymentAttempt"),
     appJs.indexOf("async function refreshPendingCount")
   );
-  assert(html.includes("Take Payment") && html.includes("Confirm Payment"), "payment actions");
+  assert(html.includes("Take Payment") && /id="payment-confirm"[^>]*>Pay</.test(html), "payment actions");
   assert(html.includes("pending-payments-drawer"), "pending drawer");
   assert(html.includes("pending-search") && appJs.includes("orderMatchesPendingSearch"), "unpaid order search");
   assert(appJs.includes('permissions.includes("sales.payment.receive")'), "ui permission");
   assert(appJs.includes("gtct.cashSettlement."), "stable settlement id storage");
-  assert(confirmFn.includes("state.payment.confirming) return"), "duplicate confirm blocked");
+  assert(confirmFn.includes("state.payment.confirming || state.payment.uncertain) return"), "duplicate confirm blocked");
+  assert(confirmFn.includes("previous || { id: newSubmissionId(), signature }"), "retry reuses the same payment id");
   assert(confirmFn.includes("paymentStatus === \"PAID\""), "paid only from server status");
   assert(!recoverFn.includes("newSubmissionId"), "uncertain result mints a new payment");
   assert(recoverFn.includes("readServerPayment"), "uncertain result checks the server");
@@ -216,7 +226,8 @@ req.end(body);
     const order = created.json.order;
     const orderId = order.order_id;
     const before = snapshot(orderId);
-    const jobsBefore = jobs(orderId);
+    const kitchenBefore = kitchenJobs(orderId);
+    const paidBefore = paidReceipts(orderId);
     const statusPath = `/v1/orders/${encodeURIComponent(orderId)}/settlements`;
     const unpaid = await httpJson(PORT, "GET", statusPath, sessions.device);
     assert(unpaid.status === 200 && unpaid.json.paymentStatus === "UNPAID", "accepted order stays unpaid");
@@ -245,7 +256,8 @@ req.end(body);
     const after = await httpJson(PORT, "GET", statusPath, sessions.device);
     assert(after.json.paymentStatus === "PAID" && after.json.settlement.tender === "CASH", "status read after payment");
     assert(JSON.stringify(snapshot(orderId)) === JSON.stringify(before), "payment changed the order");
-    assert(jobs(orderId) === jobsBefore, "payment created a ticket");
+    assert(kitchenJobs(orderId) === kitchenBefore, "payment created a kitchen ticket");
+    assert(paidReceipts(orderId) - paidBefore <= 1, "payment printed more than one paid receipt");
     pass("full-cash-payment");
 
     const again = await httpJson(PORT, "POST", statusPath, sessions.device, {

@@ -63,6 +63,14 @@ function jobCount(orderId) {
   return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ?`).get(orderId).n;
 }
 
+// Payment may print one "paid" cashier receipt (enqueueCashierReceiptAfterPayment); it must never add a kitchen ticket.
+function kitchenJobs(orderId) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ? AND job_type = 'KITCHEN'`).get(orderId).n;
+}
+function paidReceipts(orderId) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ? AND job_type = 'CASHIER' AND idempotency_key LIKE '%::paid::%'`).get(orderId).n;
+}
+
 function settlementCount(orderId) {
   return getDb()
     .prepare(`SELECT COUNT(*) AS n FROM order_settlements WHERE order_id = ?`)
@@ -235,7 +243,8 @@ try {
     const total = Number(order.total_cents);
     const currency = order.currency_code;
     const before = orderSnapshot(orderId);
-    const jobsBefore = jobCount(orderId);
+    const kitchenBefore = kitchenJobs(orderId);
+    const paidBefore = paidReceipts(orderId);
     assert(before.status === "OPEN" && total > 0 && currency, "open payable order");
     assert(
       !getDb().prepare(`SELECT order_id FROM order_payment_balances WHERE order_id = ?`).get(orderId),
@@ -298,7 +307,8 @@ try {
     assert(paid.json.settlement.currencyCode === currency, "server currency");
     assert(paid.json.settlement.createdByUserId === cashier.user_id, "staff user");
     assert(JSON.stringify(orderSnapshot(orderId)) === JSON.stringify(before), "payment changed the order");
-    assert(jobCount(orderId) === jobsBefore, "payment created a printer job");
+    assert(kitchenJobs(orderId) === kitchenBefore, "payment created a kitchen ticket");
+    assert(paidReceipts(orderId) - paidBefore <= 1, "payment printed more than one paid receipt");
     assert(settlementCount(orderId) === 1, "settlement count");
     const settlementId = paid.json.settlement.settlementId;
     const audit = getDb()
@@ -344,7 +354,8 @@ try {
     assert(raceOrder.status === 201, "race order");
     const raceId = raceOrder.json.order.order_id;
     const raceBefore = orderSnapshot(raceId);
-    const raceJobs = jobCount(raceId);
+    const raceKitchen = kitchenJobs(raceId);
+    const racePaid = paidReceipts(raceId);
     const raceBase = {
       DB_PATH: config.dbPath,
       ORDER_ID: raceId,
@@ -370,7 +381,8 @@ try {
     assert(winners.length === 1 && losers.length === 1, `service race ${JSON.stringify(raced)}`);
     assert(settlementCount(raceId) === 1, "race stored two payments");
     assert(JSON.stringify(orderSnapshot(raceId)) === JSON.stringify(raceBefore), "race changed the order");
-    assert(jobCount(raceId) === raceJobs, "race created a printer job");
+    assert(kitchenJobs(raceId) === raceKitchen, "race created a kitchen ticket");
+    assert(paidReceipts(raceId) - racePaid <= 1, "two payments at once printed two paid receipts");
     const raceBalance = getDb()
       .prepare(`SELECT * FROM order_payment_balances WHERE order_id = ?`)
       .get(raceId);

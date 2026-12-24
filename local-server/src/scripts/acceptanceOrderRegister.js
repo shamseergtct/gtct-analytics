@@ -232,7 +232,8 @@ async function main() {
     });
 
     const before = snapshot(first.order_id);
-    const listed = await httpJson(PORT, "GET", "/v1/order-register?behavior=DELIVERY&pageSize=40", admin);
+    // period=all: the list opens on the current shift; the old-address order is a historical one.
+    const listed = await httpJson(PORT, "GET", "/v1/order-register?behavior=DELIVERY&pageSize=40&period=all", admin);
     assert(listed.status === 200, listed.json?.error || "delivery list");
     const numbers = listed.json.orders.map((order) => order.orderNumber);
     assert(numbers.indexOf("REG-B2-R2-H2") < numbers.indexOf("REG-B2-R2-B10"), "building 2 before 10");

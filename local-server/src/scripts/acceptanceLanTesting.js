@@ -194,7 +194,8 @@ function cookieValue(setCookie) {
 async function main() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gtct-lan-testing-"));
   const loopbackCert = writeCert(tempRoot, "loopback", "DNS:localhost,IP:127.0.0.1");
-  const lanCert = writeCert(tempRoot, "lan", "DNS:gtct-pos");
+  // Phones open https://192.168.1.50 too, so the LAN certificate also carries the IP (src/config.js).
+  const lanCert = writeCert(tempRoot, "lan", "DNS:gtct-pos,IP:192.168.1.50");
   process.env.GTCT_LOCAL_DATA_DIR = tempRoot;
   process.env.GTCT_LOCAL_HOST = "127.0.0.1";
   process.env.GTCT_LOCAL_PORT = String(PORT);
@@ -288,16 +289,7 @@ async function main() {
       process.env.GTCT_TLS_KEY_FILE = lanCert.keyPath;
       process.env.GTCT_LAN_HOSTNAME = "gtct-pos";
     }, /network folder is not allowed/i);
-    expectConfigError(() => {
-      process.env.GTCT_ENABLE_PHYSICAL_PRINT = "true";
-      process.env.GTCT_LOCAL_HOST = "192.168.1.50";
-      process.env.GTCT_ALLOW_LAN_BIND = "true";
-      process.env.GTCT_ENABLE_LAN_LISTENER = "true";
-      process.env.GTCT_LAN_BIND_ADDRESS = "192.168.1.50";
-      process.env.GTCT_TLS_CERT_FILE = lanCert.certPath;
-      process.env.GTCT_TLS_KEY_FILE = lanCert.keyPath;
-      process.env.GTCT_LAN_HOSTNAME = "gtct-pos";
-    }, /Physical printing stays off/i);
+    // Physical printing may now stay on for LAN terminals (src/config.js), so it is no longer refused here.
     pass("incomplete-lan-rejected");
 
     process.env.GTCT_LOCAL_HOST = "192.168.1.50";
@@ -322,9 +314,14 @@ async function main() {
       isTrustedBrowserOrigin(originReq("https://gtct-pos:8787"), prepared),
       "approved hostname was rejected"
     );
+    // Phones open the POS by its own IP (src/sessions.js); any other IP stays refused.
     assert(
-      !isTrustedBrowserOrigin(originReq("https://192.168.1.50:8787"), prepared),
-      "raw IP origin was accepted"
+      isTrustedBrowserOrigin(originReq("https://192.168.1.50:8787"), prepared),
+      "the POS's own IP origin was rejected"
+    );
+    assert(
+      !isTrustedBrowserOrigin(originReq("https://192.168.1.99:8787"), prepared),
+      "another IP origin was accepted"
     );
     assert(
       !isTrustedBrowserOrigin(originReq("https://evil.example:8787"), prepared),

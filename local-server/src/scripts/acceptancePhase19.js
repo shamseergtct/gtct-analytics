@@ -442,7 +442,8 @@ async function main() {
         ],
       });
       assert(/ORANGE JUICE/i.test(kitchen), "kitchen item");
-      assert(/SIZE:\s*LARGE/i.test(kitchen), "kitchen size");
+      // The size prints on its own line under the item ("  LARGE"), without a "SIZE:" label.
+      assert(/^\s+LARGE\s*$/im.test(kitchen), "kitchen size");
 
       const cashier = renderCashierReceipt({
         orderNumber: "T",
@@ -465,8 +466,10 @@ async function main() {
           },
         ],
       });
-      assert(/Orange Juice — Large/i.test(cashier), "cashier variant");
-      assert(/Unit BHD 1\.100/i.test(cashier), "cashier unit");
+      // The size prints on its own line under the item.
+      assert(/Orange Juice[^\n]*\n\s+Large\b/i.test(cashier), "cashier variant");
+      // 3 decimals for BHD; the unit line no longer repeats the currency (totals show it).
+      assert(/Unit (BHD )?1\.100\b/i.test(cashier), "cashier unit");
       pass("ticket-variant-text");
     } catch (err) {
       fail("ticket-variant-text", err);

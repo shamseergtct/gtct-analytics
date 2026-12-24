@@ -33,14 +33,18 @@ pass("existing-select-preserved", () => {
   assert.match(app, /\$\("order-type"\)\?\.addEventListener\("change"/);
 });
 pass("mobile-touch-targets", () => {
-  assert.match(css, /\.order-type-option\s*\{[^}]*min-height:\s*48px/s);
+  // 44px on the cash desk layout, at least 40px on narrow screens (five types fit in one row).
+  assert.match(css, /\.order-type-option\s*\{[^}]*min-height:\s*44px/s);
+  assert.match(css, /\.order-type-option\s*\{[^}]*min-height:\s*40px/s);
 });
-pass("desktop-original-select", () => {
-  assert.match(css, /\.order-type-quick\s*\{\s*display:\s*none;/);
-  assert.match(css, /@media \(max-width: 1023px\)/);
+pass("original-select-kept-hidden", () => {
+  // The buttons are used on every screen size now; the original select stays as the hidden authority.
+  assert.match(html, /<select id="order-type" class="sr-only-select"/);
+  assert.match(css, /\.sr-only-select\s*\{/);
 });
 pass("responsive-narrow-phones", () => {
-  assert.match(css, /@media \(max-width: 350px\)\s*\{\s*\.order-type-quick/);
+  // Buttons wrap to a second row on narrow screens instead of overflowing.
+  assert.match(css, /\.order-type-segmented\s*\{[^}]*flex-wrap:\s*wrap/s);
 });
 pass("draft-and-fulfillment-remain", () => {
   assert.match(html, /id="order-number"/);

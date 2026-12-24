@@ -93,7 +93,10 @@ async function main() {
       { businessDate: active.businessDate });
     if (next.status !== 201) throw new Error(next.json?.error || "Open shift failed");
     const c = await createOrder("TOKEN-SEARCH-C", "token-search-c");
-    const repeated = await find("Token 001");
+    // The Orders list opens on the current shift; searching every period finds the token in both shifts.
+    const current = await find("Token 001");
+    check(current.length === 1 && current[0].orderId === c.order_id, "token-search-defaults-to-current-shift");
+    const repeated = await find("Token 001", "&period=all");
     check(c.token_number === 1 && c.business_shift_id !== a.business_shift_id &&
       repeated.length === 2 && repeated.some(row => row.orderId === a.order_id) &&
       repeated.some(row => row.orderId === c.order_id),
@@ -104,7 +107,7 @@ async function main() {
     check(totals.n === 0, "no-settlement-writes");
     const htmlPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
       "../../public/orders.html");
-    check(fs.readFileSync(htmlPath, "utf8").includes("Search invoice, token, customer"),
+    check(fs.readFileSync(htmlPath, "utf8").includes('aria-label="Search invoice, token, customer'),
       "ui-search-label-includes-token");
     console.log(`Token search ${passed} passed (temporary TEST SQLite only, no financial changes)`);
   } finally {

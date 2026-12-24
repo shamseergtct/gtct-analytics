@@ -31,6 +31,10 @@ const STATE = {
   // The keyboard opens only when staff tap a field, never when the app moves
   // focus by itself (e.g. after closing a dialog).
   lastTap: { el: null, at: 0 },
+  // Value of the field when it was last "committed" (opened, or a change event sent).
+  // Keys only send "input"; "change" goes once when staff leave the field or press Done,
+  // like a real keyboard. A change on every key made screens re-draw and close the keyboard.
+  commitValue: null,
 };
 
 function wasTapped(el) {
@@ -108,7 +112,20 @@ function modeTitle(mode) {
 
 function dispatchInput(el) {
   el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** Send one "change" when the value differs from the last committed value (like a real keyboard on leave). */
+function commitChange(el) {
+  if (!el || STATE.commitValue === null) return;
+  const value = String(el.value ?? "");
+  if (value === STATE.commitValue) return;
+  STATE.commitValue = value;
   el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function onNativeChange(event) {
+  // A real keyboard on the same PC already sent "change": do not send a second one.
+  if (event.isTrusted && event.target === STATE.target) STATE.commitValue = String(event.target.value ?? "");
 }
 
 function insertText(el, text) {
@@ -571,12 +588,14 @@ function showKeyboard(el) {
   ensureDom();
   const sameField = STATE.target === el && STATE.panel && !STATE.panel.hidden;
   if (STATE.target && STATE.target !== el) {
+    commitChange(STATE.target);
     STATE.target.classList?.remove?.("vk-field-active");
     restoreInputMode(STATE.target, STATE.savedInputMode);
     STATE.savedInputMode = null;
   }
   STATE.target = el;
   if (!sameField) {
+    STATE.commitValue = String(el.value ?? "");
     STATE.mode = detectMode(el);
     STATE.shift = false;
     STATE.caps = false;
@@ -604,6 +623,8 @@ function hideKeyboard({ blur = false } = {}) {
   if (STATE.panel && !STATE.panel.hidden) window.__gtctVkClosedAt = Date.now();
   STATE.lastTap = { el: null, at: 0 }; // a closed keyboard needs a new tap to open
   const target = STATE.target;
+  commitChange(target);
+  STATE.commitValue = null;
   const saved = STATE.savedInputMode;
   STATE.target = null;
   STATE.savedInputMode = null;
@@ -641,6 +662,8 @@ function onFocusIn(event) {
 
 function onFocusOut(event) {
   const next = event.relatedTarget;
+  // Leaving the field (to a button, another field, anywhere): commit now, before that tap runs.
+  if (event.target === STATE.target && !(next && STATE.panel?.contains(next))) commitChange(event.target);
   if (next && (STATE.panel?.contains(next) || isEditableInput(next))) return;
   // Delay hide so key taps that briefly blur can reclaim focus.
   window.setTimeout(() => {
@@ -686,6 +709,7 @@ export function initVirtualKeyboard(options = {}) {
   STATE.root.addEventListener("pointerdown", onPointerDown, true);
   STATE.root.addEventListener("focusin", onFocusIn, true);
   STATE.root.addEventListener("focusout", onFocusOut, true);
+  document.addEventListener("change", onNativeChange, true);
   document.addEventListener("keydown", onKeyDown);
   window.addEventListener("resize", () => {
     if (STATE.target && STATE.panel && !STATE.panel.hidden) {

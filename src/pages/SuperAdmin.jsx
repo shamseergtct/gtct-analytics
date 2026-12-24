@@ -254,6 +254,12 @@ export default function SuperAdmin() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [editOpen, shopEditOpen]);
 
+  // Before the early return: hooks must run in the same order on every render.
+  const selectedShopNames = useMemo(() => {
+    if (!selectedShopIds.length) return "None";
+    return selectedShopIds.map((id) => shopsById[id]?.name || id).join(", ");
+  }, [selectedShopIds, shopsById]);
+
   if (!isSuperAdmin) {
     return (
       <div className="p-6 text-slate-100">
@@ -624,11 +630,6 @@ export default function SuperAdmin() {
       return [...prev, id];
     });
   }
-
-  const selectedShopNames = useMemo(() => {
-    if (!selectedShopIds.length) return "None";
-    return selectedShopIds.map((id) => shopsById[id]?.name || id).join(", ");
-  }, [selectedShopIds, shopsById]);
 
   // -----------------------------
   // EDIT USER

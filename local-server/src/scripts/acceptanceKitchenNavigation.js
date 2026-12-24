@@ -102,7 +102,7 @@ async function run() {
     pass("sales-apis-remain-denied-server-side");
 
     const appSource = fs.readFileSync(path.join(root, "public/app.js"), "utf8");
-    assert(appSource.includes('window.location.replace("/prep.html")') &&
+    assert(/window\.location\.replace\([^)]*"\/prep\.html"/.test(appSource) &&
       appSource.includes("if (redirectKitchenToPreparation()) return false;") &&
       appSource.includes("if (redirectKitchenToPreparation()) return;"),
     "Kitchen initial session/login redirect missing");

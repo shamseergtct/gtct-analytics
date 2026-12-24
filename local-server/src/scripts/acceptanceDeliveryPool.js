@@ -52,8 +52,11 @@ async function main() {
     const c1=cookie(l1),c2=cookie(l2);
     must(l1.status===200&&l2.status===200&&c1&&c2,'driver sessions');
     const me=await httpJson(conf.port,'GET','/v1/session/me',c1);
-    must(me.json.role==='delivery'&&me.json.permissions.length===2 &&
-      !me.json.permissions.includes('sales.order.create'),'delivery role rights');
+    // Delivery staff get delivery-only rights (pool, accept, status, own payment report) and no sales rights.
+    const wantPerms=['delivery.payment.report','delivery.pool.accept','delivery.pool.view','delivery.status.update'];
+    must(me.json.role==='delivery' &&
+      JSON.stringify([...me.json.permissions].sort())===JSON.stringify(wantPerms) &&
+      !me.json.permissions.some((p)=>String(p).startsWith('sales.')),'delivery role rights');
     pass('limited-delivery-session-role');
     const noSession=await httpJson(conf.port,'GET','/v1/delivery-pool');
     const adminPool=await httpJson(conf.port,'GET','/v1/delivery-pool',admin);

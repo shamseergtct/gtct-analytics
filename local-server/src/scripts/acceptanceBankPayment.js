@@ -64,6 +64,14 @@ function jobCount(orderId) {
   return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ?`).get(orderId).n;
 }
 
+// Payment may print one "paid" cashier receipt (enqueueCashierReceiptAfterPayment); it must never add a kitchen ticket.
+function kitchenJobs(orderId) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ? AND job_type = 'KITCHEN'`).get(orderId).n;
+}
+function paidReceipts(orderId) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM print_jobs WHERE order_id = ? AND job_type = 'CASHIER' AND idempotency_key LIKE '%::paid::%'`).get(orderId).n;
+}
+
 function settlementCount(orderId) {
   return getDb().prepare(`SELECT COUNT(*) AS n FROM order_settlements WHERE order_id = ?`).get(orderId).n;
 }
@@ -346,7 +354,8 @@ req.end(payload);
     const total = order.total_cents;
     const currency = order.currency_code;
     const before = orderSnapshot(orderId);
-    const jobsBefore = jobCount(orderId);
+    const kitchenBefore = kitchenJobs(orderId);
+    const paidBefore = paidReceipts(orderId);
     const payPath = `/v1/orders/${orderId}/settlements`;
     const pendingBefore = await httpJson(PORT, "GET", "/v1/pending-payments", sessions.device);
     assert((pendingBefore.json.orders || []).some((row) => row.orderId === orderId), "unpaid order missing");
@@ -367,7 +376,8 @@ req.end(payload);
     assert(paid.json.settlement.amountCents === total && paid.json.balance.orderTotalCents === total, "frozen total");
     assert(JSON.stringify(orderSnapshot(orderId)) === JSON.stringify(before), "bank payment changed the order");
     assert(before.status === "OPEN", "order was not open");
-    assert(jobCount(orderId) === jobsBefore, "bank payment created a kitchen ticket");
+    assert(kitchenJobs(orderId) === kitchenBefore, "bank payment created a kitchen ticket");
+    assert(paidReceipts(orderId) - paidBefore <= 1, "bank payment printed more than one paid receipt");
     assert(settlementCount(orderId) === 1, "bank settlement count");
     const bankAudit = getDb()
       .prepare(`SELECT * FROM audit_events WHERE action = 'payment.bank.post' AND entity_id = ?`)
@@ -519,7 +529,8 @@ req.end(payload);
     const raceOrder = await httpJson(PORT, "POST", "/v1/test-orders", sessions.device, sale("sub-bank-order-race"));
     assert(raceOrder.status === 201, "race order");
     const raceId = raceOrder.json.order.order_id;
-    const raceJobs = jobCount(raceId);
+    const raceKitchen = kitchenJobs(raceId);
+    const racePaid = paidReceipts(raceId);
     const raceBefore = orderSnapshot(raceId);
     const raced = await Promise.all([
       runChild(raceScript, {
@@ -547,7 +558,8 @@ req.end(payload);
     assert(raced.filter((row) => row.created).length === 1, `race winners ${JSON.stringify(raced)}`);
     assert(raced.filter((row) => row.status === 409).length === 1, `race loser ${JSON.stringify(raced)}`);
     assert(settlementCount(raceId) === 1, "cash and bank both settled");
-    assert(jobCount(raceId) === raceJobs, "race created a kitchen ticket");
+    assert(kitchenJobs(raceId) === raceKitchen, "race created a kitchen ticket");
+    assert(paidReceipts(raceId) - racePaid <= 1, "two payments at once printed two paid receipts");
     assert(JSON.stringify(orderSnapshot(raceId)) === JSON.stringify(raceBefore), "race changed the order");
     pass("cash-and-bank-cannot-double-pay");
 

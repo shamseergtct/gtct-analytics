@@ -148,7 +148,8 @@ async function main() {
     assert(numbers.every((res) => res.status === 200), "number allocation");
     assert(
       numbers[0].json.orderNumber === numbers[1].json.orderNumber &&
-        numbers[0].json.orderNumber === "TEST-UI-000001",
+        // Bill numbers are "UI-000001" now (no "TEST-" prefix).
+        numbers[0].json.orderNumber === "UI-000001",
       "both terminals do not share the next number"
     );
     pass("shared-next-number");
@@ -161,6 +162,8 @@ async function main() {
     assert(first.json.created && secondSale.json.created, "both sales are new");
     assert(first.json.order.order_id !== secondSale.json.order.order_id, "distinct order ids");
     assert(first.json.order.order_number !== secondSale.json.order.order_number, "distinct order numbers");
+    // The server gives the real next numbers (the draft number sent by the till is not kept).
+    assert([first.json.order.order_number, secondSale.json.order.order_number].sort().join() === "UI-000001,UI-000002", "first two orders take 1 and 2");
     const stored = getDb()
       .prepare(`SELECT order_id, order_number, created_by_user_id FROM orders WHERE submission_id IN (?, ?)`)
       .all("sub-same-second-a", "sub-same-second-b");
@@ -183,7 +186,7 @@ async function main() {
     assert(seqA.status === 201 && seqB.status === 201, "sequential sales were not both accepted");
     const seqNumbers = [seqA.json.order.order_number, seqB.json.order.order_number].sort();
     assert(
-      seqNumbers[0] === "TEST-UI-000002" && seqNumbers[1] === "TEST-UI-000003",
+      seqNumbers[0] === "UI-000003" && seqNumbers[1] === "UI-000004",
       "stale draft numbers were accepted out of order"
     );
     const seqRetry = await httpJson(
@@ -198,7 +201,7 @@ async function main() {
       "retry of a sequential sale created another order"
     );
     const nextPeek = await httpJson(PORT, "POST", "/v1/order-numbers", sessions.device, {});
-    assert(nextPeek.status === 200 && nextPeek.json.orderNumber === "TEST-UI-000004", "next number did not advance by one");
+    assert(nextPeek.status === 200 && nextPeek.json.orderNumber === "UI-000005", "next number did not advance by one");
     pass("one-by-one-numbers");
 
     const retryBody = sale(first.json.order.order_number, "sub-same-second-a");
@@ -324,7 +327,8 @@ async function main() {
   assert(appJs.includes("nextValue < currentValue"), "a confirmed number can be shown again");
   assert(appJs.includes("watchReviewNumber"), "an open review does not follow the next number");
   const salesPage = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "../../public/index.html"), "utf8");
-  assert(salesPage.includes("Draft #"), "draft number is labeled as a confirmed order");
+  // Shown as "Draft UI-000123" until the order is saved (the label no longer has a "#").
+  assert(salesPage.includes('<span id="order-number-label">Draft</span>'), "draft number is labeled as a confirmed order");
   pass("sales-draft-identity");
 
   console.log(`order identity ${results.length} passed`);

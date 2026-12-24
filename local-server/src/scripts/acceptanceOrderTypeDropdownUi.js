@@ -8,18 +8,25 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../');
 const html = readFileSync(resolve(root, 'public/index.html'), 'utf8');
 const css = readFileSync(resolve(root, 'public/styles.css'), 'utf8');
 const js = readFileSync(resolve(root, 'public/app.js'), 'utf8');
+// Updated for the current design: a row of order-type buttons (Takeaway, Dine in, Counter, Delivery, Car-Hop)
+// drives the original <select id="order-type">, which stays in the page (hidden) as the change-handler authority.
 const cases = [
   ['one native select', () => assert.equal((html.match(/id="order-type"/g) || []).length, 1)],
-  ['single accessible label', () => assert.match(html, /<label for="order-type">Order type<\/label>/)],
-  ['quick button grid removed', () => assert.doesNotMatch(html, /id="order-type-quick"/)],
-  ['desktop and mobile select visible', () => assert.match(css, /\.order-meta\.compact-meta \.order-type-field > select\s*\{[^}]*display:\s*block/s)],
+  ['accessible name on select and button group', () => {
+    assert.match(html, /<select id="order-type"[^>]*aria-label="Order type"/);
+    assert.match(html, /id="order-type-quick"[^>]*role="group"[^>]*aria-label="Order type"/);
+  }],
+  ['button row present', () => assert.match(html, /id="order-type-quick" class="order-type-segmented"/)],
+  ['native select kept but visually hidden', () => assert.match(html, /<select id="order-type" class="sr-only-select"/)],
   ['native dropdown is styled', () => assert.match(css, /-webkit-appearance:\s*none/)],
-  ['touch target sized for mobile', () => assert.match(css, /@media \(max-width: 1023px\)[\s\S]*?\.order-type-field > select\s*\{[^}]*min-height:\s*52px/s)],
-  ['dropdown focus treatment', () => assert.match(css, /\.order-type-field > select:focus-visible/)],
+  ['touch target sized (44px on the cash desk, at least 40px elsewhere)', () => {
+    assert.match(css, /\.order-type-option\s*\{[^}]*min-height:\s*40px/s);
+    assert.match(css, /\.order-type-option\s*\{[^}]*min-height:\s*44px/s);
+  }],
   ['single column on mobile', () => assert.match(css, /@media \(max-width: 1023px\)[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)/s)],
   ['draft remains visible', () => assert.match(html, /id="order-number"[^>]*readonly/)],
   ['options remain shop-configured', () => assert.match(js, /const types = state\.orderTypes \|\| \[\];/)],
-  ['select remains change-handler authority', () => assert.match(js, /\$\("order-type"\)\?\.addEventListener\("change",\s*\(\) => \{\s*renderFulfillmentFields\(\);\s*renderCart\(\);\s*persistActiveCart\(\);/)],
+  ['select remains change-handler authority', () => assert.match(js, /\$\("order-type"\)\?\.addEventListener\("change",\s*\(\) => \{\s*renderFulfillmentFields\(\);\s*refreshFulfillmentValidationUi\(\);\s*renderCart\(\);\s*persistActiveCart\(\);/)],
   ['delivery/order settings logic unchanged', () => assert.match(js, /const delivery = type\.behavior === "DELIVERY";/)],
 ];
 for (const [name, fn] of cases) {
