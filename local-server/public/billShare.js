@@ -100,9 +100,19 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+/** Web link (backup when the WhatsApp app is not on this PC). */
+function waWebUrl(digits, text) {
+  return `https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ""}`;
+}
+
+/** Opens the WhatsApp Desktop app straight on the customer's chat (no browser page in between). */
 function openWhatsApp(digits, text) {
-  const url = `https://wa.me/${digits}${text ? `?text=${encodeURIComponent(text)}` : ""}`;
-  window.open(url, "_blank", "noopener");
+  const a = document.createElement("a");
+  a.href = `whatsapp://send?phone=${digits}${text ? `&text=${encodeURIComponent(text)}` : ""}`;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function ensureDialog() {
@@ -123,6 +133,7 @@ function ensureDialog() {
     .bs-steps{margin:0;padding-left:20px;font-size:13px;line-height:1.5}
     .bs-msg{margin:0;font-size:13px;padding:8px 10px;border-radius:10px;background:#ecfdf5;color:#065f46}
     .bs-msg.err{background:#fef2f2;color:#991b1b}
+    .bs-msg a{color:inherit;font-weight:600}
     .bs-note{margin:0;font-size:12px;color:#52606d}`;
   document.head.appendChild(style);
   dialog = document.createElement("dialog");
@@ -180,7 +191,21 @@ export async function openSendBill(orderId, opts = {}) {
     <p class="bs-note">Save PDF: for company customers (attach the file in WhatsApp). Send as text: when the picture cannot be copied. Nothing is sent by the POS itself.</p>
   </div>`;
   const $ = (sel) => d.querySelector(sel);
-  const say = (text, err = false) => { const m = $("#bs-msg"); m.hidden = false; m.textContent = text; m.classList.toggle("err", err); };
+  const say = (text, err = false, web = "") => {
+    const m = $("#bs-msg");
+    m.hidden = false;
+    m.textContent = text;
+    m.classList.toggle("err", err);
+    if (web) {
+      // Backup if the WhatsApp app did not open (not installed on this PC).
+      const link = document.createElement("a");
+      link.href = web;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = "WhatsApp did not open? Open in WhatsApp Web";
+      m.append(document.createElement("br"), link);
+    }
+  };
   const number = () => {
     const digits = waDigits($("#bs-phone").value);
     if (!digits) { say("Type the customer's WhatsApp number first.", true); $("#bs-phone").focus(); }
@@ -202,7 +227,7 @@ export async function openSendBill(orderId, opts = {}) {
     openWhatsApp(digits, bill.caption);
     say(copied
       ? "Picture copied. In WhatsApp press Ctrl+V, then Send."
-      : "This PC could not copy the picture, so it was saved as a file. In WhatsApp, attach it (📎) and Send.");
+      : "This PC could not copy the picture, so it was saved as a file. In WhatsApp, attach it (📎) and Send.", false, waWebUrl(digits, bill.caption));
   });
 
   $('[data-bs="pdf"]').addEventListener("click", async () => {
@@ -218,7 +243,8 @@ export async function openSendBill(orderId, opts = {}) {
     const digits = number();
     if (!digits) return;
     // ``` keeps WhatsApp's fixed-width font, so the columns line up like the printed bill.
-    openWhatsApp(digits, "```\n" + bill.text + "\n```");
-    say("WhatsApp opened with the bill as text. Press Send there.");
+    const msg = "```\n" + bill.text + "\n```";
+    openWhatsApp(digits, msg);
+    say("WhatsApp opened with the bill as text. Press Send there.", false, waWebUrl(digits, msg));
   });
 }

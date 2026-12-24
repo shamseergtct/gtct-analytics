@@ -14,6 +14,7 @@ import { openCallback } from "./callback.js?v=2";
 import { openDeliveredPayment } from "./deliveredPay.js?v=2";
 import { openCreditReceipt } from "./creditReceipt.js?v=pr1";
 import { openVoidBill, canVoidOrder } from "./voidBill.js?v=1";
+import { openSendBill } from "./billShare.js?v=2";
 
 /** Pending delivery older than this (minutes) shows red "late" age. */
 export const DELIVERY_LATE_AFTER_MINUTES = 30;
@@ -803,6 +804,21 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
       });
     });
     foot.append(editBtn);
+  }
+  // Send the bill to the customer on WhatsApp (picture / PDF / text) — anyone who can see orders.
+  if (order.fulfillmentStatus !== "VOID") {
+    const sendBtn = node("button", "btn ghost send-bill-btn", "Send bill");
+    sendBtn.type = "button";
+    sendBtn.title = "Send the bill to the customer on WhatsApp";
+    sendBtn.addEventListener("click", () => {
+      void openSendBill(order.orderId, {
+        fetchJson: async (path) => {
+          const r = await ctx.api(path, "GET");
+          return { ok: r.ok, status: r.status, json: r.json || {} };
+        },
+      });
+    });
+    foot.append(sendBtn);
   }
   // Reprint uses the existing print-job reprint (admin only, same rule as the print queue).
   if (ctx.session.role === "admin" && order.fulfillmentStatus !== "VOID") {
