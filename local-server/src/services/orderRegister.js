@@ -49,6 +49,31 @@ function likePattern(value) {
 }
 
 /**
+ * Bill amount search: only text WITH a dot ("2.500", "2.5", ".750", "BD 2.5").
+ * Whole numbers stay token / invoice / phone search, so "5" never means 5.000.
+ * Returns the amount in the shop's minor units (fils for BHD), or null.
+ */
+function amountSearch(query, decimals) {
+  const m = /^(?:bd|bhd)?\s*(\d*\.\d+|\d+\.)$/i.exec(clean(query, 40));
+  if (!m) return null;
+  const d = Number.isInteger(decimals) && decimals >= 0 && decimals <= 3 ? decimals : 3;
+  const [whole, frac = ""] = m[1].split(".");
+  if (frac.length > d) return null; // more decimals than the currency has: not an amount
+  const cents = Number(whole || "0") * 10 ** d + Number((frac + "000").slice(0, d) || "0");
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
+}
+
+/** Words for item search: "burger large" → "%burger%large%" (order kept, any text between). */
+function wordsPattern(value) {
+  const words = clean(value, 80).split(/\s+/).filter(Boolean).map((w) => w.replace(/[\\%_]/g, "\\$&"));
+  return words.length ? `%${words.join("%")}%` : null;
+}
+
+function hasLetters(value) {
+  return /\p{L}/u.test(String(value || ""));
+}
+
+/**
  * Tokens reset per business shift and are stored as integers. UI displays 001,
  * while SQLite stores 1; CAST(token_number AS TEXT) LIKE '%001%' misses it.
  * An explicit "Token 001" / "#001" query searches only the token field.
@@ -318,6 +343,8 @@ function filtersFrom(shopId, query) {
     behavior,
     orderTypeId: clean(query.get("orderTypeId"), 80),
     q: clean(query.get("q"), 80),
+    // "2.500" / "BD 2.5" → exact bill total in minor units (null when the text is not an amount).
+    amountCents: amountSearch(query.get("q"), Number(shop?.currencyDecimals ?? 3)),
     block: clean(query.get("block"), 20),
     road: clean(query.get("road"), 20),
     building: clean(query.get("building"), 20),
@@ -392,7 +419,11 @@ function whereClause(shopId, filters) {
     const shiftBusinessDate = filters.businessDate;
     params.push(shiftBusinessDate, filters.range.start, filters.range.end);
   }
-  if (filters.q) {
+  if (filters.q && filters.amountCents != null) {
+    // Bill amount: exact bill total (amounts always have a dot, see amountSearch).
+    clauses.push("o.total_cents = ?");
+    params.push(filters.amountCents);
+  } else if (filters.q) {
     const token = tokenSearch(filters.q);
     if (token.explicit) {
       // Exact shift token search, including padded input such as "Token 001".
@@ -415,14 +446,20 @@ function whereClause(shopId, filters) {
       const customerMatch = customerNo
         ? " OR o.customer_id IN (SELECT customer_id FROM shop_customers WHERE shop_id = o.tenant_id AND customer_no = ?)"
         : "";
+      // Words also search the item names (and sizes) on the bill: "shawarma", "burger large".
+      const itemPattern = hasLetters(filters.q) ? wordsPattern(filters.q) : null;
+      const itemMatch = itemPattern
+        ? " OR o.order_id IN (SELECT l.order_id FROM order_lines l WHERE (l.item_name || ' ' || COALESCE(l.variant_name, '')) LIKE ? ESCAPE '\\')"
+        : "";
       if (token.number != null) {
-        clauses.push(`(o.token_number = ? OR ${textMatch}${customerMatch})`);
+        clauses.push(`(o.token_number = ? OR ${textMatch}${customerMatch}${itemMatch})`);
         params.push(token.number);
       } else {
-        clauses.push(`(${textMatch}${customerMatch})`);
+        clauses.push(`(${textMatch}${customerMatch}${itemMatch})`);
       }
       params.push(pattern, pattern, pattern, pattern, pattern, pattern);
       if (customerNo) params.push(customerNo);
+      if (itemPattern) params.push(itemPattern);
     }
   }
   return { sql: clauses.join(" AND "), params };
@@ -450,6 +487,37 @@ const LIST_SELECT = `
            ELSE a.display_name || ' · ' || a.bank_name || ' ' || a.masked_reference
          END AS bank_account_label
 `;
+
+/**
+ * Why a row is in the search results, shown as a small tag ("Total 2.500", "Item: Shawarma (Large)").
+ * Checked in this order so the tag names the most likely reason. Only runs for the rows on this page.
+ */
+function matchReason(db, row, filters) {
+  const q = filters.q;
+  if (!q) return null;
+  const dec = Number(row.currency_decimals != null ? row.currency_decimals : 3);
+  if (filters.amountCents != null) {
+    return { kind: "total", text: `Total ${(Number(row.total_cents || 0) / 10 ** dec).toFixed(dec)}` };
+  }
+  const low = q.toLowerCase();
+  const has = (value) => String(value || "").toLowerCase().includes(low);
+  const token = tokenSearch(q);
+  if (token.number != null && Number(row.token_number) === token.number) {
+    return { kind: "token", text: `Token ${String(token.number).padStart(3, "0")}` };
+  }
+  if (has(row.order_number)) return { kind: "invoice", text: "Invoice" };
+  if (/^c/i.test(q) && parseCustomerCode(q) != null) return { kind: "customer", text: "Customer number" };
+  if (has(row.customer_name)) return { kind: "customer", text: `Customer: ${row.customer_name}` };
+  if (has(row.customer_phone)) return { kind: "phone", text: "Phone" };
+  if (has(row.block_number) || has(row.road_number) || has(row.building_number)) return { kind: "address", text: "Address" };
+  const pattern = hasLetters(q) ? wordsPattern(q) : null;
+  if (pattern) {
+    const line = db.prepare(`SELECT item_name, variant_name FROM order_lines WHERE order_id = ?
+        AND (item_name || ' ' || COALESCE(variant_name, '')) LIKE ? ESCAPE '\\' ORDER BY line_index LIMIT 1`).get(row.order_id, pattern);
+    if (line) return { kind: "item", text: `Item: ${line.item_name}${line.variant_name ? ` (${line.variant_name})` : ""}` };
+  }
+  return null;
+}
 
 export function listOrderRegister(shopId, query) {
   const filters = filtersFrom(shopId, query);
@@ -482,7 +550,8 @@ export function listOrderRegister(shopId, query) {
         creditCents:payment.creditCents, advanceCents:payment.advanceCents || 0, unallocatedCents:payment.unallocatedCents,
         hasAllocations:payment.hasAllocations, operationalStatus: stage.operationalStatus,
         kitchenStatus: stage.kitchenStatus, dispatchStatus: stage.dispatchStatus,
-        deliveryBoyName: stage.deliveryBoyName, deliveryPaymentReport: stage.deliveryPaymentReport };
+        deliveryBoyName: stage.deliveryBoyName, deliveryPaymentReport: stage.deliveryPaymentReport,
+        matched: matchReason(db, row, filters) };
     });
   // Distinct labels by jumping through the label index (one seek per label, not one row per order).
   const labels = db

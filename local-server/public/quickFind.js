@@ -217,7 +217,7 @@ function paint() {
 }
 
 async function openDetails(order, trigger) {
-  const mod = await import("/orderBoard.js?v=sr1");
+  const mod = await import("/orderBoard.js?v=vd1");
   // Picking a bill closes the search window; F2 / 🔍 Find opens it again (last search kept).
   if (dlg?.open) dlg.close();
   await mod.openOrderDetails(order, {

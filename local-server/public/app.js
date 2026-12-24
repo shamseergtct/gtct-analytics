@@ -13,6 +13,7 @@ import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLine
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
 import { initDatePicker } from "./datePicker.js?v=2";
 import { openDiscount, discountCentsFor } from "./discount.js?v=2";
+import { openSendBill } from "./billShare.js?v=1";
 const DEFAULT_MODIFIERS = ["Less", "More", "No", "Extra"];
 const DEFAULT_TARGETS = ["Sugar", "Sauce", "Onion", "Salt", "Ice", "Cheese"];
 
@@ -2655,6 +2656,28 @@ function showSoldOutUndoToast(item) {
     if (item.is_sold_out) void toggleSoldOut(item, { fromUndo: true });
   });
   state._soldOutUndoTimer = window.setTimeout(clear, 5000);
+}
+
+/** After a bill is paid: a short message with "Send bill" (WhatsApp picture / PDF / text). */
+function showSendBillToast(orderId, label) {
+  const el = $("toast");
+  if (!el || !orderId) return;
+  clearTimeout(showToast._t);
+  clearTimeout(state._sendBillTimer);
+  el.hidden = false;
+  el.classList.add("toast-action");
+  el.innerHTML = `<span>${escapeHtml(label)} paid.</span> <button type="button" class="btn ghost small" id="toast-send-bill-btn">Send bill</button>`;
+  const clear = () => {
+    el.hidden = true;
+    el.textContent = "";
+    el.classList.remove("toast-action");
+  };
+  $("toast-send-bill-btn")?.addEventListener("click", () => {
+    clearTimeout(state._sendBillTimer);
+    clear();
+    void openSendBill(orderId, { fetchJson: (path) => api(path) });
+  });
+  state._sendBillTimer = window.setTimeout(clear, 9000);
 }
 
 function normalizeSearchText(value) {
@@ -9591,12 +9614,15 @@ async function confirmUnifiedPayment() {
       if (paymentPrintMode() === "ask") {
         await askPrintAfterSave(orderId, `${orderLabel} paid`, { bill: true, sub: extraNote.trim() });
       }
+      const stayOnSales = !state.payment.returnTo;
       if (printWarn) {
         leavePaymentDialog();
         setStatus(`${printWarn}${extraNote}`, false);
       } else {
         leavePaymentDialog({ toast: `${orderLabel} paid.${extraNote}` });
       }
+      // Offer to send the bill to the customer (Orders has its own button in the bill details).
+      if (stayOnSales) showSendBillToast(orderId, orderLabel);
       return;
     }
     // Partial allocation — stay open so the rest can be recorded.

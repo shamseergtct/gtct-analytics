@@ -504,6 +504,8 @@
   letter-spacing: 0.03em;
 }
 .order-secondary { font-size: 0.8rem; line-height: 1.45; color: #718092; }
+/* Search results: why the bill matched */
+.order-match { display: inline-block; margin-top: 0.25rem; padding: 0.1rem 0.5rem; border-radius: 999px; background: #eef2f6; color: #3c4a5a; font-size: 0.75rem; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .order-place { max-width: 280px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: 5px; }
 .order-type { font-size: 0.9rem; font-weight: 650; }
 .order-customer { font-weight: 520; }

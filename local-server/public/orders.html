@@ -10,7 +10,7 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="stylesheet" href="/styles.css?v=bl3" />
-    <link rel="stylesheet" href="/orders.css?v=ph1" />
+    <link rel="stylesheet" href="/orders.css?v=ph2" />
     <link rel="stylesheet" href="/voidBill.css?v=1" />
     <link rel="stylesheet" href="/monitor.css?v=cb1" />
     <link rel="stylesheet" href="/paymentEdit.css?v=9" />
@@ -87,7 +87,7 @@
               <span>Token</span>
               <input id="order-token" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="All" aria-label="Exact token number" />
             </label>
-            <input id="order-search" type="search" placeholder="Search invoice, customer, phone, C-number" aria-label="Search invoice, token, customer, phone or customer number" />
+            <input id="order-search" type="search" placeholder="Invoice, token, customer, item, amount 2.500" aria-label="Search invoice, token, customer, phone, customer number, item name or bill amount (amount with a dot, like 2.500)" />
             <div class="orders-period-tools">
               <label class="orders-sort-label" for="order-period">
                 Period
@@ -161,10 +161,10 @@
     </dialog>
     <script defer src="/caller-bar.js?v=4"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/orders.js?v=sr1"></script>
+    <script type="module" src="/orders.js?v=sb1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=fm3"></script>
+    <script defer src="/top-tools.js?v=fm4"></script>
       <script src="/rememberLogin.js?v=1" defer></script>
   </body>
 </html>

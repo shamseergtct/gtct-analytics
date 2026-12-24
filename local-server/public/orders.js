@@ -1,10 +1,11 @@
 import { askPrint } from "./printAsk.js?v=2";
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=sr1";
+import { renderBoard } from "./orderBoard.js?v=vd1";
 import { openPaymentEdit } from "./paymentEdit.js?v=mu2";
 import { openQuickAdd } from "./quickAdd.js?v=pr1";
 import { openDiscount } from "./discount.js?v=2";
+import { openSendBill } from "./billShare.js?v=1";
 registerPwa();
 
 const VIEW_KEY = "gtct.orders.view";
@@ -516,7 +517,10 @@ function orderCells(order) {
       canEditOpenOrder(order)
         ? `<button type="button" class="btn ghost orders-edit" data-edit="${escapeHtml(order.orderId)}">Edit</button>`
         : ""
-    }</div><div class="order-subline">${tokenMarkup(order)}<span class="order-secondary">${escapeHtml(shortDate(order.createdAt))}</span></div>`,
+    }</div><div class="order-subline">${tokenMarkup(order)}<span class="order-secondary">${escapeHtml(shortDate(order.createdAt))}</span></div>${
+      // Search results: say why this bill matched ("Total 2.500", "Item: Shawarma (Large)").
+      order.matched?.text ? `<div class="order-match" title="Matched your search">${escapeHtml(order.matched.text)}</div>` : ""
+    }`,
     type: escapeHtml(order.orderTypeName || order.fulfillmentBehavior),
     customer: escapeHtml(customerLine(order) || "—"),
     place: escapeHtml(placeLine(order)),
@@ -725,6 +729,9 @@ async function openOrder(orderId) {
     ${canEditOpenOrder(order)
       ? `<div class="detail-actions"><a class="btn ghost" href="/?editOrder=${encodeURIComponent(order.orderId)}">Edit order</a> <button type="button" id="quick-add-btn" class="btn ghost">＋ Add item</button>${['admin', 'cashier'].includes(state.role) ? ` <button type="button" id="discount-btn" class="btn ghost">🏷 Discount${Number(order.discountCents || 0) > 0 ? ' ✓' : ''}</button>` : ''}</div>`
       : ''}
+    ${order.fulfillmentStatus !== 'VOID'
+      ? `<div class="detail-actions"><button type="button" id="send-bill-btn" class="btn ghost send-bill-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#15803d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-12.3 7.4L3 21l2.1-5.6A8.4 8.4 0 1 1 21 11.5z"/></svg> Send bill to customer</button></div>`
+      : ''}
     ${canShowVoid(order)
       ? `<div class="detail-actions"><button type="button" id="void-invoice-btn" class="btn ghost">Void Bill</button></div>
          <section id="void-panel" class="void-confirm-panel" hidden>
@@ -804,6 +811,8 @@ async function openOrder(orderId) {
       },
     });
   });
+  // Send the bill to the customer on WhatsApp (picture / PDF / text).
+  $("send-bill-btn")?.addEventListener("click", () => void openSendBill(order.orderId, { fetchJson: (path) => api(path) }));
   bindVoidPanel(order, money);
 }
 

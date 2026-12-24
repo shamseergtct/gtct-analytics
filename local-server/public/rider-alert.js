@@ -145,7 +145,7 @@
   async function openDetails(r) {
     closePanel();
     try {
-      const m = await import("/quickFind.js?v=sr1");
+      const m = await import("/quickFind.js?v=vd1");
       await m.openOrderById(r.orderId);
     } catch {
       location.href = `/orders.html`;

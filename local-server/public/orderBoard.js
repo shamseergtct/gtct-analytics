@@ -118,7 +118,8 @@ export function boardLane(order) {
   const claimed = Boolean(order.deliveryBoyName);
   const type = orderTypeKey(order);
 
-  if (order.fulfillmentStatus === "VOID") return "pending";
+  // Voided bill: nothing left to do — sits with the finished ones (Collected / Done), not Pending.
+  if (order.fulfillmentStatus === "VOID") return "delivered";
 
   if (type === "DELIVERY") {
     if (life.status === "DELIVERED") return "delivered";

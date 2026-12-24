@@ -38,7 +38,8 @@ const HANDOFF_BEHAVIORS = new Set(['TAKEAWAY', 'COUNTER', 'CAR_HOP']);
 
 /** Same lanes as the Orders board (public/orderBoard.js boardLane): pending | ready | out | done. */
 function boardLane(order) {
-  if (order.fulfillmentStatus === 'VOID') return 'pending';
+  // Voided bill: nothing left to do — counted with Done, never as Pending.
+  if (order.fulfillmentStatus === 'VOID') return 'done';
   const type = String(order.fulfillmentBehavior || order.orderTypeName || 'OTHER').toUpperCase();
   const life = order.deliveryLifecycle || {};
   const dispatch = order.dispatch || {};

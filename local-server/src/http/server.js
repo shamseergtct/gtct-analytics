@@ -223,6 +223,7 @@ import {
   requestReprint,
 } from "../print/dispatcher.js";
 import { renderTicketText } from "../print/ticketFormat.js";
+import { buildBillShare } from "../services/billShare.js";
 import { runPrinterTest, previewPrinterTicket } from "../services/printerTest.js";
 import { recordAudit, listAuditEvents } from "../services/audit.js";
 import { recordPaymentAllocation, listPaymentAllocations } from '../services/paymentAllocations.js';
@@ -3161,6 +3162,23 @@ export function createServer(config) {
           void syncCloudDeliveryBridge(config.testTenantId, config).catch(() => {});
           sendJson(res, 200, { shift });
         } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
+        return;
+      }
+
+      // Send the bill to the customer: the exact cashier receipt text (read-only; the screen makes the picture / PDF).
+      const billShareMatch = method === "GET" && path.match(/^\/v1\/orders\/([^/]+)\/bill-share$/);
+      if (billShareMatch) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (!auth.userId || !authAllows(auth, "sales.orders.view")) {
+          sendJson(res, 403, { error: "You do not have permission for this action." });
+          return;
+        }
+        try {
+          sendJson(res, 200, buildBillShare(config.testTenantId, decodeURIComponent(billShareMatch[1])));
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message || "Could not prepare the bill.", code: err.code });
+        }
         return;
       }
 
