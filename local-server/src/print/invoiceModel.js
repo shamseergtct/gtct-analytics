@@ -131,14 +131,17 @@ export function buildInvoiceModel(payload, opts = {}) {
   }
   if (showDelivery) sums.push({ label: "Delivery charge", value: num(delivery) });
 
+  // Title: the display name, or the legal name when the receipt hides the display name.
+  const headName = receipt.showDisplayName !== false ? (name || payload.shopLegalName || "") : (payload.shopLegalName || name || "");
   const localTitle = String(copy.localTitle || "").trim();
   const localThanks = String(copy.localThanks || "").trim();
   return {
     color: normalizeInvoiceColor(copy.color),
     logoUrl: opts.logoUrl || "",
     shop: {
-      name: receipt.showDisplayName !== false ? name : (payload.shopLegalName || name),
-      legalName: (taxEnabled || receipt.showLegalName) && payload.shopLegalName && !same(payload.shopLegalName, name) ? payload.shopLegalName : "",
+      name: headName,
+      // Legal name as a second line only when it is not already the title.
+      legalName: (taxEnabled || receipt.showLegalName) && payload.shopLegalName && !same(payload.shopLegalName, headName) ? payload.shopLegalName : "",
       address: payload.addressText ? String(payload.addressText) : "",
       contact,
       title: taxEnabled ? "TAX INVOICE" : "RECEIPT",
