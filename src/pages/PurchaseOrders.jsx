@@ -356,6 +356,35 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
     return map;
   }, [openPos, form.id]);
   const thisPoKeys = useMemo(() => new Set(form.lines.map((row) => row.itemId)), [form.lines]);
+
+  // Today's PO items: everything already on a PO of this business date (and this PO), with its suppliers.
+  const todayItems = useMemo(() => {
+    const map = new Map();
+    const touch = (row, vendor) => {
+      const key = row.itemId || row.newKey || "";
+      if (!key) return;
+      const cur = map.get(key) || {
+        key, itemId: row.itemId && !String(row.itemId).startsWith("new:") ? row.itemId : "",
+        itemName: row.itemName || "", itemCode: row.itemCode || "", unit: row.baseUnit || row.unit || "",
+        isNew: !row.itemId || String(row.itemId).startsWith("new:"), vendors: new Map(), onThis: false,
+      };
+      if (vendor) {
+        const v = cur.vendors.get(vendor.name) || { name: vendor.name, statuses: new Set(), count: 0 };
+        v.count += 1;
+        v.statuses.add(vendor.status);
+        cur.vendors.set(vendor.name, v);
+      } else cur.onThis = true;
+      map.set(key, cur);
+    };
+    for (const po of orders) {
+      if (form.id && po.id === form.id) continue;
+      if (String(po.status || "").toUpperCase() === PO_STATUS.CANCELLED) continue;
+      for (const row of Array.isArray(po.lines) ? po.lines : []) touch(row, { name: po.vendorName || po.poNumber || "PO", status: po.status || "" });
+    }
+    for (const row of form.lines) touch(row, null);
+    return [...map.values()].sort((a, b) => String(a.itemName).localeCompare(String(b.itemName)));
+  }, [orders, form.id, form.lines]);
+  const todayKeys = useMemo(() => new Set(todayItems.map((x) => x.key)), [todayItems]);
   const onAnyPo = (key) => thisPoKeys.has(key) || otherPoByKey.has(key);
 
   const filteredItems = useMemo(() => {
@@ -365,6 +394,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
     const status = String(itemStatusFilter || "all").toUpperCase();
 
     return items
+      .filter((item) => !todayKeys.has(item.id))
       .filter((item) => itemMatchesSubCategory(item, itemSubCategoryFilter))
       .filter((item) => {
         if (!q) return true;
@@ -386,6 +416,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
         String(a.itemName || "").localeCompare(String(b.itemName || ""))
       );
   }, [
+    todayKeys,
     otherPoByKey,
     items,
     itemQuery,
@@ -661,6 +692,26 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
     setMessage(added ? `Added “${itemName}” as a new item (not in inventory). Enter qty and rate.` : `“${itemName}” is already on this PO.`);
   }
 
+  /** One chip per supplier: "MIDDLE EAST SAMEER (sent) ×2". */
+  function groupByVendor(list) {
+    const map = new Map();
+    for (const o of list) {
+      const name = o.vendorName || o.poNumber || "PO";
+      const g = map.get(name) || { name, count: 0, statuses: new Set(), poNumbers: [] };
+      g.count += 1;
+      g.statuses.add(o.status);
+      if (o.poNumber) g.poNumbers.push(o.poNumber);
+      map.set(name, g);
+    }
+    return [...map.values()].map((g) => ({ ...g, label: statusLabel(g.statuses) }));
+  }
+  function statusLabel(statuses) {
+    if (statuses.has(PO_STATUS.SENT) || statuses.has(PO_STATUS.PARTIALLY_RECEIVED)) return " (sent)";
+    if (statuses.has(PO_STATUS.DRAFT)) return " (draft)";
+    if (statuses.has(PO_STATUS.COMPLETED)) return " (received)";
+    return "";
+  }
+
   /** Chips: this PO (blue) and other open POs (green) that already have the item. */
   function poChips(key) {
     const others = otherPoByKey.get(key) || [];
@@ -668,9 +719,9 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
     return (
       <div className="mt-1 flex flex-wrap gap-1">
         {thisPoKeys.has(key) ? <span className="rounded-full bg-blue-900/70 px-2 py-0.5 text-[11px] font-semibold text-blue-100">This PO</span> : null}
-        {others.map((o) => (
-          <span key={o.id} className="rounded-full bg-emerald-900/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-100" title={o.poNumber}>
-            {o.vendorName || o.poNumber}{o.status === PO_STATUS.DRAFT ? " (draft)" : o.status === PO_STATUS.SENT ? " (sent)" : ""}
+        {groupByVendor(others).map((g) => (
+          <span key={g.name} className="rounded-full bg-emerald-900/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-100" title={g.poNumbers.join(", ")}>
+            {g.name}{g.label}{g.count > 1 ? ` ×${g.count}` : ""}
           </span>
         ))}
       </div>
@@ -1659,12 +1710,12 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
           <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/50">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
               <h2 className="text-sm font-semibold text-white">
-                Requirements
+                Requirements · staff requests &amp; low stock
                 <span className="ml-1.5 font-normal text-slate-400">
-                  ({requirements.length})
+                  ({requirements.filter((req) => !todayKeys.has(req.itemId)).length})
                 </span>
               </h2>
-              {requirements.some((row) => !row.alreadyOnPo) ? (
+              {requirements.some((row) => !row.alreadyOnPo && !todayKeys.has(row.itemId)) ? (
                 <button
                   type="button"
                   className="min-h-11 px-2 text-xs font-semibold text-sky-300 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
@@ -1688,13 +1739,13 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                   aria-label="Search requirements" className={`${FIELD_CLASS} pl-9`} />
               </div>
             ) : null}
-            {!requirements.length ? (
+            {!requirements.filter((req) => !todayKeys.has(req.itemId)).length ? (
               <div className="px-4 py-6 text-center text-sm text-slate-500">
-                No requirements
+                {requirements.length ? "All requirements are on today's POs (see Today's PO items)." : "No requirements"}
               </div>
             ) : (
               <ul className="max-h-72 overflow-y-auto">
-                {requirements.filter((req) => {
+                {requirements.filter((req) => !todayKeys.has(req.itemId)).filter((req) => {
                   const q = reqQuery.trim().toLowerCase();
                   return !q || `${req.itemName || ""} ${req.itemCode || ""}`.toLowerCase().includes(q);
                 }).map((req) => {
@@ -1750,6 +1801,56 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                         <Plus className="h-4 w-4" />
                         {req.alreadyOnPo ? "Update qty" : "Add"}
                       </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* Today's PO items — what is already ordered on this business date, by supplier */}
+          <section className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/50">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+              <h2 className="text-sm font-semibold text-white">
+                Today&apos;s PO items
+                <span className="ml-1.5 font-normal text-slate-400">({todayItems.length})</span>
+              </h2>
+              <span className="text-xs text-slate-500">Already ordered on {form.businessDate || listDate}. Tap + to ask another supplier too.</span>
+            </div>
+            {!todayItems.length ? (
+              <div className="px-4 py-6 text-center text-sm text-slate-500">No items on a PO yet for this date.</div>
+            ) : (
+              <ul className="max-h-72 overflow-y-auto">
+                {todayItems.map((t) => {
+                  const req = requirements.find((r) => r.itemId === t.itemId);
+                  const item = t.itemId ? itemById.get(t.itemId) : null;
+                  return (
+                    <li key={t.key} className="flex flex-wrap items-center gap-3 border-b border-slate-800/80 bg-emerald-950/20 px-4 py-2.5 last:border-b-0">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-white">
+                          {t.itemName}
+                          {t.isNew ? <span className="ml-2 rounded-md bg-purple-950 px-1.5 py-0.5 text-[10px] font-bold text-purple-200">NEW</span> : null}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500">
+                          {t.itemCode || (t.isNew ? "not in inventory" : "—")}{t.unit ? ` · ${t.unit}` : ""}
+                          {req ? <span className="text-amber-200"> · requested {req.qty}{req.baseUnit ? ` ${req.baseUnit}` : ""}</span> : null}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {t.onThis ? <span className="rounded-full bg-blue-900/70 px-2 py-0.5 text-[11px] font-semibold text-blue-100">This PO</span> : null}
+                          {[...t.vendors.values()].map((v) => (
+                            <span key={v.name} className="rounded-full bg-emerald-900/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-100">
+                              {v.name}{statusLabel(v.statuses)}{v.count > 1 ? ` ×${v.count}` : ""}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      {item && !t.onThis ? (
+                        <button type="button" onClick={() => (req ? addRequirement(req) : addItem(item))}
+                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-sky-300 hover:border-sky-700 hover:bg-sky-950/40"
+                          aria-label={`Add ${t.itemName} to this PO`}>
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      ) : t.onThis ? <span className="text-xs text-blue-300">on this PO</span> : null}
                     </li>
                   );
                 })}
