@@ -30,9 +30,9 @@ export default function Dashboard() {
     },
     { title: "Z Report", icon: Clock3, to: "/shift-close", requiresShop: true },
     {
-      title: "Purchase & Expenses",
+      title: "Purchases",
       icon: ReceiptText,
-      to: "/purchases",
+      to: "/purchase-bills",
       requiresShop: true,
     },
     {

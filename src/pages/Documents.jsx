@@ -127,7 +127,7 @@ export default function Documents() {
   function enterNow(d) {
     if (d.clientId !== activeClientId) setActiveClient(d.clientId);
     openBill(d.id);
-    nav("/purchases");
+    nav(d.type === "PURCHASE" ? "/purchase-bills" : "/purchases");
   }
 
   const shopName = (id) => (clients || []).find((c) => c.id === id)?.name || id;

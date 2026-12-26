@@ -11,7 +11,7 @@ import {
   where,
 } from "firebase/firestore";
 import { Eye, EyeOff, Lock, Pencil, Plus, Save, Trash2, Unlock, X } from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { db } from "../firebase";
 import { getOpenBill, onBillChange, openBill, refreshBill } from "../utils/billFloat.js";
 import { markDoc } from "../utils/clientDocs.js";
@@ -113,10 +113,14 @@ export default function PurchaseExpenseEntry() {
   const [newVendorName, setNewVendorName] = useState("");
   const [newVendorContact, setNewVendorContact] = useState("");
   const [savingVendor, setSavingVendor] = useState(false);
-  const [entryMode, setEntryMode] = useState(() => draft.entryMode ?? "purchase");
-  const [category, setCategory] = useState(() => draft.category ?? "COMMODITY");
+  // New entries here are expenses; supplier bills are entered in Purchases (/purchase-bills).
+  // Old purchase entries stay in the history and can still be edited.
+  const [entryMode, setEntryMode] = useState("expense");
+  const [category, setCategory] = useState(() =>
+    EXPENSE_CATEGORIES.includes(draft.category) ? draft.category : EXPENSE_CATEGORIES[0]
+  );
   const [paymentMode, setPaymentMode] = useState(
-    () => draft.paymentMode ?? "CASH"
+    () => (draft.paymentMode && draft.paymentMode !== "CREDIT" ? draft.paymentMode : "CASH")
   );
   const [purchaseDate, setPurchaseDate] = useState(
     () =>
@@ -1035,7 +1039,7 @@ export default function PurchaseExpenseEntry() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <h1 className="text-2xl font-semibold text-white">
-                Purchase &amp; Expense Entry
+                Expenses
               </h1>
               <p className="mt-1 text-sm text-slate-400">
                 {activeClientData?.name || activeClientId}
@@ -1112,9 +1116,12 @@ export default function PurchaseExpenseEntry() {
         onSubmit={handleSubmit}
         className="rounded-2xl border border-slate-800 bg-slate-900/40 p-5 sm:p-6"
       >
+        <p className="mb-3 rounded-lg border border-sky-900 bg-sky-950/40 px-3 py-2 text-sm text-sky-100">
+          Supplier bill (with or without items)? Enter it in{" "}
+          <Link to="/purchase-bills" className="font-semibold underline">Purchases</Link> — it keeps supplier dues, VAT and stock right.
+        </p>
         <div className="mb-5 inline-flex rounded-full border border-slate-700 bg-slate-950 p-1">
           {[
-            ["purchase", "Purchase"],
             ["expense", "Expense"],
           ].map(([mode, label]) => (
             <button

@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   runTransaction,
@@ -230,4 +231,145 @@ export async function voidPurchaseBill({ clientId, po, reason, user, displayName
       updatedBy: uid, updatedAt: serverTimestamp(), updatedAtMs: nowMs,
     });
   });
+}
+
+/* ---------- Simple bill (total only) and paying a bill now ---------- */
+
+/** Purchase categories (Firestore rules allow these three for entryType "purchase"). */
+export const BILL_CATEGORIES = [
+  { value: "COMMODITY", label: "Food & stock items" },
+  { value: "CONSUMABLES", label: "Consumables (cleaning, packing, gas)" },
+  { value: "ASSET", label: "Equipment / asset" },
+];
+
+/** If the bill's month was already closed (Month close), its label — the office should press Redo. */
+export async function closedMonthFor(clientId, billDate) {
+  const month = String(billDate || "").slice(0, 7);
+  if (!clientId || !/^\d{4}-\d{2}$/.test(month)) return "";
+  try {
+    const snap = await getDoc(doc(db, "month_closes", `${clientId}_${month}`));
+    if (!snap.exists()) return "";
+    const [y, m] = month.split("-").map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+  } catch {
+    return "";
+  }
+}
+
+/** VAT inside a total that already includes it (e.g. 11.000 at 10% → 1.000). */
+export function vatInsideTotal(total, ratePercent, decimals = 3) {
+  const t = numMoney(total);
+  const r = numMoney(ratePercent);
+  if (!(t > 0) || !(r > 0)) return 0;
+  return round((t * r) / (100 + r), decimals);
+}
+
+/**
+ * Bill with only its total (no items, no stock): supplier, bill no., date, category, total and the
+ * VAT inside it. Same credit purchase + transaction as a bill with items, so supplier dues and
+ * reports treat both the same. input: { clientId, supplier, billNo, billDate, category, total,
+ * taxAmount, taxType, taxRegNo, decimals, payout, docId, user, displayName }.
+ */
+export async function confirmTotalOnlyBill(input) {
+  const { clientId, supplier, payout = null, user } = input;
+  const decimals = Number(input.decimals ?? 3);
+  const uid = String(user?.uid || "");
+  if (!clientId) throw new Error("Select a shop first.");
+  if (!uid) throw new Error("You must be signed in.");
+  if (!supplier?.id || !supplier?.name) throw new Error("Choose the supplier.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.billDate || ""))) throw new Error("Enter the bill date.");
+  const category = BILL_CATEGORIES.some((c) => c.value === input.category) ? input.category : "";
+  if (!category) throw new Error("Choose what the bill is for.");
+  const total = round(input.total, decimals);
+  if (!(total > 0)) throw new Error("Enter the bill total.");
+  const taxType = TAX_TYPES.includes(input.taxType) ? input.taxType : "NONE";
+  const tax = taxType === "NONE" ? 0 : round(input.taxAmount, decimals);
+  if (tax < 0 || tax >= total) throw new Error("The VAT must be less than the total.");
+  const taxable = round(total - tax, decimals);
+  const billNo = String(input.billNo || "").trim().slice(0, 60);
+  const billDate = input.billDate;
+  const note = [billNo ? `Bill ${billNo}` : "Bill", payout ? `POS payout #${payout.no}` : ""].filter(Boolean).join(" · ").slice(0, 300);
+  const purchaseRef = doc(collection(db, "purchases"));
+  const transactionRef = doc(collection(db, "transactions"));
+  const nowMs = Date.now();
+  await runTransaction(db, async (tx) => {
+    tx.set(purchaseRef, {
+      schemaVersion: 1, clientId, entryType: "purchase", amount: total, partyId: supplier.id, vendorName: supplier.name,
+      category, paymentMode: "CREDIT", bankAccountId: "", bankAccountName: "", liabilityType: "ACCOUNTS_PAYABLE",
+      receiptNote: note, shiftId: "", businessDate: billDate, businessDateAt: toBusinessDate(billDate),
+      transactionId: transactionRef.id, status: "POSTED", batchId: nowMs,
+      source: "purchase_bill", billMode: "TOTAL", purchaseOrderId: "", poNumber: "", billNo, billDate,
+      taxType, taxableAmount: taxable, taxAmount: tax, posPayoutId: payout?.id || "", docId: input.docId || "",
+      lineCount: 0,
+      createdBy: uid, createdByName: String(input.displayName || "").slice(0, 80), createdAt: serverTimestamp(), createdAtMs: nowMs,
+    });
+    tx.set(transactionRef, {
+      ...buildTransactionPayload({
+        clientId, date: billDate, type: "purchase", category, mode: "CREDIT",
+        partyType: supplier.type || "Supplier", partyId: supplier.id, partyName: supplier.name,
+        description: note, amountBeforeTax: taxable, vatPercent: taxable > 0 && tax > 0 ? round((tax / taxable) * 100, 2) : 0, taxAmount: tax,
+        totalAmount: total, amountIn: 0, amountOut: total, status: "POSTED",
+        source: "purchase_expense", refType: "purchase", refId: purchaseRef.id, shiftId: "", invoiceNo: billNo,
+      }),
+      liabilityType: "ACCOUNTS_PAYABLE", batchId: nowMs, createdBy: uid, createdAt: serverTimestamp(),
+    });
+  });
+  return { purchaseId: purchaseRef.id, poId: "", poNumber: billNo ? `Bill ${billNo}` : "Bill", total, taxable, tax, stockAdded: 0 };
+}
+
+/**
+ * Pay a bill now (after Confirm): a vendor payment, the same two records Payments & Receipts writes.
+ * Cash comes from the office drawer, so it needs the open shift; bank needs the account.
+ * input: { clientId, supplier, amount, mode: "CASH"|"BANK", bank: {id, accountName}, shift, billNo, user, displayName }.
+ */
+export async function payBillNow(input) {
+  const { clientId, supplier, user } = input;
+  const uid = String(user?.uid || "");
+  const amount = numMoney(input.amount);
+  if (!(amount > 0)) throw new Error("Nothing to pay.");
+  if (!supplier?.id) throw new Error("Choose the supplier.");
+  const mode = input.mode === "BANK" ? "BANK" : "CASH";
+  const bank = mode === "BANK" ? input.bank || null : null;
+  let shiftId = "";
+  let businessDate = "";
+  if (mode === "CASH") {
+    const shift = input.shift;
+    if (!shift?.id || shift.status !== "OPEN") throw new Error("Cash is paid from the office drawer: open a shift first, or choose Bank.");
+    shiftId = shift.id;
+    businessDate = String(shift.businessDate || "");
+  } else {
+    if (!bank?.id) throw new Error("Choose the bank account.");
+    const d = new Date();
+    businessDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) throw new Error("No business date for this payment.");
+  const billNo = String(input.billNo || "").trim().slice(0, 60);
+  const note = [`Payment for bill${billNo ? ` ${billNo}` : ""}`, supplier.name].filter(Boolean).join(" · ").slice(0, 300);
+  const payRef = doc(collection(db, "payment_receipts"));
+  const transactionRef = doc(collection(db, "transactions"));
+  const nowMs = Date.now();
+  await runTransaction(db, async (tx) => {
+    if (shiftId) {
+      const s = await tx.get(doc(db, "shifts", shiftId));
+      if (!s.exists() || s.data()?.status !== "OPEN" || s.data()?.clientId !== clientId) throw new Error("The shift is no longer open. Refresh and try again.");
+    }
+    tx.set(payRef, {
+      schemaVersion: 1, clientId, entryType: "payment", amount, partyId: supplier.id, partyName: supplier.name || "",
+      category: "SETTLEMENT", paymentMode: mode, bankAccountId: bank?.id || "", bankAccountName: bank?.accountName || "",
+      liabilityType: "", note, shiftId, businessDate, businessDateAt: toBusinessDate(businessDate),
+      transactionId: transactionRef.id, status: "POSTED", billNo,
+      createdBy: uid, createdAt: serverTimestamp(), createdAtMs: nowMs,
+    });
+    tx.set(transactionRef, {
+      ...buildTransactionPayload({
+        clientId, date: businessDate, type: "payment", category: "SETTLEMENT", mode,
+        bankAccountId: bank?.id || "", bankAccountName: bank?.accountName || "",
+        partyType: supplier.type || "Supplier", partyId: supplier.id, partyName: supplier.name || "",
+        description: note, amountBeforeTax: amount, totalAmount: amount, amountIn: 0, amountOut: amount,
+        status: "POSTED", source: "payment_receipt", refType: "payment_receipt", refId: payRef.id, shiftId,
+      }),
+      liabilityType: "", createdBy: uid, createdAt: serverTimestamp(),
+    });
+  });
+  return { paymentId: payRef.id, amount, mode, businessDate };
 }

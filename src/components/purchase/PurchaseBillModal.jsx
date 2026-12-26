@@ -5,7 +5,8 @@ import { formatMoney, numMoney } from "../../utils/money.js";
 import { openBill } from "../../utils/billFloat.js";
 import { packFieldsFromItem } from "../../utils/inventoryPack.js";
 import { claimItemNos, codeOwners } from "../../utils/inventoryItemNo.js";
-import { computeBill, confirmPurchaseBill, shopPurchaseTax } from "../../utils/purchaseBill.js";
+import { BILL_CATEGORIES, closedMonthFor, computeBill, confirmPurchaseBill, confirmTotalOnlyBill, payBillNow, shopPurchaseTax, vatInsideTotal } from "../../utils/purchaseBill.js";
+import { isOperationalBankAccount } from "../../utils/bankAccountTypes.js";
 
 const SUPPLIER_TYPES = new Set(["supplier", "vendor", "both"]);
 const norm = (s) => String(s || "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -18,7 +19,10 @@ const num = "w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 
  * Enter a supplier's bill with its items (office). Sources:
  *   payout: a POS payout (Purchase) — supplier, amount paid and photo come with it;
  *   po:     a purchase order (ordered lines become bill lines; received stock is not added twice);
- *   docId:  a document from the inbox (bill photo only).
+ *   docId:  a document from the inbox (bill photo only);
+ *   none:   a new bill typed from the paper.
+ * Two levels: "With items" (stock + cost) or "Total only" (supplier, total, VAT, category; no stock).
+ * Without a POS payout the office can also pay it at once (bank, or drawer cash with the open shift).
  * Confirm = credit purchase + VAT/GST + stock + item cost + PO record (purchaseBill.js); the caller
  * posts the payout as "Payment to vendor" afterwards (onConfirmed).
  */
@@ -42,6 +46,16 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   const [err, setErr] = useState("");
   const [newItem, setNewItem] = useState(null);
   const [loaded, setLoaded] = useState(false);
+  // Total only (no items) and paying now.
+  const [mode, setMode] = useState(po ? "items" : source?.mode === "total" ? "total" : "items");
+  const [category, setCategory] = useState("COMMODITY");
+  const [totalText, setTotalText] = useState("");
+  const [taxText, setTaxText] = useState("");
+  const [taxTouched, setTaxTouched] = useState(false);
+  const [payMode, setPayMode] = useState("credit");
+  const [banks, setBanks] = useState([]);
+  const [bankId, setBankId] = useState("");
+  const [closedMonth, setClosedMonth] = useState("");
 
   // Items, suppliers; lines from the draft, the purchase order, or one empty line.
   useEffect(() => {
@@ -49,10 +63,16 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
     Promise.all([
       getDocs(query(collection(db, "inventory"), where("clientId", "==", clientId))),
       getDocs(query(collection(db, "parties"), where("clientId", "==", clientId))),
-    ]).then(([inv, par]) => {
+      getDocs(query(collection(db, "bank_accounts"), where("clientId", "==", clientId))).catch(() => null),
+    ]).then(([inv, par, bk]) => {
       if (!alive) return;
       const list = inv.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.isActive !== false);
       setItems(list);
+      // No stock items yet: start with Total only (items can still be chosen).
+      if (!po && !source?.mode && list.length === 0) setMode("total");
+      const bankList = bk ? bk.docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => a.isActive !== false && isOperationalBankAccount(a)) : [];
+      setBanks(bankList);
+      if (bankList.length === 1) setBankId(bankList[0].id);
       const ps = par.docs.map((d) => ({ id: d.id, ...d.data() })).filter((p) => p.isActive !== false && p.status !== "INACTIVE");
       setParties(ps);
       let draft = null;
@@ -63,6 +83,10 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
         if (draft.billNo) setBillNo(draft.billNo);
         if (draft.billDate) setBillDate(draft.billDate);
         if (draft.printed) setPrinted(draft.printed);
+        if (draft.mode && !po) setMode(draft.mode);
+        if (draft.category) setCategory(draft.category);
+        if (draft.totalText) setTotalText(draft.totalText);
+        if (draft.taxText) { setTaxText(draft.taxText); setTaxTouched(true); }
       } else if (po?.lines?.length) {
         const byId = new Map(list.map((x) => [x.id, x]));
         setLines(po.lines.map((l) => ({
@@ -71,6 +95,8 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
           unitRate: String(l.unitRate ?? ""), taxRate: String(tax.rate || 0),
         })));
       } else setLines([{ key: "l0", itemId: "", qty: "", subUnitQty: "", unitRate: "", taxRate: String(tax.rate || 0) }]);
+      // From a POS payout: the amount paid is a good first guess for the total.
+      if (!draft && payout?.totalCents) setTotalText(String((Number(payout.totalCents) / 10 ** decimals).toFixed(decimals)));
       // A new supplier from the shop (name only): use the party with the same name if there is one.
       if (!po?.vendorId && payout?.payTo?.isNew) {
         const same = ps.find((p) => norm(p.name) === norm(payout.payTo.name) && SUPPLIER_TYPES.has(norm(p.type)));
@@ -87,12 +113,29 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   const itemById = useMemo(() => new Map(items.map((x) => [x.id, x])), [items]);
   const itemByLabel = useMemo(() => new Map(items.map((x) => [`${x.itemCode} · ${x.itemName}`.toLowerCase(), x])), [items]);
   const bill = computeBill(lines.map((l) => ({ ...l, qty: numMoney(l.qty), subUnitQty: numMoney(l.subUnitQty), unitRate: numMoney(l.unitRate) })), decimals, tax.type);
+  // Totals for either level.
+  const totalNum = numMoney(totalText);
+  const autoTax = tax.type === "NONE" ? 0 : vatInsideTotal(totalNum, tax.rate, decimals);
+  const taxNum = tax.type === "NONE" ? 0 : taxTouched ? numMoney(taxText) : autoTax;
+  const T = mode === "items"
+    ? { taxable: bill.taxable, tax: bill.tax, total: bill.total }
+    : { taxable: numMoney(totalNum - taxNum), tax: taxNum, total: totalNum };
   const paid = payout ? Number(payout.totalCents || 0) / 10 ** decimals : 0;
   const printedNum = printed.trim() === "" ? null : numMoney(printed);
-  const printedOk = printedNum == null || Math.abs(printedNum - bill.total) < 0.5 / 10 ** decimals;
+  const printedOk = mode === "total" || printedNum == null || Math.abs(printedNum - T.total) < 0.5 / 10 ** decimals;
   const supplier = parties.find((p) => p.id === supplierId) || null;
-  const valid = supplier && bill.rows.some((r) => r.itemId && r.baseQty > 0) && bill.total > 0 && printedOk
-    && lines.every((l) => !l.itemId || numMoney(l.qty) > 0 || numMoney(l.subUnitQty) > 0);
+  const payOk = payout || payMode === "credit" || (payMode === "bank" ? Boolean(bankId) : activeShift?.status === "OPEN");
+  const valid = mode === "total"
+    ? Boolean(supplier) && T.total > 0 && T.tax >= 0 && T.tax < T.total && Boolean(category) && payOk
+    : supplier && bill.rows.some((r) => r.itemId && r.baseQty > 0) && bill.total > 0 && printedOk && payOk
+      && lines.every((l) => !l.itemId || numMoney(l.qty) > 0 || numMoney(l.subUnitQty) > 0);
+
+  // Bill dated in a month already closed: still allowed, but Month close needs Redo.
+  useEffect(() => {
+    let alive = true;
+    closedMonthFor(clientId, billDate).then((label) => { if (alive) setClosedMonth(label); });
+    return () => { alive = false; };
+  }, [clientId, billDate]);
 
   const setLine = (key, patch) => setLines((cur) => cur.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   function pickItem(key, text) {
@@ -104,7 +147,7 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   }
   function saveDraft() {
     try {
-      localStorage.setItem(draftKey(clientId, sourceId), JSON.stringify({ lines, supplierId, billNo, billDate, printed, savedAt: Date.now() }));
+      localStorage.setItem(draftKey(clientId, sourceId), JSON.stringify({ lines, supplierId, billNo, billDate, printed, mode, category, totalText, taxText: taxTouched ? taxText : "", savedAt: Date.now() }));
       setErr("");
       onClose("Draft saved on this computer. Open it again to finish.");
     } catch (e) { setErr(e?.message || "Could not save the draft."); }
@@ -154,16 +197,38 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
     setBusy("confirm");
     setErr("");
     try {
-      const rows = bill.rows.filter((r) => r.itemId && r.baseQty > 0).map((r) => {
-        const it = itemById.get(r.itemId) || {};
-        return { ...r, itemCode: r.itemCode || it.itemCode, itemName: r.itemName || it.itemName, baseUnit: r.baseUnit || it.baseUnit || "pcs" };
-      });
-      const out = await confirmPurchaseBill({
-        clientId, supplier: { id: supplier.id, name: supplier.name, type: supplier.type }, billNo, billDate, taxType: tax.type, taxRegNo: tax.regNo,
-        lines: rows, decimals, po, payout, docId, user, displayName, shiftId: activeShift?.status === "OPEN" ? activeShift.id : "",
-      });
+      const who = { id: supplier.id, name: supplier.name, type: supplier.type };
+      let out;
+      if (mode === "total") {
+        out = await confirmTotalOnlyBill({
+          clientId, supplier: who, billNo, billDate, category, total: T.total, taxAmount: T.tax, taxType: tax.type, taxRegNo: tax.regNo,
+          decimals, payout, docId, user, displayName,
+        });
+      } else {
+        const rows = bill.rows.filter((r) => r.itemId && r.baseQty > 0).map((r) => {
+          const it = itemById.get(r.itemId) || {};
+          return { ...r, itemCode: r.itemCode || it.itemCode, itemName: r.itemName || it.itemName, baseUnit: r.baseUnit || it.baseUnit || "pcs" };
+        });
+        out = await confirmPurchaseBill({
+          clientId, supplier: who, billNo, billDate, taxType: tax.type, taxRegNo: tax.regNo,
+          lines: rows, decimals, po, payout, docId, user, displayName, shiftId: activeShift?.status === "OPEN" ? activeShift.id : "",
+        });
+      }
       try { localStorage.removeItem(draftKey(clientId, sourceId)); } catch { /* ignore */ }
-      await onConfirmed?.(out, { supplier, billNo });
+      // Paid now (no POS payout): the payment is a second step; the bill stays saved if it fails.
+      let payment = null;
+      let payError = "";
+      if (!payout && payMode !== "credit") {
+        try {
+          payment = await payBillNow({
+            clientId, supplier: who, amount: out.total, mode: payMode === "bank" ? "BANK" : "CASH",
+            bank: banks.find((b) => b.id === bankId) || null, shift: activeShift, billNo, user, displayName,
+          });
+        } catch (e) {
+          payError = e?.message || "Payment not saved.";
+        }
+      }
+      await onConfirmed?.(out, { supplier, billNo, payment, payError, closedMonth });
     } catch (e) {
       setErr(e?.message || "Not saved.");
     } finally {
@@ -171,7 +236,7 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
     }
   }
 
-  const due = payout ? numMoney(bill.total - paid) : bill.total;
+  const due = payout ? numMoney(T.total - paid) : T.total;
   const title = payout ? `from POS payout #${payout.no}` : po?.poNumber ? po.poNumber : docId ? "from a document" : "new";
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/70 p-3 sm:p-6">
@@ -211,6 +276,20 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
               </label>
             </div>
 
+            {!po ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-400">How much detail?</span>
+                <div className="inline-flex rounded-full border border-slate-700 bg-slate-900 p-0.5" role="radiogroup" aria-label="Bill detail">
+                  {[["total", "Total only"], ["items", "With items (updates stock)"]].map(([v, label]) => (
+                    <button key={v} type="button" role="radio" aria-checked={mode === v} onClick={() => setMode(v)}
+                      className={`rounded-full px-3 py-1 text-sm font-semibold ${mode === v ? "bg-slate-700 text-white" : "text-slate-400 hover:text-white"}`}>{label}</button>
+                  ))}
+                </div>
+                {mode === "items" && items.length === 0 ? <span className="text-xs text-amber-300">No stock items yet — add them with “+ New item”.</span> : null}
+              </div>
+            ) : null}
+
+            {mode === "items" ? (<>
             <div className="overflow-x-auto rounded-lg border border-slate-800">
               <table className="w-full min-w-[640px] text-sm">
                 <thead className="bg-slate-900/70 text-xs text-slate-400">
@@ -267,24 +346,45 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                 </div>
               </div>
             ) : null}
+            </>) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="text-xs text-slate-400">What is it for?
+                  <select className={field} value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Bill category">
+                    {BILL_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                  </select>
+                </label>
+                <label className="text-xs text-slate-400">Total on the bill
+                  <input className={num} inputMode="decimal" value={totalText} onChange={(e) => setTotalText(e.target.value)} placeholder={formatMoney(0, decimals)} aria-label="Bill total" />
+                </label>
+                {tax.type !== "NONE" ? (
+                  <label className="text-xs text-slate-400">{tax.type} inside the total
+                    <input className={num} inputMode="decimal" value={taxTouched ? taxText : (autoTax ? formatMoney(autoTax, decimals) : "")}
+                      onChange={(e) => { setTaxTouched(true); setTaxText(e.target.value); }} placeholder={`${tax.rate}% = auto`} aria-label="Tax inside the total" />
+                    {taxTouched ? <button type="button" className="mt-1 text-[11px] text-sky-300" onClick={() => { setTaxTouched(false); setTaxText(""); }}>Use {tax.rate}% again</button> : null}
+                  </label>
+                ) : <div className="text-xs text-slate-500 sm:self-end">No VAT / GST for this shop.</div>}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1 rounded-lg bg-slate-900/60 p-3 text-sm">
                 {tax.type !== "NONE" ? (
                   <>
-                    <div className="flex justify-between text-slate-300"><span>Without tax</span><span className="tabular-nums">{m(bill.taxable)}</span></div>
-                    <div className="flex justify-between text-slate-300"><span>{tax.type}{tax.type === "GST" && tax.gstSplit ? " (CGST + SGST)" : ""}</span><span className="tabular-nums">{m(bill.tax)}</span></div>
+                    <div className="flex justify-between text-slate-300"><span>Without tax</span><span className="tabular-nums">{m(T.taxable)}</span></div>
+                    <div className="flex justify-between text-slate-300"><span>{tax.type}{tax.type === "GST" && tax.gstSplit ? " (CGST + SGST)" : ""}</span><span className="tabular-nums">{m(T.tax)}</span></div>
                   </>
                 ) : null}
-                <div className="flex justify-between font-semibold text-slate-100"><span>Bill total</span><span className="tabular-nums">{m(bill.total)}</span></div>
+                <div className="flex justify-between font-semibold text-slate-100"><span>Bill total</span><span className="tabular-nums">{m(T.total)}</span></div>
+                {mode === "items" ? (<>
                 <label className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-400">Printed total on the bill (check)
                   <input className={`${num} w-32`} inputMode="decimal" value={printed} onChange={(e) => setPrinted(e.target.value)} placeholder="optional" />
                 </label>
                 {printedNum != null ? (
                   <div className={`text-xs ${printedOk ? "text-emerald-300" : "text-rose-300"}`}>
-                    {printedOk ? "✓ Matches the bill" : `Differs by ${m(Math.abs(printedNum - bill.total))} — check qty, rate or tax`}
+                    {printedOk ? "✓ Matches the bill" : `Differs by ${m(Math.abs(printedNum - T.total))} — check qty, rate or tax`}
                   </div>
                 ) : null}
+                </>) : null}
               </div>
               <div className="space-y-1 rounded-lg bg-slate-900/60 p-3 text-sm">
                 {payout ? (
@@ -301,17 +401,42 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                   </>
                 ) : (
                   <>
-                    <div className="flex justify-between font-semibold text-amber-300"><span>Due to supplier</span><span className="tabular-nums">{m(bill.total)}</span></div>
+                    <div className="text-xs text-slate-400">Payment</div>
+                    <div className="grid grid-cols-1 gap-1 sm:grid-cols-3" role="radiogroup" aria-label="Payment">
+                      {[["credit", "On credit"], ["bank", "Paid now · Bank"], ["cash", "Paid now · Cash"]].map(([v, label]) => (
+                        <button key={v} type="button" role="radio" aria-checked={payMode === v} onClick={() => setPayMode(v)}
+                          className={`rounded-lg border px-2 py-1.5 text-xs font-semibold ${payMode === v ? "border-blue-500 bg-blue-950/50 text-white" : "border-slate-700 text-slate-300 hover:bg-slate-800"}`}>{label}</button>
+                      ))}
+                    </div>
+                    {payMode === "bank" ? (
+                      banks.length ? (
+                        <select className={field} value={bankId} onChange={(e) => setBankId(e.target.value)} aria-label="Bank account">
+                          <option value="">Choose bank account…</option>
+                          {banks.map((b) => <option key={b.id} value={b.id}>{b.accountName || b.bankName || b.id}</option>)}
+                        </select>
+                      ) : <div className="text-xs text-amber-300">No bank account yet — add one in Bank Accounts, or choose On credit.</div>
+                    ) : null}
+                    {payMode === "cash" && activeShift?.status !== "OPEN" ? (
+                      <div className="text-xs text-amber-300">Cash comes from the office drawer: open a shift first, or choose Bank / On credit.</div>
+                    ) : null}
+                    <div className={`flex justify-between font-semibold ${payMode === "credit" ? "text-amber-300" : "text-emerald-300"}`}>
+                      <span>{payMode === "credit" ? "Due to supplier" : "Paid now"}</span><span className="tabular-nums">{m(T.total)}</span>
+                    </div>
                   </>
                 )}
               </div>
             </div>
 
+            {closedMonth ? (
+              <div className="rounded-lg border border-amber-800 bg-amber-950/40 px-3 py-2 text-sm text-amber-200">
+                {closedMonth} was already closed. After saving, press Redo on Month close so its stock value includes this bill.
+              </div>
+            ) : null}
             {err ? <div className="rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-sm text-red-200">{err}</div> : null}
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-800 pt-3">
               <button type="button" className="rounded-lg border border-slate-700 px-4 py-2 text-slate-200 hover:bg-slate-800" disabled={Boolean(busy)} onClick={saveDraft}>Save draft</button>
               <button type="button" className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-500 disabled:opacity-50" disabled={!valid || Boolean(busy)} onClick={() => void confirm()}>
-                {busy === "confirm" ? "Saving…" : `Confirm bill · ${m(bill.total)}`}
+                {busy === "confirm" ? "Saving…" : `Confirm bill · ${m(T.total)}`}
               </button>
             </div>
           </div>

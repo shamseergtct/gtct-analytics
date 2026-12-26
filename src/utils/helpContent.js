@@ -124,16 +124,25 @@ export const HELP_MODULES = [
   },
   {
     id: "purchases",
-    title: "Purchases & Expenses",
+    title: "Expenses",
     path: "/purchases",
-    summary: "Record purchases and operating expenses against the open shift.",
+    summary: "Record operating expenses (rent, utilities, wages…) against the open shift. Supplier bills go in Purchases.",
     sections: [
       {
         title: "Entry tips",
         items: [
           "Business date follows the active shift unless unlocked for edits.",
-          "Choose the correct entry type (purchase vs expense) and category.",
+          "Supplier bills (with or without items) are entered in Purchases, so supplier dues, VAT and stock stay right.",
           "Cash tender modes require an open shift.",
+        ],
+      },
+      {
+        title: "Purchases (supplier bills)",
+        items: [
+          "Purchases → Enter supplier bill: Total only (supplier, total, VAT, category) or With items (also updates stock).",
+          "Waiting for a bill lists sent / received purchase orders, bill photos and POS pay outs that still need their bill.",
+          "No shift is needed for a bill: the bill date decides the day. Paying cash now needs the open shift; bank or on credit does not.",
+          "A bill dated in a month already closed: press Redo on Month close afterwards.",
         ],
       },
     ],

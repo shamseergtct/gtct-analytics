@@ -22,6 +22,7 @@ import ExternalSales from "./pages/ExternalSales";
 import ShiftClose from "./pages/ShiftClose";
 import PurchaseExpenseEntry from "./pages/PurchaseExpenseEntry";
 import PurchaseOrders from "./pages/PurchaseOrders";
+import PurchaseBills from "./pages/PurchaseBills.jsx";
 import PaymentReceiptEntry from "./pages/PaymentReceiptEntry";
 import InternalTransferEntry from "./pages/InternalTransferEntry";
 import BankAccounts from "./pages/BankAccounts";
@@ -248,6 +249,14 @@ export default function App() {
           }
         />
         <Route
+          path="/purchase-bills"
+          element={
+            <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
+              <PurchaseBills />
+            </RoleRoute>
+          }
+        />
+        <Route
           path="/purchase-orders"
           element={
             <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
@@ -280,9 +289,7 @@ export default function App() {
           path="/inventory"
           element={
             <RoleRoute allow={["admin", "shop_admin", "super_admin"]}>
-              <RequireActiveShift>
                 <Inventory />
-              </RequireActiveShift>
             </RoleRoute>
           }
         />
