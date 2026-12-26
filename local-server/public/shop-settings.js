@@ -119,6 +119,11 @@ function collectForm() {
       compact: $("r-compact") ? $("r-compact").checked : true,
       footer: $("f-receipt-footer").value,
     },
+    customerCopy: {
+      color: document.querySelector('input[name="copy-color"]:checked')?.value || "#0f3d5e",
+      localTitle: $("f-copy-local-title")?.value || "",
+      localThanks: $("f-copy-local-thanks")?.value || "",
+    },
   };
 }
 
@@ -172,6 +177,15 @@ function fillForm(shop) {
   $("r-show-registration").checked = Boolean(r.showRegistration);
   $("r-show-logo").checked = r.showLogo !== false;
   $("f-receipt-footer").value = r.footer || "Thank you! Visit again.";
+  const cc = shop.customerCopy || {};
+  const color = cc.color || "#0f3d5e";
+  document.querySelectorAll('input[name="copy-color"]').forEach((el) => { el.checked = el.value === color; });
+  if (!document.querySelector('input[name="copy-color"]:checked')) {
+    const navy = document.querySelector('input[name="copy-color"][value="#0f3d5e"]');
+    if (navy) navy.checked = true;
+  }
+  if ($("f-copy-local-title")) $("f-copy-local-title").value = cc.localTitle || "";
+  if ($("f-copy-local-thanks")) $("f-copy-local-thanks").value = cc.localThanks || "";
 
   renderLogo(shop);
   syncTaxUi();

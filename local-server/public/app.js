@@ -13,7 +13,7 @@ import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLine
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
 import { initDatePicker } from "./datePicker.js?v=2";
 import { openDiscount, discountCentsFor } from "./discount.js?v=2";
-import { openSendBill } from "./billShare.js?v=2";
+import { openSendBill } from "./billShare.js?v=3";
 const DEFAULT_MODIFIERS = ["Less", "More", "No", "Extra"];
 const DEFAULT_TARGETS = ["Sugar", "Sauce", "Onion", "Salt", "Ice", "Cheese"];
 

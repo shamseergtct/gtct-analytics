@@ -62,9 +62,9 @@ function canvasBlob(canvas, type = "image/png", quality) {
 }
 
 /** A one-page PDF (80 mm wide) holding the receipt picture. */
-export async function receiptPdf(canvas) {
+export async function receiptPdf(canvas, widthMm = 80) {
   const jpeg = new Uint8Array(await (await canvasBlob(canvas, "image/jpeg", 0.92)).arrayBuffer());
-  const w = 226.77; // 80 mm in points
+  const w = Math.round(widthMm * 2.83465 * 100) / 100; // mm → points
   const h = Math.round((canvas.height / canvas.width) * w * 100) / 100;
   const enc = new TextEncoder();
   const parts = [];
@@ -126,8 +126,8 @@ function ensureDialog() {
     .bs-head h2{margin:0;font-size:18px}
     .bs-in label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600}
     .bs-in input{height:44px;border:1px solid #cbd5e1;border-radius:10px;padding:0 12px;font:inherit;font-size:16px}
-    .bs-pic{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:6px;max-height:300px;overflow:auto;display:flex;justify-content:center}
-    .bs-pic img{width:100%;max-width:320px;height:auto}
+    .bs-pic{background:#f1f5f9;border:1px solid #e2e8f0;border-radius:10px;padding:8px;max-height:360px;overflow:auto;display:flex;justify-content:center;align-items:flex-start}
+    .bs-pic img{width:100%;max-width:340px;height:auto;border-radius:8px;box-shadow:0 2px 8px rgba(15,23,42,.12)}
     .bs-actions{display:flex;gap:8px;flex-wrap:wrap}
     .bs-wa{background:#15803d!important;border-color:#15803d!important;color:#fff!important}
     .bs-steps{margin:0;padding-left:20px;font-size:13px;line-height:1.5}
@@ -169,7 +169,18 @@ export async function openSendBill(orderId, opts = {}) {
     return;
   }
   const bill = res.json;
-  const canvas = receiptCanvas(bill.text);
+  // Designed invoice picture; the plain receipt picture if anything goes wrong.
+  let canvas = null;
+  let designed = false;
+  if (bill.invoice) {
+    try {
+      canvas = await invoiceCanvas(bill.invoice);
+      designed = true;
+    } catch {
+      canvas = null;
+    }
+  }
+  if (!canvas) canvas = receiptCanvas(bill.text);
   const preview = canvas.toDataURL("image/png");
   const fileBase = `Bill-${String(bill.orderNumber || "order").replace(/[^A-Za-z0-9_-]/g, "")}`;
   d.innerHTML = `<div class="bs-in">
@@ -232,7 +243,7 @@ export async function openSendBill(orderId, opts = {}) {
 
   $('[data-bs="pdf"]').addEventListener("click", async () => {
     try {
-      download(await receiptPdf(canvas), `${fileBase}.pdf`);
+      download(await receiptPdf(canvas, designed ? 105 : 80), `${fileBase}.pdf`);
       say("PDF saved (Downloads). Attach it in WhatsApp (📎) and Send.");
     } catch {
       say("Could not make the PDF.", true);
@@ -247,4 +258,327 @@ export async function openSendBill(orderId, opts = {}) {
     openWhatsApp(digits, msg);
     say("WhatsApp opened with the bill as text. Press Send there.", false, waWebUrl(digits, msg));
   });
+}
+
+/* ---------- Designed customer copy (picture / PDF) ---------- */
+
+const SANS = '"Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", Arial, sans-serif';
+
+function mixWhite(hex, amount) {
+  const n = parseInt(String(hex).slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const m = (c) => Math.round(c + (255 - c) * amount);
+  return `rgb(${m(r)}, ${m(g)}, ${m(b)})`;
+}
+
+function loadImage(url, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    if (!url) return resolve(null);
+    const img = new Image();
+    const done = (ok) => { clearTimeout(t); resolve(ok ? img : null); };
+    const t = setTimeout(() => done(false), timeoutMs);
+    img.onload = () => done(img.naturalWidth > 0);
+    img.onerror = () => done(false);
+    img.src = url;
+  });
+}
+
+function wrapText(ctx, text, maxWidth) {
+  const out = [];
+  for (const para of String(text || "").split(/\r?\n/)) {
+    const words = para.split(/\s+/).filter(Boolean);
+    let line = "";
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width <= maxWidth || !line) {
+        line = test;
+        // A single word wider than the line: cut it.
+        while (ctx.measureText(line).width > maxWidth && line.length > 1) {
+          let cut = line.length - 1;
+          while (cut > 1 && ctx.measureText(line.slice(0, cut)).width > maxWidth) cut -= 1;
+          out.push(line.slice(0, cut));
+          line = line.slice(cut);
+        }
+      } else {
+        out.push(line);
+        line = w;
+      }
+    }
+    if (line) out.push(line);
+  }
+  return out;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+const STATUS_COLORS = {
+  paid: { bg: "#ecfdf3", border: "#bbf7d0", ink: "#15803d" },
+  due: { bg: "#fff7ed", border: "#fed7aa", ink: "#b45309" },
+  credit: { bg: "#eff6ff", border: "#bfdbfe", ink: "#1d4ed8" },
+};
+
+/** Lays out (draw=false: only measures) the invoice; returns the height used. */
+function paintInvoice(ctx, inv, logo, W, draw) {
+  const brand = inv.color || "#0f3d5e";
+  const soft = mixWhite(brand, 0.9);
+  const ink = "#1f2933";
+  const muted = "#6b7785";
+  const P = 28;
+  const inner = W - P * 2;
+  let y = 0;
+  const font = (px, weight = 400) => { ctx.font = `${weight} ${px}px ${SANS}`; };
+  const text = (str, x, yy, { color = ink, align = "left" } = {}) => {
+    if (!draw) return;
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.fillText(str, x, yy);
+  };
+  ctx.textBaseline = "top";
+  ctx.direction = "ltr";
+
+  /* Header band */
+  const headTop = y;
+  y += 24;
+  const logoSize = logo ? 60 : 0;
+  font(23, 700);
+  const nameX = P + (logo ? logoSize + 14 : 0);
+  const nameLines = wrapText(ctx, inv.shop.name || "", inner - (logo ? logoSize + 14 : 0));
+  font(13);
+  const legalLines = inv.shop.legalName ? wrapText(ctx, inv.shop.legalName, inner - (logo ? logoSize + 14 : 0)) : [];
+  const nameBlockH = nameLines.length * 29 + legalLines.length * 18;
+  const topRowH = Math.max(logoSize, nameBlockH);
+  const nameY = y + (topRowH - nameBlockH) / 2;
+  const subStart = y + topRowH + 14;
+  // Sub row: address/contact (left) and title/registrations (right).
+  const rightW = Math.min(240, inner * 0.46);
+  const leftW = inner - rightW - 16;
+  font(13);
+  const leftLines = [
+    ...(inv.shop.address ? wrapText(ctx, inv.shop.address, leftW) : []),
+    ...(inv.shop.contact ? wrapText(ctx, inv.shop.contact, leftW) : []),
+  ];
+  const rightRows = [{ t: inv.shop.title, f: [13, 700] }];
+  if (inv.shop.localTitle) rightRows.push({ t: inv.shop.localTitle, f: [14, 600] });
+  for (const r of inv.shop.regs || []) rightRows.push({ t: r, f: [13, 400] });
+  const subH = Math.max(leftLines.length * 19, rightRows.length * 19);
+  const headH = (subStart - headTop) + 12 + subH + 20;
+  if (draw) {
+    ctx.fillStyle = brand;
+    ctx.fillRect(0, headTop, W, headH);
+    if (logo) {
+      ctx.save();
+      roundRect(ctx, P, y + (topRowH - logoSize) / 2, logoSize, logoSize, 12);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.clip();
+      const s = Math.min((logoSize - 8) / logo.naturalWidth, (logoSize - 8) / logo.naturalHeight);
+      const lw = logo.naturalWidth * s, lh = logo.naturalHeight * s;
+      ctx.drawImage(logo, P + (logoSize - lw) / 2, y + (topRowH - logoSize) / 2 + (logoSize - lh) / 2, lw, lh);
+      ctx.restore();
+    }
+  }
+  font(23, 700);
+  nameLines.forEach((l, i) => text(l, nameX, nameY + i * 29, { color: "#ffffff" }));
+  font(13);
+  legalLines.forEach((l, i) => text(l, nameX, nameY + nameLines.length * 29 + i * 18, { color: "rgba(255,255,255,0.85)" }));
+  if (draw) {
+    ctx.fillStyle = "rgba(255,255,255,0.2)";
+    ctx.fillRect(P, subStart, inner, 1);
+  }
+  font(13);
+  leftLines.forEach((l, i) => text(l, P, subStart + 12 + i * 19, { color: "rgba(255,255,255,0.88)" }));
+  rightRows.forEach((r, i) => {
+    font(r.f[0], r.f[1]);
+    text(r.t, W - P, subStart + 12 + i * 19, { color: i === 0 ? "#ffffff" : "rgba(255,255,255,0.88)", align: "right" });
+  });
+  y = headTop + headH;
+
+  /* Bill details (2 columns) */
+  const metaTop = y;
+  const colW = (inner - 18) / 2;
+  const cells = inv.meta || [];
+  const rowHs = [];
+  for (let i = 0; i < cells.length; i += 2) {
+    let h = 0;
+    for (const c of cells.slice(i, i + 2)) {
+      font(15, 700);
+      const tokenW = c.token ? (font(14, 700), ctx.measureText(`Token ${c.token}`).width + 16 + 8) : 0;
+      font(15, 700);
+      const lines = wrapText(ctx, c.value || "—", colW - tokenW);
+      h = Math.max(h, 16 + lines.length * 21);
+    }
+    rowHs.push(h);
+  }
+  const metaH = 16 + rowHs.reduce((a, b) => a + b + 10, 0) + 6;
+  if (draw) {
+    ctx.fillStyle = soft;
+    ctx.fillRect(0, metaTop, W, metaH);
+    ctx.fillStyle = "#e3e8ee";
+    ctx.fillRect(0, metaTop + metaH - 1, W, 1);
+  }
+  let my = metaTop + 16;
+  for (let i = 0, r = 0; i < cells.length; i += 2, r += 1) {
+    cells.slice(i, i + 2).forEach((c, k) => {
+      const x = P + k * (colW + 18);
+      font(11, 600);
+      text(String(c.label || "").toUpperCase(), x, my, { color: muted });
+      let vx = x;
+      if (c.token) {
+        font(14, 700);
+        const tw = ctx.measureText(`Token ${c.token}`).width + 16;
+        if (draw) {
+          roundRect(ctx, x, my + 15, tw, 22, 6);
+          ctx.fillStyle = brand;
+          ctx.fill();
+        }
+        text(`Token ${c.token}`, x + 8, my + 18, { color: "#ffffff" });
+        vx = x + tw + 8;
+      }
+      font(15, 700);
+      wrapText(ctx, c.value || (c.token ? "" : "—"), colW - (vx - x)).forEach((l, j) => text(l, vx, my + 17 + j * 21));
+    });
+    my += rowHs[r] + 10;
+  }
+  y = metaTop + metaH;
+
+  /* Order note */
+  if (inv.note) {
+    y += 14;
+    font(13);
+    for (const l of wrapText(ctx, `Note: ${inv.note}`, inner)) { text(l, P, y, { color: muted }); y += 18; }
+  }
+
+  /* Items */
+  y += 8;
+  let lastCat = null;
+  const qtyW = 40;
+  for (const it of inv.items || []) {
+    if (it.category && it.category !== lastCat) {
+      y += 12;
+      font(12, 700);
+      text(it.category.toUpperCase(), P, y, { color: brand });
+      y += 20;
+      lastCat = it.category;
+    }
+    font(15, 700);
+    const amountW = ctx.measureText(it.amount || "").width;
+    const nameW = inner - qtyW - amountW - 14;
+    const nl = wrapText(ctx, it.name, nameW);
+    font(13);
+    const dl = it.details ? wrapText(ctx, it.details, nameW) : [];
+    const rowTop = y + 8;
+    font(15);
+    text(`${it.qty} ×`, P, rowTop, { color: muted });
+    font(15, 600);
+    nl.forEach((l, i) => text(l, P + qtyW, rowTop + i * 21));
+    font(15, 700);
+    text(it.amount || "", W - P, rowTop, { align: "right" });
+    font(13);
+    dl.forEach((l, i) => text(l, P + qtyW, rowTop + nl.length * 21 + 1 + i * 18, { color: muted }));
+    y = rowTop + nl.length * 21 + dl.length * 18 + 9;
+    if (draw) {
+      ctx.strokeStyle = "#e3e8ee";
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(P, y + 0.5);
+      ctx.lineTo(W - P, y + 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  /* Sums */
+  y += 10;
+  font(14);
+  for (const s of inv.sums || []) {
+    const valueW = ctx.measureText(s.value).width;
+    const ll = wrapText(ctx, s.label, inner - valueW - 16);
+    ll.forEach((l, i) => text(l, P, y + 4 + i * 20, { color: muted }));
+    text(s.value, W - P, y + 4, { color: muted, align: "right" });
+    y += 4 + ll.length * 20 + 4;
+  }
+
+  /* TOTAL bar */
+  y += 10;
+  const totalH = 64;
+  if (draw) {
+    roundRect(ctx, P, y, inner, totalH, 14);
+    ctx.fillStyle = brand;
+    ctx.fill();
+  }
+  font(14, 700);
+  text("TOTAL", P + 18, y + 25, { color: "rgba(255,255,255,0.92)" });
+  font(30, 700);
+  text(inv.total || "", W - P - 18, y + 16, { color: "#ffffff", align: "right" });
+  y += totalH;
+
+  /* Payment status */
+  if (inv.status) {
+    y += 12;
+    const sc = STATUS_COLORS[inv.status.kind] || STATUS_COLORS.due;
+    const h = 46;
+    if (draw) {
+      roundRect(ctx, P, y, inner, h, 10);
+      ctx.fillStyle = sc.bg;
+      ctx.fill();
+      ctx.strokeStyle = sc.border;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    font(15, 700);
+    text(inv.status.label, P + 16, y + 14, { color: sc.ink });
+    if (inv.status.detail) {
+      font(13, 600);
+      text(inv.status.detail, W - P - 16, y + 16, { color: sc.ink, align: "right" });
+    }
+    y += h;
+  }
+  for (const m of inv.marks || []) {
+    y += 10;
+    font(12, 700);
+    text(`*** ${m.toUpperCase()} ***`, W / 2, y, { color: muted, align: "center" });
+    y += 16;
+  }
+
+  /* Footer */
+  y += 20;
+  if (inv.footer) {
+    font(15, 700);
+    for (const l of wrapText(ctx, inv.footer, inner)) { text(l, W / 2, y, { align: "center" }); y += 21; }
+  }
+  if (inv.localThanks) {
+    font(15, 500);
+    for (const l of wrapText(ctx, inv.localThanks, inner)) { text(l, W / 2, y, { color: muted, align: "center" }); y += 22; }
+  }
+  if (inv.ref) {
+    y += 6;
+    font(12);
+    text(inv.ref, W / 2, y, { color: muted, align: "center" });
+    y += 16;
+  }
+  return y + 22;
+}
+
+/** The designed invoice picture (white background, 600 px wide at 2× for sharp phones). */
+export async function invoiceCanvas(inv, { width = 600, scale = 2 } = {}) {
+  const logo = await loadImage(inv.logoUrl);
+  const measure = document.createElement("canvas").getContext("2d");
+  const height = Math.ceil(paintInvoice(measure, inv, logo, width, false));
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  paintInvoice(ctx, inv, logo, width, true);
+  return canvas;
 }

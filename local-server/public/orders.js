@@ -1,11 +1,11 @@
 import { askPrint } from "./printAsk.js?v=2";
 import { createMoneyFormatter } from "/money.js";
 import { registerPwa } from "./pwa.js";
-import { renderBoard } from "./orderBoard.js?v=sb3";
+import { renderBoard } from "./orderBoard.js?v=sb4";
 import { openPaymentEdit } from "./paymentEdit.js?v=mu2";
 import { openQuickAdd } from "./quickAdd.js?v=pr1";
 import { openDiscount } from "./discount.js?v=2";
-import { openSendBill } from "./billShare.js?v=2";
+import { openSendBill } from "./billShare.js?v=3";
 registerPwa();
 
 const VIEW_KEY = "gtct.orders.view";

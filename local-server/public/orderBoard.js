@@ -14,7 +14,7 @@ import { openCallback } from "./callback.js?v=2";
 import { openDeliveredPayment } from "./deliveredPay.js?v=2";
 import { openCreditReceipt } from "./creditReceipt.js?v=pr1";
 import { openVoidBill, canVoidOrder } from "./voidBill.js?v=1";
-import { openSendBill } from "./billShare.js?v=2";
+import { openSendBill } from "./billShare.js?v=3";
 
 /** Pending delivery older than this (minutes) shows red "late" age. */
 export const DELIVERY_LATE_AFTER_MINUTES = 30;

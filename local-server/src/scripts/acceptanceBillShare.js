@@ -100,6 +100,37 @@ async function main() {
     check(/PAID/.test(b.json.text), "paid-receipt-says-paid");
     check(b.json.whatsapp === "", "no-phone-no-whatsapp");
 
+    // Designed customer copy: same total as the receipt, navy by default, nothing local unless set.
+    const inv = a.json.invoice;
+    check(inv && inv.total === a.json.totalFormatted && a.json.text.includes(inv.total), "invoice-total-matches-receipt");
+    check(inv.color === "#0f3d5e" && inv.shop.localTitle === "" && inv.localThanks === "", "default-navy-no-local-lines");
+    check(inv.items.length === 1 && inv.items[0].qty === 2 && /Chicken Burger/i.test(inv.items[0].name), "invoice-items");
+    check(inv.status.kind === "due" && b.json.invoice.status.kind === "paid" && /Cash/.test(b.json.invoice.status.detail), "invoice-status-paid-or-due");
+    check(inv.logoUrl === "", "no-logo-when-none-uploaded");
+    // Settings: colour + local lines (any language), saved by admin only.
+    const bad = await httpJson(PORT, "PUT", "/v1/shop-settings", admin, { customerCopy: { color: "red" } });
+    check(bad.status === 400, "bad-colour-refused");
+    const put = await httpJson(PORT, "PUT", "/v1/shop-settings", admin, {
+      customerCopy: { color: "#7A1F2B", localTitle: "ടാക്സ് ഇൻവോയ്സ്", localThanks: "നന്ദി\nvisit" },
+    });
+    check(put.status === 200 && put.json.shop?.customerCopy?.color === "#7a1f2b", "copy-settings-saved");
+    check((await httpJson(PORT, "PUT", "/v1/shop-settings", device, { customerCopy: { color: "#14532d" } })).status === 403, "cashier-cannot-change-copy");
+    const c2 = (await share(paid.order_id)).json.invoice;
+    check(c2.color === "#7a1f2b" && c2.shop.localTitle === "ടാക്സ് ഇൻവോയ്സ്" && c2.localThanks === "നന്ദി visit", "bill-uses-copy-settings");
+    const other = await httpJson(PORT, "PUT", "/v1/shop-settings", admin, { receipt: { footer: "Come again" } });
+    check(other.status === 200 && other.json.shop.customerCopy.color === "#7a1f2b", "other-saves-keep-copy-settings");
+
+    // VAT shop (included and added): VAT line and total match the printed receipt.
+    for (const mode of ["inclusive", "exclusive"]) {
+      const t = await httpJson(PORT, "PUT", "/v1/shop-settings", admin, { taxEnabled: true, taxName: "VAT", taxRatePercent: "10", taxMode: mode, taxRegistrationNumber: "220016728600002" });
+      check(t.status === 200 && t.json.shop.taxEnabled, `vat-${mode}-on`);
+      const o = await createOrder(`share-vat-${mode}`, [{ itemId: "item_chicken_burger", quantity: 1 }, { itemId: "item_orange_juice", quantity: 2 }]);
+      const r = (await share(o.order_id)).json;
+      const vat = r.invoice.sums.find((x) => /^VAT 10%/.test(x.label));
+      check(r.invoice.shop.title === "TAX INVOICE" && r.invoice.shop.regs.some((x) => x.includes("220016728600002")), `vat-${mode}-title-and-number`);
+      check(vat && r.text.includes(vat.value) && r.text.includes(r.invoice.total) && Number(o.tax_cents) > 0, `vat-${mode}-matches-receipt`);
+    }
+
     check((await share("no-such-order")).status === 404, "unknown-order-404");
     db.prepare("UPDATE orders SET status = 'VOID' WHERE order_id = ?").run(unpaid.order_id);
     const v = await share(unpaid.order_id);

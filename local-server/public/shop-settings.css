@@ -371,3 +371,13 @@
 .tz-pc-btn { margin-top: 6px; align-self: flex-start; }
 .tz-warn { display: block; margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: #fff4e5; color: #8a4b00; font-weight: 600; line-height: 1.35; }
 .tz-warn[hidden], .reports-tz-warn[hidden] { display: none !important; }
+
+/* Customer copy (Send bill picture) */
+.ss-copy-card { margin-top: 16px; }
+.ss-swatches { border: 0; padding: 0; margin: 0 0 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ss-swatches legend { font-weight: 600; font-size: 14px; margin-bottom: 8px; padding: 0; }
+.ss-swatches label { position: relative; cursor: pointer; }
+.ss-swatches input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.ss-swatches span { display: block; width: 40px; height: 40px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px #cbd5e1; }
+.ss-swatches input:checked + span { box-shadow: 0 0 0 3px #1f2933; }
+.ss-swatches input:focus-visible + span { outline: 3px solid #2563eb; outline-offset: 3px; }

@@ -7,6 +7,8 @@ import { getDb } from "../db/db.js";
 import { rebuildCashierPayload, applyCashierCategories } from "./printQueue.js";
 import { readAllocationSummary } from "./paymentAllocations.js";
 import { renderTicketText } from "../print/ticketFormat.js";
+import { buildInvoiceModel } from "../print/invoiceModel.js";
+import { getShopSettings } from "./shopSettings.js";
 
 function fail(status, message, code) {
   return Object.assign(new Error(message), { status, code });
@@ -57,6 +59,35 @@ export function buildBillShare(shopId, orderId) {
     lines.splice(at >= 0 ? at + 1 : lines.length, 0, `${pad}${label}`);
     text = lines.join("\n");
   }
+  // Designed customer copy (picture / PDF): same payload, laid out as an invoice.
+  const money3 = (c) => `${cur ? `${cur} ` : ""}${money(c, decimals)}`;
+  let settings = null;
+  try { settings = getShopSettings(shopId); } catch { settings = null; }
+  const paidParts = paymentSummary
+    ? [
+        Number(paymentSummary.cashCents) > 0 ? `Cash ${money(paymentSummary.cashCents, decimals)}` : "",
+        Number(paymentSummary.bankCents) > 0 ? `Bank ${money(paymentSummary.bankCents, decimals)}` : "",
+        Number(paymentSummary.advanceCents) > 0 ? `Advance ${money(paymentSummary.advanceCents, decimals)}` : "",
+        Number(paymentSummary.creditCents) > 0 ? `Credit ${money(paymentSummary.creditCents, decimals)}` : "",
+      ].filter(Boolean)
+    : [];
+  let status;
+  if (settled && Number(pay.paidCents || 0) <= 0 && Number(pay.creditCents || 0) > 0) {
+    status = { kind: "credit", label: "ON CREDIT", detail: paidParts.join(" · ") };
+  } else if (settled) {
+    status = { kind: "paid", label: "✓ PAID", detail: paidParts.join(" · ") };
+  } else if (due > 0 && Number(pay.paidCents || 0) > 0) {
+    status = { kind: "due", label: "AMOUNT DUE", detail: `${money3(due)} (paid ${money(pay.paidCents, decimals)})` };
+  } else {
+    status = { kind: "due", label: "AMOUNT DUE", detail: money3(due > 0 ? due : total) };
+  }
+  const showLogo = settings ? settings.receipt?.showLogo !== false : false;
+  const invoice = buildInvoiceModel(payload, {
+    status,
+    copy: settings?.customerCopy || {},
+    logoUrl: showLogo && settings?.logoUrl ? settings.logoUrl : "",
+  });
+
   const phone = String(order.customer_phone || order.address_phone || "").trim();
   return {
     orderId,
@@ -68,5 +99,6 @@ export function buildBillShare(shopId, orderId) {
     totalFormatted: `${cur ? `${cur} ` : ""}${money(total, decimals)}`,
     caption: `Invoice ${order.order_number} · ${cur ? `${cur} ` : ""}${money(total, decimals)} · Thank you!`,
     text,
+    invoice,
   };
 }

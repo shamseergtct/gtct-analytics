@@ -9,7 +9,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="stylesheet" href="/styles.css?v=bl3" />
     <link rel="stylesheet" href="/menu-setup.css?v=sw3" />
-    <link rel="stylesheet" href="/shop-settings.css?v=tz1" />
+    <link rel="stylesheet" href="/shop-settings.css?v=cc1" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
   </head>
   <body class="menu-setup-page shop-settings-page">
@@ -433,6 +433,29 @@
                   <pre id="receipt-preview" class="receipt-preview">Loading…</pre>
                 </div>
               </div>
+              <div class="ms-card ss-card ss-copy-card">
+                <h2>Customer copy (WhatsApp / PDF)</h2>
+                <p class="muted helper">The bill picture sent to customers with "Send bill". Printer receipts do not change. The logo shows only when a shop logo is uploaded and "Show shop logo" is ticked.</p>
+                <div class="ss-fields">
+                  <fieldset class="ss-swatches">
+                    <legend>Invoice colour</legend>
+                    <label title="Navy"><input type="radio" name="copy-color" value="#0f3d5e" /><span style="background:#0f3d5e"></span></label>
+                    <label title="Maroon"><input type="radio" name="copy-color" value="#7a1f2b" /><span style="background:#7a1f2b"></span></label>
+                    <label title="Green"><input type="radio" name="copy-color" value="#14532d" /><span style="background:#14532d"></span></label>
+                    <label title="Charcoal"><input type="radio" name="copy-color" value="#1f2933" /><span style="background:#1f2933"></span></label>
+                    <label title="Burnt orange"><input type="radio" name="copy-color" value="#9a3412" /><span style="background:#9a3412"></span></label>
+                  </fieldset>
+                  <label class="field">
+                    <span>Invoice title in local language <span class="opt">(optional)</span></span>
+                    <input id="f-copy-local-title" type="text" maxlength="80" dir="auto" placeholder="Any language, e.g. فاتورة ضريبية — leave empty if not needed" />
+                  </label>
+                  <label class="field">
+                    <span>Thank-you line in local language <span class="opt">(optional)</span></span>
+                    <input id="f-copy-local-thanks" type="text" maxlength="80" dir="auto" placeholder="Any language, e.g. شكراً لزيارتكم — leave empty if not needed" />
+                  </label>
+                  <p class="muted helper">The English thank-you line is the "Receipt footer message" above.</p>
+                </div>
+              </div>
             </section>
 
             <div class="ss-save-bar">
@@ -611,12 +634,12 @@
         </form>
       </dialog>
     </div>
-    <script type="module" src="/shop-settings.js?v=cb1"></script>
+    <script type="module" src="/shop-settings.js?v=cc1"></script>
     <script type="module" src="/invoiceNumber.js?v=3"></script>
     <script type="module" src="/reportsPinSettings.js?v=1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
-    <script defer src="/top-tools.js?v=fm6"></script>
+    <script defer src="/top-tools.js?v=fm7"></script>
       <script src="/rememberLogin.js?v=1" defer></script>
   </body>
 </html>

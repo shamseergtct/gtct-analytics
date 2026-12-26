@@ -104,6 +104,12 @@ function mapRow(row) {
       compact: flag(row, "receipt_compact", 1),
       footer: row.receipt_footer ?? "Thank you! Visit again.",
     },
+    // Customer copy (WhatsApp picture / PDF): colour + optional local-language lines (any language).
+    customerCopy: {
+      color: /^#[0-9a-f]{6}$/i.test(String(row.receipt_copy_color || "")) ? String(row.receipt_copy_color).toLowerCase() : "#0f3d5e",
+      localTitle: row.receipt_local_title || "",
+      localThanks: row.receipt_local_thanks || "",
+    },
 
     instructionModifiers: parseJsonArray(row.instruction_modifiers_json, [
       "Less",
@@ -494,6 +500,19 @@ export function updateShopSettings(shopId, input = {}, { role = "admin" } = {}) 
     ts,
     shopId
   );
+
+  if (input.customerCopy && typeof input.customerCopy === "object") {
+    const cc = input.customerCopy;
+    const prev = existing.customerCopy || {};
+    const color = cc.color != null ? String(cc.color).trim().toLowerCase() : prev.color || "#0f3d5e";
+    if (!/^#[0-9a-f]{6}$/.test(color)) {
+      throw Object.assign(new Error("Invoice colour must look like #0f3d5e"), { status: 400 });
+    }
+    const line = (v, old) => (v != null ? String(v).replace(/[\r\n\t]+/g, " ").trim().slice(0, 80) : old || "");
+    db.prepare(
+      `UPDATE shop_settings SET receipt_copy_color = ?, receipt_local_title = ?, receipt_local_thanks = ?, updated_at = ? WHERE shop_id = ?`
+    ).run(color, line(cc.localTitle, prev.localTitle), line(cc.localThanks, prev.localThanks), ts, shopId);
+  }
 
   if (Object.prototype.hasOwnProperty.call(input, "phoneCountryCode")) {
     const code = String(input.phoneCountryCode ?? "").replace(/[\s+]/g, "").replace(/^00/, "");
