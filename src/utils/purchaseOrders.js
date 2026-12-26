@@ -104,6 +104,16 @@ export function formatPoQtyBits(row = {}, { qtyKey = "qty", subKey = "subUnitQty
   return bits.length ? bits.join(", ") : "0";
 }
 
+/** Key for a new (not in inventory) PO line: "paper cups 12oz" → "paper-cups-12oz". */
+export function newItemSlug(name) {
+  return String(name || "item").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "item";
+}
+
+/** A PO line for an item that is not in inventory yet. */
+export function isNewItemLine(row) {
+  return Boolean(row) && !row.itemId && (row.newItem === true || String(row.newKey || "").startsWith("new:"));
+}
+
 export function normalizePoLine(raw = {}) {
   const qty = numMoney(raw.qty);
   const subUnitQty = Math.max(0, numMoney(raw.subUnitQty));
@@ -111,8 +121,12 @@ export function normalizePoLine(raw = {}) {
   const purchaseUnit = String(raw.purchaseUnit || "").trim();
   const baseUnit = String(raw.baseUnit || "").trim();
   const subQty = Math.max(0, numMoney(raw.subQty));
+  // A line for an item not in inventory yet ("new:<slug>" on screen): saved with no itemId and
+  // newItem: true, so stock code never touches it; the bill creates or matches the item later.
+  const rawId = String(raw.itemId || "").trim();
+  const isNew = rawId.startsWith("new:") || (raw.newItem === true && !rawId);
   const line = {
-    itemId: String(raw.itemId || "").trim(),
+    itemId: isNew ? "" : rawId,
     itemCode: String(raw.itemCode || "").trim(),
     itemName: String(raw.itemName || "").trim(),
     qty,
@@ -124,6 +138,10 @@ export function normalizePoLine(raw = {}) {
     subQty,
     notes: String(raw.notes || "").trim().slice(0, 200),
   };
+  if (isNew) {
+    line.newItem = true;
+    line.newKey = rawId.startsWith("new:") ? rawId : String(raw.newKey || `new:${newItemSlug(line.itemName)}`);
+  }
   const receivedQty = Math.max(0, numMoney(raw.receivedQty));
   const receivedSubUnitQty = Math.max(0, numMoney(raw.receivedSubUnitQty));
   const hasReceived =
@@ -162,7 +180,7 @@ export function validatePurchaseOrderPayload({
   const vName = String(vendorName || "").trim();
   const cleanLines = (Array.isArray(lines) ? lines : [])
     .map(normalizePoLine)
-    .filter((row) => row.itemId && (row.qty > 0 || row.subUnitQty > 0));
+    .filter((row) => (row.itemId || (row.newItem && row.itemName)) && (row.qty > 0 || row.subUnitQty > 0));
 
   if (!shop) throw new Error("Select an active shop first.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -566,6 +584,11 @@ export async function receivePurchaseOrderToStock({
         : tag.slice(0, 500);
     }
 
+    // Lines for items not in inventory are not received into stock: keep them on the order
+    // so the bill can create / match them later.
+    const keepNew = (Array.isArray(po.lines) ? po.lines : []).filter((row) => isNewItemLine(row));
+    if (keepNew.length) nextLines = [...nextLines, ...keepNew];
+
     const patch = {
       lines: nextLines,
       lineCount: nextLines.length,
@@ -577,7 +600,7 @@ export async function receivePurchaseOrderToStock({
       pendingReceiveCount:
         nextStatus === PO_STATUS.PARTIALLY_RECEIVED
           ? nextLines.filter(
-              (row) => numMoney(row.qty) > 0 || numMoney(row.subUnitQty) > 0
+              (row) => row.itemId && (numMoney(row.qty) > 0 || numMoney(row.subUnitQty) > 0)
             ).length
           : 0,
       updatedBy: uid,

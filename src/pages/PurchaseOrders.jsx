@@ -56,6 +56,7 @@ import {
   receivePurchaseOrderToStock,
   subscribePurchaseOrders,
   updatePurchaseOrder,
+  newItemSlug,
 } from "../utils/purchaseOrders.js";
 import {
   downloadPurchaseOrderExcel,
@@ -155,6 +156,10 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [highlightItemId, setHighlightItemId] = useState("");
+  // Requirement search, "This PO" add bar, and open POs (any date) to show where an item is already ordered.
+  const [reqQuery, setReqQuery] = useState("");
+  const [addQuery, setAddQuery] = useState("");
+  const [openPos, setOpenPos] = useState([]);
   const [receiveOrder, setReceiveOrder] = useState(null);
   // Supplier's bill for an order (items, VAT, credit purchase) — see PurchaseBillModal.
   const [billOrder, setBillOrder] = useState(null);
@@ -226,6 +231,22 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
         setVendors(rows);
       },
       () => setVendors([])
+    );
+  }, [clientId]);
+
+  useEffect(() => {
+    if (!clientId) {
+      setOpenPos([]);
+      return undefined;
+    }
+    return onSnapshot(
+      query(
+        collection(db, "purchase_orders"),
+        where("clientId", "==", clientId),
+        where("status", "in", [PO_STATUS.DRAFT, PO_STATUS.SENT, PO_STATUS.PARTIALLY_RECEIVED])
+      ),
+      (snap) => setOpenPos(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      () => setOpenPos([])
     );
   }, [clientId]);
 
@@ -319,13 +340,31 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
     [items]
   );
 
+  // Item (or new-item key) → other open POs it is already on (not the one being edited).
+  const otherPoByKey = useMemo(() => {
+    const map = new Map();
+    for (const po of openPos) {
+      if (form.id && po.id === form.id) continue;
+      for (const row of Array.isArray(po.lines) ? po.lines : []) {
+        const key = row.itemId || row.newKey || "";
+        if (!key) continue;
+        const list = map.get(key) || [];
+        if (!list.some((x) => x.id === po.id)) list.push({ id: po.id, poNumber: po.poNumber || "", vendorName: po.vendorName || "", status: po.status || "" });
+        map.set(key, list);
+      }
+    }
+    return map;
+  }, [openPos, form.id]);
+  const thisPoKeys = useMemo(() => new Set(form.lines.map((row) => row.itemId)), [form.lines]);
+  const onAnyPo = (key) => thisPoKeys.has(key) || otherPoByKey.has(key);
+
   const filteredItems = useMemo(() => {
     const q = itemQuery.trim().toLowerCase();
     const selected = new Set(form.lines.map((row) => row.itemId));
+    const onPo = (id) => selected.has(id) || otherPoByKey.has(id);
     const status = String(itemStatusFilter || "all").toUpperCase();
 
     return items
-      .filter((item) => !selected.has(item.id))
       .filter((item) => itemMatchesSubCategory(item, itemSubCategoryFilter))
       .filter((item) => {
         if (!q) return true;
@@ -341,10 +380,13 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
         );
         return resolved.status === status;
       })
+      // Already on a PO: stays in the list (for more quotes), at the bottom.
       .sort((a, b) =>
+        Number(onPo(a.id)) - Number(onPo(b.id)) ||
         String(a.itemName || "").localeCompare(String(b.itemName || ""))
       );
   }, [
+    otherPoByKey,
     items,
     itemQuery,
     form.lines,
@@ -510,10 +552,12 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
       });
     }
 
+    const onPo = (id) => selected.has(id) || otherPoByKey.has(id);
     return rows.sort((a, b) =>
+      Number(onPo(a.itemId)) - Number(onPo(b.itemId)) ||
       String(a.itemName || "").localeCompare(String(b.itemName || ""))
     );
-  }, [reviewLines, form.lines, itemById, items]);
+  }, [reviewLines, form.lines, itemById, items, otherPoByKey]);
 
   // Staff counted more than the system at the daily check: the office decides (stock is never raised by a count).
   const countAbove = useMemo(
@@ -595,6 +639,42 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
     clearUrgentNotice(item.id);
     setItemQuery("");
     setMessage(`Added ${item.itemName || item.itemCode || "item"} to PO.`);
+  }
+
+  /** An item that is not in inventory: goes on the PO by name; the bill creates or matches it later. */
+  function addNewItemLine(name) {
+    const itemName = String(name || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (!itemName) return;
+    const key = `new:${newItemSlug(itemName)}`;
+    let added = true;
+    setForm((prev) => {
+      if (prev.lines.some((row) => row.itemId === key)) { added = false; return prev; }
+      return {
+        ...prev,
+        lines: [...prev.lines, {
+          itemId: key, newItem: true, itemCode: "", itemName, qty: "", subUnitQty: "", unitRate: 0,
+          unit: "", purchaseUnit: "", baseUnit: "", subQty: 0, notes: "",
+        }],
+      };
+    });
+    setAddQuery("");
+    setMessage(added ? `Added “${itemName}” as a new item (not in inventory). Enter qty and rate.` : `“${itemName}” is already on this PO.`);
+  }
+
+  /** Chips: this PO (blue) and other open POs (green) that already have the item. */
+  function poChips(key) {
+    const others = otherPoByKey.get(key) || [];
+    if (!thisPoKeys.has(key) && !others.length) return null;
+    return (
+      <div className="mt-1 flex flex-wrap gap-1">
+        {thisPoKeys.has(key) ? <span className="rounded-full bg-blue-900/70 px-2 py-0.5 text-[11px] font-semibold text-blue-100">This PO</span> : null}
+        {others.map((o) => (
+          <span key={o.id} className="rounded-full bg-emerald-900/70 px-2 py-0.5 text-[11px] font-semibold text-emerald-100" title={o.poNumber}>
+            {o.vendorName || o.poNumber}{o.status === PO_STATUS.DRAFT ? " (draft)" : o.status === PO_STATUS.SENT ? " (sent)" : ""}
+          </span>
+        ))}
+      </div>
+    );
   }
 
   function addRequirement(req) {
@@ -689,6 +769,15 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
       stockReceivedAtMs: order.stockReceivedAtMs || null,
       receiveNote: order.receiveNote || "",
       lines: (Array.isArray(order.lines) ? order.lines : []).map((row) => {
+        if (!row.itemId && (row.newItem || row.newKey)) {
+          return {
+            itemId: row.newKey || `new:${newItemSlug(row.itemName)}`, newItem: true,
+            itemCode: "", itemName: row.itemName || "",
+            qty: row.qty == null ? "" : String(row.qty), subUnitQty: "",
+            unitRate: numMoney(row.unitRate) > 0 ? numMoney(row.unitRate).toFixed(currencyDecimals) : 0, unit: row.unit || "", purchaseUnit: "", baseUnit: row.unit || "", subQty: 0,
+            notes: row.notes || "",
+          };
+        }
         const fromItem = itemById.get(row.itemId);
         const pack = packFieldsFromItem(fromItem || row);
         const rate =
@@ -780,7 +869,8 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
           receivedSubUnitQty,
         };
       })
-      .filter((row) => row.itemId);
+      // New items (not in inventory) are not received into stock; the bill creates them.
+      .filter((row) => row.itemId && !String(row.itemId).startsWith("new:"));
   }
 
   function openReceive(orderOrForm) {
@@ -1499,7 +1589,9 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                             className={`flex items-center gap-2 border-b border-slate-800/80 px-3 py-2 last:border-b-0 ${
                               highlighted
                                 ? "bg-rose-950/40 ring-1 ring-inset ring-rose-500/40"
-                                : ""
+                                : onAnyPo(item.id)
+                                  ? "bg-emerald-950/40"
+                                  : ""
                             }`}
                           >
                             <div className="min-w-0 flex-1 py-1">
@@ -1536,6 +1628,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                                 ) : null}
                               </div>
                               {stockHint(item.id)}
+                              {poChips(item.id)}
                             </div>
                             <button
                               type="button"
@@ -1588,20 +1681,30 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                 {countAbove.map((r) => `${r.itemName} ${r.countedQty} vs ${r.stockSnapshot}`).join(" · ")}
               </div>
             ) : null}
+            {requirements.length > 3 ? (
+              <div className="relative border-b border-slate-800 px-4 py-2">
+                <Search className="pointer-events-none absolute left-7 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden />
+                <input value={reqQuery} onChange={(e) => setReqQuery(e.target.value)} placeholder="Search requirement (name or code)"
+                  aria-label="Search requirements" className={`${FIELD_CLASS} pl-9`} />
+              </div>
+            ) : null}
             {!requirements.length ? (
               <div className="px-4 py-6 text-center text-sm text-slate-500">
                 No requirements
               </div>
             ) : (
               <ul className="max-h-72 overflow-y-auto">
-                {requirements.map((req) => {
+                {requirements.filter((req) => {
+                  const q = reqQuery.trim().toLowerCase();
+                  return !q || `${req.itemName || ""} ${req.itemCode || ""}`.toLowerCase().includes(q);
+                }).map((req) => {
                   const meta =
                     ATTENTION_STATUS_META[req.attentionStatus] || null;
                   const packHint = formatPackHint(req);
                   return (
                     <li
                       key={req.itemId}
-                      className="flex flex-wrap items-center gap-3 border-b border-slate-800/80 px-4 py-3 last:border-b-0"
+                      className={`flex flex-wrap items-center gap-3 border-b border-slate-800/80 px-4 py-3 last:border-b-0 ${onAnyPo(req.itemId) ? "bg-emerald-950/40" : ""}`}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium text-white">
@@ -1621,6 +1724,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                             <span className="text-slate-300"> · counted {req.countedQty}</span>
                           ) : null}
                         </div>
+                        {poChips(req.itemId)}
                       </div>
                       <div className="text-right">
                         <div className="text-sm font-semibold tabular-nums text-amber-200">
@@ -1668,6 +1772,43 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                 </div>
               ) : null}
             </div>
+            {/* Add straight to this PO: inventory search, or a new item that is not in inventory. */}
+            <div className="border-b border-slate-800 px-4 py-3">
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden />
+                  <input value={addQuery} onChange={(e) => setAddQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      const q = addQuery.trim().toLowerCase();
+                      if (!q) return;
+                      const exact = items.find((it) => String(it.itemCode || "").toLowerCase() === q || String(it.itemName || "").toLowerCase() === q);
+                      if (exact) { addItem(exact); setAddQuery(""); }
+                    }}
+                    placeholder="Add to this PO: item name or code" aria-label="Add an item to this PO" className={`${FIELD_CLASS} pl-9`} />
+                </div>
+              </div>
+              {addQuery.trim() ? (
+                <div className="mt-2 overflow-hidden rounded-xl border border-slate-700 bg-slate-950" role="listbox" aria-label="Items to add">
+                  {items
+                    .filter((it) => it.isActive !== false && `${it.itemName || ""} ${it.itemCode || ""} ${it.barcode || ""}`.toLowerCase().includes(addQuery.trim().toLowerCase()))
+                    .slice(0, 6)
+                    .map((it) => (
+                      <button key={it.id} type="button" role="option" aria-selected="false" onClick={() => { addItem(it); setAddQuery(""); }}
+                        className="flex w-full items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 text-left text-sm text-slate-100 last:border-b-0 hover:bg-slate-800">
+                        <span>{it.itemCode ? `${it.itemCode} · ` : ""}{it.itemName}{thisPoKeys.has(it.id) ? <span className="ml-2 text-xs text-blue-300">on this PO</span> : null}</span>
+                        <span className="text-xs text-slate-500">inventory</span>
+                      </button>
+                    ))}
+                  <button type="button" onClick={() => addNewItemLine(addQuery)}
+                    className="flex w-full items-center justify-between gap-2 bg-purple-950/50 px-3 py-2 text-left text-sm text-purple-100 hover:bg-purple-900/50">
+                    <span>+ Add “{addQuery.trim()}” as a new item (not in inventory)</span>
+                    <span className="text-xs text-purple-300">enter qty & rate</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
             {!form.lines.length ? (
               <div className="px-4 py-8 text-center text-sm text-slate-500">
                 No items
@@ -1675,6 +1816,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
             ) : (
               <ul className="max-h-96 overflow-y-auto">
                 {form.lines.map((row) => {
+                  const isNew = String(row.itemId || "").startsWith("new:");
                   const rate = lineUnitRate(row);
                   const total = lineTotal(row);
                   const packHint = formatPackHint(row);
@@ -1692,10 +1834,23 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-sm font-medium text-white">
                             {row.itemName}
+                            {isNew ? <span className="ml-2 rounded-md bg-purple-950 px-1.5 py-0.5 text-[10px] font-bold text-purple-200">NEW · not in inventory</span> : null}
                           </div>
+                          {isNew ? (
+                            <label className="mt-1 flex items-center gap-1 text-xs text-slate-400">Unit
+                              <input value={row.unit || ""} maxLength={20} placeholder="pcs, kg, box…"
+                                onChange={(e) => patchLine(row.itemId, { unit: e.target.value, baseUnit: e.target.value })}
+                                className="w-28 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100" aria-label={`Unit for ${row.itemName}`} />
+                              <span className="ml-2">Rate</span>
+                              <input value={row.unitRate === 0 ? "" : row.unitRate} inputMode="decimal" placeholder={formatMoney(0, currencyDecimals)}
+                                onChange={(e) => patchLine(row.itemId, { unitRate: e.target.value })}
+                                onBlur={() => { const n = numMoney(row.unitRate); patchLine(row.itemId, { unitRate: n > 0 ? n.toFixed(currencyDecimals) : 0 }); }}
+                                className="w-24 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-right text-xs tabular-nums text-slate-100" aria-label={`Rate for ${row.itemName}`} />
+                            </label>
+                          ) : null}
                           <div className="mt-0.5 text-xs text-slate-500">
                             <span className="tabular-nums">
-                              {row.itemCode || "—"}
+                              {row.itemCode || (isNew ? "new" : "—")}
                             </span>
                             {row.unit ? ` · ${row.unit}` : ""}
                             {packHint ? (
@@ -1709,7 +1864,7 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                             {" / "}
                             {row.unit || "unit"}
                           </div>
-                          {stockHint(row.itemId)}
+                          {isNew ? null : stockHint(row.itemId)}
                         </div>
                         <div className="flex shrink-0 items-start gap-2">
                           <label className="w-[4.5rem]">
@@ -1928,6 +2083,15 @@ export default function PurchaseOrders({ embedded = false, businessDate = "" } =
                 <p className="mt-1 text-xs text-slate-500">
                   Edit received qty. Short deliveries can stay as to be received.
                 </p>
+                {(() => {
+                  const src = (orders.find((o) => o.id === receiveOrder.id) || form).lines || [];
+                  const n = src.filter((l) => (!l.itemId && l.newItem) || String(l.itemId || "").startsWith("new:")).length;
+                  return n ? (
+                    <p className="mt-1 text-xs text-purple-200">
+                      {n} new item{n === 1 ? "" : "s"} (not in inventory) stay{n === 1 ? "s" : ""} on the PO: create {n === 1 ? "it" : "them"} when you enter the bill.
+                    </p>
+                  ) : null;
+                })()}
               </div>
               <button
                 type="button"

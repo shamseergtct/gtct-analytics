@@ -112,6 +112,14 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
       } else if (po?.lines?.length) {
         const byId = new Map(list.map((x) => [x.id, x]));
         setLines(po.lines.map((l) => {
+          if (!l.itemId && (l.newItem || l.newKey)) {
+            // Item not in inventory yet: the office creates it (name filled in) or matches it.
+            return {
+              key: `${l.newKey || "new"}-${Math.random()}`, newItem: true, newName: l.itemName || "", itemText: "", itemId: "",
+              qty: qtyText(l.qty ?? ""), subUnitQty: "", unitRate: l.unitRate == null || l.unitRate === "" ? "" : rateText(l.unitRate, decimals),
+              taxRate: String(tax.rate || 0), baseUnit: l.unit || "pcs", newUnit: l.unit || "",
+            };
+          }
           const pack = { ...packFieldsFromItem(byId.get(l.itemId) || l), ...l };
           const q = packQty(l.receivedQty ?? l.qty ?? "", l.receivedSubUnitQty ?? l.subUnitQty ?? "", pack.subQty);
           return {
@@ -153,7 +161,9 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   const valid = mode === "total"
     ? Boolean(supplier) && T.total > 0 && T.tax >= 0 && T.tax < T.total && Boolean(category) && payOk
     : supplier && bill.rows.some((r) => r.itemId && r.baseQty > 0) && bill.total > 0 && printedOk && payOk
-      && lines.every((l) => !l.itemId || numMoney(l.qty) > 0 || numMoney(l.subUnitQty) > 0);
+      && lines.every((l) => !l.itemId || numMoney(l.qty) > 0 || numMoney(l.subUnitQty) > 0)
+      && lines.every((l) => !l.newItem || l.itemId);
+  const unmatchedNew = mode === "items" ? lines.filter((l) => l.newItem && !l.itemId).length : 0;
 
   // Bill dated in a month already closed: still allowed, but Month close needs Redo.
   useEffect(() => {
@@ -212,8 +222,13 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
       await setDoc(ref, data);
       const it = { id: ref.id, ...data };
       setItems((cur) => [...cur, it]);
-      setLines((cur) => [...cur.filter((l) => l.itemId || l.qty || l.unitRate), { key: `n${Date.now()}`, itemText: `${code} · ${name}`, itemId: ref.id, itemCode: code, itemName: name,
-        purchaseUnit, subQty, baseUnit: data.baseUnit, qty: "", subUnitQty: "", unitRate: "", taxRate: String(tax.rate || 0) }]);
+      const created = { itemText: `${code} · ${name}`, itemId: ref.id, itemCode: code, itemName: name, purchaseUnit, subQty, baseUnit: data.baseUnit };
+      if (f.forKey) {
+        // Created for a "new item" line from the PO: that line now points to the item (qty and rate kept).
+        setLines((cur) => cur.map((l) => (l.key === f.forKey ? { ...l, ...created } : l)));
+      } else {
+        setLines((cur) => [...cur.filter((l) => l.itemId || l.qty || l.unitRate), { key: `n${Date.now()}`, ...created, qty: "", subUnitQty: "", unitRate: "", taxRate: String(tax.rate || 0) }]);
+      }
       setNewItem(null);
     } catch (e) { setErr(e?.message || "Could not add the item."); } finally { setBusy(""); }
   }
@@ -337,6 +352,13 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                         <td className="px-2 py-1.5">
                           <input className={field} list="bill-items" placeholder="Search code or name" value={l.itemText ?? (l.itemId ? `${l.itemCode} · ${l.itemName}` : "")}
                             onChange={(e) => pickItem(l.key, e.target.value)} aria-label={`Item line ${i + 1}`} />
+                          {l.newItem && !l.itemId ? (
+                            <div className="mt-1 rounded-md border border-purple-800 bg-purple-950/50 px-2 py-1 text-[11px] text-purple-100">
+                              <b>{l.newName || "New item"}</b> is not in inventory —{" "}
+                              <button type="button" className="font-semibold text-purple-200 underline" onClick={() => setNewItem({ name: l.newName || "", unit: l.newUnit || "pcs", forKey: l.key })}>Create item</button>
+                              {" "}or pick an item above to match it.
+                            </div>
+                          ) : null}
                           {l.itemId && l.subQty > 0 ? <div className="mt-0.5 text-xs text-slate-500">1 {l.purchaseUnit || "pack"} = {l.subQty} {l.baseUnit || "pcs"} · stock +{qtyText(r.baseQty || 0)} {l.baseUnit || "pcs"}</div> : null}
                         </td>
                         <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} onBlur={() => setLine(l.key, { qty: qtyText(l.qty) })} aria-label={`Qty line ${i + 1}`} placeholder={unit} /></td>
@@ -452,6 +474,11 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
               </div>
             </div>
 
+            {unmatchedNew ? (
+              <div className="rounded-lg border border-purple-800 bg-purple-950/40 px-3 py-2 text-sm text-purple-100">
+                {unmatchedNew} new item{unmatchedNew === 1 ? "" : "s"} from the PO {unmatchedNew === 1 ? "is" : "are"} not in inventory yet: create or match {unmatchedNew === 1 ? "it" : "each"} before Confirm.
+              </div>
+            ) : null}
             {closedMonth ? (
               <div className="rounded-lg border border-amber-800 bg-amber-950/40 px-3 py-2 text-sm text-amber-200">
                 {closedMonth} was already closed. After saving, press Redo on Month close so its stock value includes this bill.
