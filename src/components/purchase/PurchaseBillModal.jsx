@@ -11,6 +11,28 @@ import { isOperationalBankAccount } from "../../utils/bankAccountTypes.js";
 const SUPPLIER_TYPES = new Set(["supplier", "vendor", "both"]);
 const norm = (s) => String(s || "").trim().replace(/\s+/g, " ").toLowerCase();
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+// Display: quantities with at most 2 decimals; money in the shop's decimals.
+const qtyText = (v) => {
+  const n = Number(v);
+  if (v === "" || v == null || !Number.isFinite(n)) return v == null ? "" : String(v);
+  return String(Math.round(n * 100) / 100);
+};
+const rateText = (v, decimals) => {
+  const n = Number(String(v ?? "").replace(/,/g, ""));
+  if (v === "" || v == null || !Number.isFinite(n)) return v == null ? "" : String(v);
+  return n.toFixed(decimals);
+};
+/** A pack item ordered as a part of a box (0.8333 box of 6): whole boxes + loose pcs, so the stock stays exact. */
+function packQty(qty, subUnitQty, subQty) {
+  const q = Number(qty) || 0;
+  const loose = Number(subUnitQty) || 0;
+  const per = Number(subQty) || 0;
+  if (!(per > 0)) return { qty: qtyText(q || ""), subUnitQty: loose ? qtyText(loose) : "" };
+  const base = Math.round((q * per + loose) * 1000) / 1000;
+  const boxes = Math.floor(base / per + 1e-9);
+  const pcs = Math.round((base - boxes * per) * 1000) / 1000;
+  return { qty: String(boxes), subUnitQty: pcs ? qtyText(pcs) : "" };
+}
 const draftKey = (clientId, sourceId) => `gtct.billDraft.${clientId}.${sourceId}`;
 const field = "w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm text-slate-100";
 const num = "w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-right text-sm tabular-nums text-slate-100";
@@ -89,11 +111,14 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
         if (draft.taxText) { setTaxText(draft.taxText); setTaxTouched(true); }
       } else if (po?.lines?.length) {
         const byId = new Map(list.map((x) => [x.id, x]));
-        setLines(po.lines.map((l) => ({
-          ...packFieldsFromItem(byId.get(l.itemId) || l), ...l, key: `${l.itemId}-${Math.random()}`,
-          qty: String(l.receivedQty ?? l.qty ?? ""), subUnitQty: String(l.receivedSubUnitQty ?? l.subUnitQty ?? ""),
-          unitRate: String(l.unitRate ?? ""), taxRate: String(tax.rate || 0),
-        })));
+        setLines(po.lines.map((l) => {
+          const pack = { ...packFieldsFromItem(byId.get(l.itemId) || l), ...l };
+          const q = packQty(l.receivedQty ?? l.qty ?? "", l.receivedSubUnitQty ?? l.subUnitQty ?? "", pack.subQty);
+          return {
+            ...pack, key: `${l.itemId}-${Math.random()}`, qty: q.qty, subUnitQty: q.subUnitQty,
+            unitRate: l.unitRate == null || l.unitRate === "" ? "" : rateText(l.unitRate, decimals), taxRate: String(tax.rate || 0),
+          };
+        }));
       } else setLines([{ key: "l0", itemId: "", qty: "", subUnitQty: "", unitRate: "", taxRate: String(tax.rate || 0) }]);
       // From a POS payout: the amount paid is a good first guess for the total.
       if (!draft && payout?.totalCents) setTotalText(String((Number(payout.totalCents) / 10 ** decimals).toFixed(decimals)));
@@ -312,11 +337,11 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                         <td className="px-2 py-1.5">
                           <input className={field} list="bill-items" placeholder="Search code or name" value={l.itemText ?? (l.itemId ? `${l.itemCode} · ${l.itemName}` : "")}
                             onChange={(e) => pickItem(l.key, e.target.value)} aria-label={`Item line ${i + 1}`} />
-                          {l.itemId && l.subQty > 0 ? <div className="mt-0.5 text-xs text-slate-500">1 {l.purchaseUnit || "pack"} = {l.subQty} {l.baseUnit || "pcs"} · stock +{formatMoney(r.baseQty || 0, 3)} {l.baseUnit || "pcs"}</div> : null}
+                          {l.itemId && l.subQty > 0 ? <div className="mt-0.5 text-xs text-slate-500">1 {l.purchaseUnit || "pack"} = {l.subQty} {l.baseUnit || "pcs"} · stock +{qtyText(r.baseQty || 0)} {l.baseUnit || "pcs"}</div> : null}
                         </td>
-                        <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} aria-label={`Qty line ${i + 1}`} placeholder={unit} /></td>
-                        <td className="px-2 py-1.5">{l.subQty > 0 ? <input className={num} inputMode="decimal" value={l.subUnitQty} onChange={(e) => setLine(l.key, { subUnitQty: e.target.value })} aria-label={`Loose pcs line ${i + 1}`} /> : null}</td>
-                        <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.unitRate} onChange={(e) => setLine(l.key, { unitRate: e.target.value })} aria-label={`Rate line ${i + 1}`} placeholder={`per ${unit || "unit"}`} /></td>
+                        <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} onBlur={() => setLine(l.key, { qty: qtyText(l.qty) })} aria-label={`Qty line ${i + 1}`} placeholder={unit} /></td>
+                        <td className="px-2 py-1.5">{l.subQty > 0 ? <input className={num} inputMode="decimal" value={l.subUnitQty} onChange={(e) => setLine(l.key, { subUnitQty: e.target.value })} onBlur={() => setLine(l.key, { subUnitQty: qtyText(l.subUnitQty) })} aria-label={`Loose pcs line ${i + 1}`} /> : null}</td>
+                        <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.unitRate} onChange={(e) => setLine(l.key, { unitRate: e.target.value })} onBlur={() => setLine(l.key, { unitRate: rateText(l.unitRate, decimals) })} aria-label={`Rate line ${i + 1}`} placeholder={`per ${unit || "unit"}`} /></td>
                         {tax.type !== "NONE" ? <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.taxRate} onChange={(e) => setLine(l.key, { taxRate: e.target.value })} aria-label={`Tax line ${i + 1}`} /></td> : null}
                         <td className="px-2 py-1.5 text-right tabular-nums text-slate-200">{formatMoney(r.total || 0, decimals)}</td>
                         <td className="px-1 text-center"><button type="button" className="text-slate-500 hover:text-rose-300" aria-label={`Remove line ${i + 1}`} onClick={() => setLines((cur) => cur.filter((x) => x.key !== l.key))}>✕</button></td>
@@ -354,7 +379,7 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                   </select>
                 </label>
                 <label className="text-xs text-slate-400">Total on the bill
-                  <input className={num} inputMode="decimal" value={totalText} onChange={(e) => setTotalText(e.target.value)} placeholder={formatMoney(0, decimals)} aria-label="Bill total" />
+                  <input className={num} inputMode="decimal" value={totalText} onChange={(e) => setTotalText(e.target.value)} onBlur={() => setTotalText(rateText(totalText, decimals))} placeholder={formatMoney(0, decimals)} aria-label="Bill total" />
                 </label>
                 {tax.type !== "NONE" ? (
                   <label className="text-xs text-slate-400">{tax.type} inside the total
