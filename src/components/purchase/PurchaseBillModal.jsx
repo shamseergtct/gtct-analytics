@@ -142,7 +142,11 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientId, sourceId]);
 
-  const suppliers = useMemo(() => [...parties.filter((p) => SUPPLIER_TYPES.has(norm(p.type))), ...parties.filter((p) => !SUPPLIER_TYPES.has(norm(p.type)))], [parties]);
+  // Only suppliers (and the one already chosen, e.g. from a PO, even if it is another party type).
+  const suppliers = useMemo(() => parties
+    .filter((p) => SUPPLIER_TYPES.has(norm(p.type)) || p.id === supplierId)
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))), [parties, supplierId]);
+  const [newSupplier, setNewSupplier] = useState(null); // { name, contact } while adding
   const itemById = useMemo(() => new Map(items.map((x) => [x.id, x])), [items]);
   const itemByLabel = useMemo(() => new Map(items.map((x) => [`${x.itemCode} · ${x.itemName}`.toLowerCase(), x])), [items]);
   const bill = computeBill(lines.map((l) => ({ ...l, qty: numMoney(l.qty), subUnitQty: numMoney(l.subUnitQty), unitRate: numMoney(l.unitRate) })), decimals, tax.type);
@@ -188,15 +192,21 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
     } catch (e) { setErr(e?.message || "Could not save the draft."); }
   }
 
-  async function createSupplier() {
-    const name = String(payout?.payTo?.name || "").trim();
-    if (!name) return;
+  async function createSupplier(nameIn = payout?.payTo?.name, contactIn = "") {
+    const name = String(nameIn || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (!name) { setErr("Enter the supplier name."); return; }
+    // Same name already a supplier: just choose it.
+    const same = parties.find((p) => norm(p.name) === norm(name) && SUPPLIER_TYPES.has(norm(p.type)));
+    if (same) { setSupplierId(same.id); setNewSupplier(null); return; }
     setBusy("supplier");
+    setErr("");
     try {
       const ref = doc(collection(db, "parties"));
-      await setDoc(ref, { clientId, name, contact: "", type: "Supplier", taxNumber: "", createdBy: user?.uid || null, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-      setParties((cur) => [...cur, { id: ref.id, clientId, name, type: "Supplier" }]);
+      const contact = String(contactIn || "").trim().slice(0, 60);
+      await setDoc(ref, { clientId, name, contact, type: "Supplier", taxNumber: "", createdBy: user?.uid || null, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      setParties((cur) => [...cur, { id: ref.id, clientId, name, contact, type: "Supplier" }]);
       setSupplierId(ref.id);
+      setNewSupplier(null);
     } catch (e) { setErr(e?.message || "Could not add the supplier."); } finally { setBusy(""); }
   }
 
@@ -298,12 +308,32 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
           <div className="space-y-4 px-5 py-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
               <label className="text-xs text-slate-400">Supplier
-                <select className={field} value={supplierId} onChange={(e) => setSupplierId(e.target.value)} disabled={Boolean(po?.vendorId)}>
+                <select className={field} value={newSupplier ? "__new" : supplierId} disabled={Boolean(po?.vendorId)} aria-label="Supplier"
+                  onChange={(e) => {
+                    if (e.target.value === "__new") { setNewSupplier({ name: "", contact: "" }); return; }
+                    setNewSupplier(null);
+                    setSupplierId(e.target.value);
+                  }}>
                   <option value="">Choose supplier…</option>
-                  {suppliers.map((p) => <option key={p.id} value={p.id}>{[p.type, p.partyCode || p.code, p.name].filter(Boolean).join(" · ")}</option>)}
+                  {suppliers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.contact ? ` · ${p.contact}` : ""}</option>)}
+                  {!po?.vendorId ? <option value="__new">+ New supplier…</option> : null}
                 </select>
+                {newSupplier ? (
+                  <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-sky-900 bg-sky-950/30 p-2">
+                    <label className="min-w-[10rem] flex-1 text-[11px] text-slate-400">New supplier name
+                      <input className={field} autoFocus value={newSupplier.name} maxLength={120} onChange={(e) => setNewSupplier({ ...newSupplier, name: e.target.value })}
+                        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createSupplier(newSupplier.name, newSupplier.contact); } }} aria-label="New supplier name" />
+                    </label>
+                    <label className="w-36 text-[11px] text-slate-400">Phone (optional)
+                      <input className={field} value={newSupplier.contact} maxLength={60} inputMode="tel" onChange={(e) => setNewSupplier({ ...newSupplier, contact: e.target.value })} aria-label="New supplier phone" />
+                    </label>
+                    <button type="button" className="rounded-lg bg-sky-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-sky-600 disabled:opacity-50" disabled={Boolean(busy) || !newSupplier.name.trim()}
+                      onClick={() => void createSupplier(newSupplier.name, newSupplier.contact)}>{busy === "supplier" ? "Adding…" : "Add supplier"}</button>
+                    <button type="button" className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800" onClick={() => setNewSupplier(null)}>Cancel</button>
+                  </div>
+                ) : null}
                 {payout?.payTo?.isNew && !supplierId ? (
-                  <button type="button" className="mt-1 rounded border border-sky-600 px-2 py-0.5 text-xs text-sky-200" disabled={Boolean(busy)} onClick={() => void createSupplier()}>
+                  <button type="button" className="mt-1 rounded border border-sky-600 px-2 py-0.5 text-xs text-sky-200" disabled={Boolean(busy)} onClick={() => void createSupplier(payout.payTo.name)}>
                     + Create “{payout.payTo.name}” in Parties
                   </button>
                 ) : null}
