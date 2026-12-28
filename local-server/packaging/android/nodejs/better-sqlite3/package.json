@@ -1,0 +1,1 @@
+{"name":"better-sqlite3","version":"13.0.3-wasm","private":true,"main":"index.js","description":"better-sqlite3 API on node-sqlite3-wasm (Android: no native modules)"}

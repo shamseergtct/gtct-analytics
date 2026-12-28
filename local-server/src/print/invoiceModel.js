@@ -8,6 +8,7 @@ import { formatTicketTime } from "../util/time.js";
 import { formatMoneyMinor } from "../util/money.js";
 import { formatTaxPercentFromBps } from "../services/tax.js";
 import { sortBillItems } from "./ticketFormat.js";
+import { NOT_LETTER_OR_DIGIT_RUNS, WORD_START_LETTER } from "../util/unicodeText.js";
 
 export const DEFAULT_INVOICE_COLOR = "#0f3d5e";
 export const INVOICE_COLORS = ["#0f3d5e", "#7a1f2b", "#14532d", "#1f2933", "#9a3412"];
@@ -22,14 +23,14 @@ function niceDate(stamp) {
 }
 
 function same(a, b) {
-  const n = (v) => String(v || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const n = (v) => String(v || "").toLowerCase().replace(NOT_LETTER_OR_DIGIT_RUNS, " ").trim();
   return n(a) !== "" && n(a) === n(b);
 }
 
 function titleCase(text) {
   const t = String(text || "").trim();
   if (!t) return "";
-  return t === t.toUpperCase() ? t.toLowerCase().replace(/(^|\s)\p{L}/gu, (c) => c.toUpperCase()) : t;
+  return t === t.toUpperCase() ? t.toLowerCase().replace(WORD_START_LETTER, (c) => c.toUpperCase()) : t;
 }
 
 export function normalizeInvoiceColor(value) {

@@ -17,15 +17,58 @@ async function loadStatus() {
     $("setup-form").hidden = true;
     $("setup-done").hidden = false;
     $("setup-done").textContent =
-      "Setup is already complete on this PC. Opening the main application…";
+      "Setup is already complete. Opening the main application…";
     setTimeout(() => {
       window.location.replace("/");
     }, 800);
     return body;
   }
   $("backup-dir").value = body.suggestedBackupDir || "";
+  applyDevice(body.deviceKind);
+  fillCurrencies(body.currencies, body.currencyPresetDefault || "BHD");
   return body;
 }
+
+// Tablet app: say "tablet", and the app keeps backups in its own safe folder (no path to type).
+function applyDevice(kind) {
+  const tablet = kind === "tablet";
+  document.querySelectorAll("[data-device]").forEach((el) => {
+    el.textContent = tablet ? "tablet" : "PC";
+  });
+  if (tablet) {
+    $("backup-row").hidden = true;
+    $("backup-dir").required = false;
+  }
+}
+
+let currencyList = [];
+function fillCurrencies(list, preferred) {
+  currencyList = Array.isArray(list) && list.length ? list : [{ code: "BHD", name: "Bahraini Dinar", decimals: 3 }];
+  const sel = $("currency");
+  sel.innerHTML = "";
+  for (const c of currencyList) {
+    const o = document.createElement("option");
+    o.value = c.code;
+    o.textContent = `${c.code} — ${c.name}`;
+    sel.appendChild(o);
+  }
+  const other = document.createElement("option");
+  other.value = "__other";
+  other.textContent = "Other…";
+  sel.appendChild(other);
+  sel.value = currencyList.some((c) => c.code === preferred) ? preferred : currencyList[0].code;
+  onCurrencyChange();
+}
+
+function onCurrencyChange() {
+  const code = $("currency").value;
+  const isOther = code === "__other";
+  $("currency-other-row").hidden = !isOther;
+  const known = currencyList.find((c) => c.code === code);
+  $("currency-decimals").value = String(known ? known.decimals : 2);
+  if (isOther) $("currency-other").focus();
+}
+$("currency").addEventListener("change", onCurrencyChange);
 
 $("setup-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -41,6 +84,8 @@ $("setup-form").addEventListener("submit", async (event) => {
       password: $("admin-password").value,
       confirmPassword: $("admin-confirm").value,
       backupDir: $("backup-dir").value.trim(),
+      currencyCode: $("currency").value === "__other" ? $("currency-other").value.trim().toUpperCase() : $("currency").value,
+      currencyDecimals: Number($("currency-decimals").value),
     };
     const res = await fetch("/v1/setup/bootstrap", {
       method: "POST",

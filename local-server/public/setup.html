@@ -39,6 +39,19 @@
         margin: 0.85rem 0 0.35rem;
         font-weight: 600;
       }
+      .setup-card select {
+        width: 100%;
+        padding: 0.55rem 0.65rem;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #fff;
+        font: inherit;
+      }
+      .setup-row {
+        display: grid;
+        grid-template-columns: 2fr 1fr;
+        gap: 0.75rem;
+      }
       .setup-card input {
         width: 100%;
         padding: 0.55rem 0.65rem;
@@ -68,7 +81,7 @@
       <span class="setup-badge">First-run setup</span>
       <h1>First-run setup</h1>
       <p class="setup-hint">
-        Create the shop profile and the first Administrator for this PC.
+        Create the shop profile and the first Administrator for this <span data-device>PC</span>.
         No default password is installed. Physical printing stays off until you
         authorize a manual printer test later.
       </p>
@@ -79,8 +92,28 @@
         <label for="shop-address">Address</label>
         <input id="shop-address" name="addressText" maxlength="240" />
 
-        <label for="currency">Currency</label>
-        <input id="currency" value="BHD (Bahraini Dinar)" disabled />
+        <div class="setup-row">
+          <div>
+            <label for="currency">Currency</label>
+            <select id="currency" name="currencyCode">
+              <option value="BHD">BHD — Bahraini Dinar</option>
+            </select>
+          </div>
+          <div>
+            <label for="currency-decimals">Decimals</label>
+            <select id="currency-decimals" name="currencyDecimals">
+              <option value="0">0 (e.g. 12)</option>
+              <option value="1">1 (e.g. 12.5)</option>
+              <option value="2">2 (e.g. 12.50)</option>
+              <option value="3" selected>3 (e.g. 12.500)</option>
+            </select>
+          </div>
+        </div>
+        <div id="currency-other-row" hidden>
+          <label for="currency-other">Currency code (3 letters)</label>
+          <input id="currency-other" maxlength="3" spellcheck="false" autocapitalize="characters" placeholder="e.g. EGP" />
+        </div>
+        <p class="setup-hint">Amounts are saved in this currency. It cannot be changed after the first order.</p>
 
         <label for="admin-name">Administrator name</label>
         <input id="admin-name" name="fullName" required maxlength="80" autocomplete="name" />
@@ -94,9 +127,11 @@
         <label for="admin-confirm">Confirm password</label>
         <input id="admin-confirm" name="confirmPassword" type="password" required minlength="8" autocomplete="new-password" />
 
-        <label for="backup-dir">Backup folder (absolute path on this PC)</label>
-        <input id="backup-dir" name="backupDir" required />
-        <p class="setup-hint">Must stay on this computer, outside the database folder. Network shares are refused.</p>
+        <div id="backup-row">
+          <label for="backup-dir">Backup folder (absolute path on this PC)</label>
+          <input id="backup-dir" name="backupDir" required />
+          <p class="setup-hint">Must stay on this computer, outside the database folder. Network shares are refused.</p>
+        </div>
 
         <div class="setup-actions">
           <button type="submit" class="btn primary" id="setup-submit">Save and continue</button>

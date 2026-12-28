@@ -6,6 +6,7 @@ import { getOrderPayment } from "./settlements.js";
 import { readOrderOperationalState } from "./orderOperationalState.js";
 import { getBusinessShift } from "./businessShifts.js";
 import { customerCodeFor, parseCustomerCode } from "./customers.js";
+import { LETTER } from "../util/unicodeText.js";
 
 const BEHAVIORS = new Set(["COUNTER", "TAKEAWAY", "DELIVERY", "TABLE", "CAR_HOP"]);
 const DEFAULT_PAGE_SIZE = 40;
@@ -70,7 +71,7 @@ function wordsPattern(value) {
 }
 
 function hasLetters(value) {
-  return /\p{L}/u.test(String(value || ""));
+  return LETTER.test(String(value || ""));
 }
 
 /**

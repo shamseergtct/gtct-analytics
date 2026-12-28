@@ -11,6 +11,41 @@ import { getShopSettings, updateShopSettings } from "./shopSettings.js";
 
 const RUNTIME_FILE = "pilot-runtime.json";
 
+// Currencies offered at first-run setup: code, label printed on bills, decimals.
+// Any other 3-letter code can be typed; decimals can be changed (0-3).
+export const SETUP_CURRENCIES = [
+  { code: "BHD", label: "BHD", name: "Bahraini Dinar", decimals: 3 },
+  { code: "SAR", label: "SAR", name: "Saudi Riyal", decimals: 2 },
+  { code: "AED", label: "AED", name: "UAE Dirham", decimals: 2 },
+  { code: "QAR", label: "QR", name: "Qatari Riyal", decimals: 2 },
+  { code: "KWD", label: "KWD", name: "Kuwaiti Dinar", decimals: 3 },
+  { code: "OMR", label: "OMR", name: "Omani Rial", decimals: 3 },
+  { code: "INR", label: "₹", name: "Indian Rupee", decimals: 2 },
+  { code: "USD", label: "$", name: "US Dollar", decimals: 2 },
+];
+
+/** "pc" (Windows installer) or "tablet" (Android app sets GTCT_DEVICE_KIND=tablet). */
+function deviceKind() {
+  return String(process.env.GTCT_DEVICE_KIND || "").toLowerCase() === "tablet" ? "tablet" : "pc";
+}
+
+function setupCurrency(input) {
+  const code = String(input.currencyCode || "BHD").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) {
+    throw Object.assign(new Error("Choose a currency (3-letter code, e.g. BHD)."), { status: 400 });
+  }
+  const known = SETUP_CURRENCIES.find((c) => c.code === code);
+  const rawDecimals = input.currencyDecimals;
+  const decimals = rawDecimals === undefined || rawDecimals === null || rawDecimals === ""
+    ? (known ? known.decimals : 2)
+    : Number(rawDecimals);
+  if (![0, 1, 2, 3].includes(decimals)) {
+    throw Object.assign(new Error("Decimals must be 0, 1, 2 or 3."), { status: 400 });
+  }
+  const label = String(input.currencyLabel || "").trim().slice(0, 8) || (known ? known.label : code);
+  return { code, label, decimals };
+}
+
 function activeAdminExists(shopId) {
   const row = getDb()
     .prepare(
@@ -84,6 +119,8 @@ export function getPilotSetupStatus(config) {
     dataDirConfigured: Boolean(config.dataDir),
     suggestedBackupDir: prefs.backupDir || process.env.GTCT_TEST_BACKUP_DIR || defaultBackupDir(),
     currencyPresetDefault: "BHD",
+    currencies: SETUP_CURRENCIES,
+    deviceKind: deviceKind(),
   };
 }
 
@@ -115,17 +152,23 @@ export function bootstrapPilotSetup(config, input = {}) {
     throw Object.assign(new Error("The passwords did not match."), { status: 400 });
   }
 
-  const backupDir = assertSafeBackupDir(input.backupDir || defaultBackupDir(), config.dataDir);
+  const currency = setupCurrency(input);
+  const backupDir = assertSafeBackupDir(
+    input.backupDir || process.env.GTCT_TEST_BACKUP_DIR || defaultBackupDir(),
+    config.dataDir
+  );
   fs.mkdirSync(backupDir, { recursive: true });
 
-  // Ensure shop row exists, then apply BHD + profile before creating Admin.
+  // Ensure shop row exists, then apply the chosen currency + profile before creating Admin.
   getShopSettings(shopId);
   updateShopSettings(
     shopId,
     {
       displayName: shopName,
       addressText,
-      currencyPreset: "BHD",
+      currencyCode: currency.code,
+      currencyLabel: currency.label,
+      currencyDecimals: currency.decimals,
       confirmCurrencyChange: true,
     },
     { role: "admin" }
