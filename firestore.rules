@@ -1812,11 +1812,15 @@ service cloud.firestore {
           )
         );
 
-      // Super admin, or shop managers removing a Collect commission expense.
+      // Super admin, or shop managers removing a Collect commission expense
+      // or editing / voiding a supplier bill (Purchases page).
       allow delete: if isSuperAdmin()
         || (
           canManageClient(resource.data.clientId)
-          && resource.data.source == 'delivery_boy_commission'
+          && (
+            resource.data.source == 'delivery_boy_commission'
+            || resource.data.source == 'purchase_bill'
+          )
         );
     }
 

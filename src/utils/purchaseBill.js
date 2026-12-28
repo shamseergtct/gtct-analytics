@@ -35,16 +35,30 @@ export function shopPurchaseTax(client = {}) {
 
 const round = (n, dec) => Number((Math.round((Number(n) || 0) * 10 ** dec) / 10 ** dec).toFixed(dec));
 
-/** Totals per line and for the bill. Lines: { qty, subUnitQty, subQty, unitRate, taxRate } (rate per purchase unit, without tax). */
-export function computeBill(lines = [], decimals = 3, taxType = "NONE") {
+/**
+ * Totals per line and for the bill. Lines: { qty, subUnitQty, subQty, unitRate, taxRate, taxMode, taxAmt }.
+ * opts.inclusive: the rates on the bill already include VAT (some suppliers), else VAT is added on top.
+ * A line's own taxIncl (true / false) overrides the bill setting for that line.
+ * Per line VAT is a % (taxMode "pct", default) or a fixed amount (taxMode "amt", taxAmt).
+ * Stock cost (baseUnitCost) is always without VAT.
+ */
+export function computeBill(lines = [], decimals = 3, taxType = "NONE", opts = {}) {
+  const billInclusive = Boolean(opts.inclusive) && taxType !== "NONE";
   const rows = lines.map((l) => {
+    const inclusive = taxType !== "NONE" && (typeof l.taxIncl === "boolean" ? l.taxIncl : billInclusive);
     const billQty = billablePurchaseQty(l);
-    const taxable = round(billQty * Math.max(0, numMoney(l.unitRate)), decimals);
-    const rate = taxType === "NONE" ? 0 : Math.max(0, Number(l.taxRate) || 0);
-    const tax = round((taxable * rate) / 100, decimals);
+    const amount = round(billQty * Math.max(0, numMoney(l.unitRate)), decimals);
+    const pct = taxType === "NONE" ? 0 : Math.max(0, Number(l.taxRate) || 0);
+    const fixed = taxType !== "NONE" && l.taxMode === "amt";
+    let tax;
+    if (fixed) tax = Math.min(round(Math.max(0, numMoney(l.taxAmt)), decimals), inclusive ? amount : Infinity);
+    else tax = inclusive ? round((amount * pct) / (100 + pct), decimals) : round((amount * pct) / 100, decimals);
+    const taxable = inclusive ? round(amount - tax, decimals) : amount;
+    const total = inclusive ? amount : round(taxable + tax, decimals);
+    const rate = fixed ? (taxable > 0 ? round((tax / taxable) * 100, 2) : 0) : pct;
     const baseQty = poReceivedBaseQty({ qty: l.qty, subUnitQty: l.subUnitQty, subQty: l.subQty });
-    return { ...l, billQty, taxable, taxRate: rate, tax, total: round(taxable + tax, decimals), baseQty,
-      baseUnitCost: baseCostFromPurchaseUnitRate(Math.max(0, numMoney(l.unitRate)), numMoney(l.subQty)) };
+    const baseUnitCost = baseQty > 0 ? taxable / baseQty : baseCostFromPurchaseUnitRate(Math.max(0, numMoney(l.unitRate)), numMoney(l.subQty));
+    return { ...l, billQty, taxable, taxRate: rate, taxIncl: inclusive, tax, total, baseQty, baseUnitCost };
   });
   const taxable = round(rows.reduce((n, r) => n + r.taxable, 0), decimals);
   const tax = round(rows.reduce((n, r) => n + r.tax, 0), decimals);
@@ -81,7 +95,7 @@ export async function confirmPurchaseBill(input) {
   if (!supplier?.id || !supplier?.name) throw new Error("Choose the supplier.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.billDate || ""))) throw new Error("Enter the bill date.");
   const taxType = TAX_TYPES.includes(input.taxType) ? input.taxType : "NONE";
-  const bill = computeBill(lines.filter((l) => l.itemId && (numMoney(l.qty) > 0 || numMoney(l.subUnitQty) > 0)), decimals, taxType);
+  const bill = computeBill(lines.filter((l) => l.itemId && (numMoney(l.qty) > 0 || numMoney(l.subUnitQty) > 0)), decimals, taxType, { inclusive: input.taxInclusive });
   if (!bill.rows.length) throw new Error("Add at least one item with a quantity.");
   if (!(bill.total > 0)) throw new Error("The bill total must be more than zero.");
   if (po?.bill?.purchaseId) throw new Error("This purchase order already has its bill.");
@@ -107,13 +121,13 @@ export async function confirmPurchaseBill(input) {
   const billLines = bill.rows.map((r) => ({
     itemId: r.itemId, itemCode: r.itemCode || "", itemName: r.itemName || "", qty: numMoney(r.qty), subUnitQty: numMoney(r.subUnitQty),
     purchaseUnit: r.purchaseUnit || "", baseUnit: r.baseUnit || "", subQty: numMoney(r.subQty), unitRate: numMoney(r.unitRate),
-    taxRate: r.taxRate, taxable: r.taxable, tax: r.tax, total: r.total, baseQty: r.baseQty, baseUnitCost: r.baseUnitCost,
+    taxRate: r.taxRate, taxMode: r.taxMode === "amt" ? "amt" : "pct", taxIncl: Boolean(r.taxIncl), taxable: r.taxable, tax: r.tax, total: r.total, baseQty: r.baseQty, baseUnitCost: r.baseUnitCost,
   }));
   const billInfo = {
-    billNo, billDate, taxType, taxRegNo: String(input.taxRegNo || ""), taxable: bill.taxable, tax: bill.tax, total: bill.total,
+    billNo, billDate, taxType, taxInclusive: Boolean(input.taxInclusive) && taxType !== "NONE", taxRegNo: String(input.taxRegNo || ""), taxable: bill.taxable, tax: bill.tax, total: bill.total,
     gstSplit: taxType === "GST" ? { cgst: round(bill.tax / 2, decimals), sgst: round(bill.tax - round(bill.tax / 2, decimals), decimals) } : null,
     purchaseId: purchaseRef.id, transactionId: transactionRef.id, supplierId: supplier.id, supplierName: supplier.name,
-    payoutId: payout?.id || "", payoutNo: payout?.no || null, paidCents: payout ? Number(payout.totalCents) || 0 : 0,
+    payoutId: payout?.id || String(input.posPayoutId || ""), payoutNo: payout?.no || null, paidCents: payout ? Number(payout.totalCents) || 0 : 0,
     docId: input.docId || "", lines: billLines, billedAtMs: nowMs, billedBy: uid, billedByName: String(input.displayName || ""),
   };
 
@@ -138,6 +152,12 @@ export async function confirmPurchaseBill(input) {
       const upd = { updatedAt: serverTimestamp(), updatedBy: uid };
       if (p.add > 0) upd.currentStock = totalStock;
       if (Math.abs(p.r.baseUnitCost - numMoney(item.cost)) > 0.000001) upd.cost = p.r.baseUnitCost;
+      // Last purchase (shown on the next bill line): price per purchase unit, supplier, date.
+      upd.lastPurchase = {
+        // Price without VAT per purchase unit (same for suppliers who bill incl. or excl. VAT).
+        rate: round(p.r.baseUnitCost * (numMoney(p.r.subQty) > 0 ? numMoney(p.r.subQty) : 1), 6), unit: String(p.r.purchaseUnit || p.r.baseUnit || ""), baseUnitCost: p.r.baseUnitCost,
+        supplierId: supplier.id, supplierName: supplier.name, billDate, billNo, atMs: nowMs,
+      };
       tx.update(p.itemRef, upd);
       if (p.movementRef) {
         stockAdded += 1;
@@ -158,7 +178,7 @@ export async function confirmPurchaseBill(input) {
       receiptNote: note, shiftId: "", businessDate: billDate, businessDateAt: toBusinessDate(billDate),
       transactionId: transactionRef.id, status: "POSTED", batchId: nowMs,
       source: "purchase_bill", purchaseOrderId: poRef.id, poNumber, billNo, billDate,
-      taxType, taxableAmount: bill.taxable, taxAmount: bill.tax, posPayoutId: payout?.id || "", docId: input.docId || "",
+      taxType, taxInclusive: Boolean(input.taxInclusive) && taxType !== "NONE", taxableAmount: bill.taxable, taxAmount: bill.tax, posPayoutId: payout?.id || String(input.posPayoutId || ""), docId: input.docId || "",
       lineCount: billLines.length,
       createdBy: uid, createdAt: serverTimestamp(), createdAtMs: nowMs,
     });
@@ -298,8 +318,8 @@ export async function confirmTotalOnlyBill(input) {
       category, paymentMode: "CREDIT", bankAccountId: "", bankAccountName: "", liabilityType: "ACCOUNTS_PAYABLE",
       receiptNote: note, shiftId: "", businessDate: billDate, businessDateAt: toBusinessDate(billDate),
       transactionId: transactionRef.id, status: "POSTED", batchId: nowMs,
-      source: "purchase_bill", billMode: "TOTAL", purchaseOrderId: "", poNumber: "", billNo, billDate,
-      taxType, taxableAmount: taxable, taxAmount: tax, posPayoutId: payout?.id || "", docId: input.docId || "",
+      source: "purchase_bill", billMode: "TOTAL", taxInclusive: input.taxInclusive !== false && taxType !== "NONE", purchaseOrderId: "", poNumber: "", billNo, billDate,
+      taxType, taxableAmount: taxable, taxAmount: tax, posPayoutId: payout?.id || String(input.posPayoutId || ""), docId: input.docId || "",
       lineCount: 0,
       createdBy: uid, createdByName: String(input.displayName || "").slice(0, 80), createdAt: serverTimestamp(), createdAtMs: nowMs,
     });
@@ -372,4 +392,20 @@ export async function payBillNow(input) {
     });
   });
   return { paymentId: payRef.id, amount, mode, businessDate };
+}
+
+/**
+ * Remove a "total only" bill so a corrected one can be entered (super admin; Firestore rules allow
+ * only super admin to delete purchases). Payments already made stay with the supplier.
+ */
+export async function voidTotalOnlyBill({ purchaseId }) {
+  const ref = doc(db, "purchases", String(purchaseId || ""));
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Bill not found (already changed?). Refresh and try again.");
+    const b = snap.data() || {};
+    if (b.source !== "purchase_bill" || b.billMode !== "TOTAL") throw new Error("This is not a total-only bill.");
+    tx.delete(ref);
+    if (b.transactionId) tx.delete(doc(db, "transactions", b.transactionId));
+  });
 }

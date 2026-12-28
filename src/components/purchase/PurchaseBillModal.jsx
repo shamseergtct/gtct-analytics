@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
-import { collection, doc, getDocs, query, serverTimestamp, setDoc, where } from "firebase/firestore";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where } from "firebase/firestore";
 import { db } from "../../firebase";
 import { formatMoney, numMoney } from "../../utils/money.js";
 import { openBill } from "../../utils/billFloat.js";
+import { docTypeLabel, listOpenDocs, listShopDocs, markDoc, pageUrl } from "../../utils/clientDocs.js";
 import { packFieldsFromItem } from "../../utils/inventoryPack.js";
 import { claimItemNos, codeOwners } from "../../utils/inventoryItemNo.js";
-import { BILL_CATEGORIES, closedMonthFor, computeBill, confirmPurchaseBill, confirmTotalOnlyBill, payBillNow, shopPurchaseTax, vatInsideTotal } from "../../utils/purchaseBill.js";
+import { BILL_CATEGORIES, closedMonthFor, computeBill, confirmPurchaseBill, confirmTotalOnlyBill, payBillNow, shopPurchaseTax, vatInsideTotal, voidPurchaseBill, voidTotalOnlyBill } from "../../utils/purchaseBill.js";
 import { isOperationalBankAccount } from "../../utils/bankAccountTypes.js";
 
 const SUPPLIER_TYPES = new Set(["supplier", "vendor", "both"]);
@@ -51,10 +52,15 @@ const num = "w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 
 export default function PurchaseBillModal({ clientId, client, user, displayName, activeShift, source, onClose, onConfirmed }) {
   const decimals = Number(client?.currencyDecimals ?? 3);
   const currency = client?.currency || "";
-  const tax = shopPurchaseTax(client);
+  // Shop with no purchase tax set: still show VAT (0% to start) so any bill's VAT can be typed.
+  const shopTax = shopPurchaseTax(client);
+  const taxNotSet = shopTax.type === "NONE";
+  const tax = taxNotSet ? { ...shopTax, type: "VAT", rate: 0 } : shopTax;
   const { payout = null, po = null } = source || {};
-  const docId = source?.docId || (payout?.posDocId ? `${clientId}_${payout.posDocId}` : "");
-  const sourceId = payout?.id || po?.id || docId || "new";
+  // Editing a saved bill: { purchase, po } — Confirm reverses it and saves the corrected one.
+  const edit = source?.edit?.purchase ? source.edit : null;
+  const docId = source?.docId || (payout?.posDocId ? `${clientId}_${payout.posDocId}` : "") || (edit ? String(edit.purchase.docId || "") : "");
+  const sourceId = edit ? `edit-${edit.purchase.id}` : payout?.id || po?.id || docId || "new";
   const m = (v) => `${formatMoney(v, decimals)}${currency ? ` ${currency}` : ""}`;
 
   const [items, setItems] = useState([]);
@@ -69,7 +75,7 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   const [newItem, setNewItem] = useState(null);
   const [loaded, setLoaded] = useState(false);
   // Total only (no items) and paying now.
-  const [mode, setMode] = useState(po ? "items" : source?.mode === "total" ? "total" : "items");
+  const [mode, setMode] = useState(edit ? (edit.purchase.billMode === "TOTAL" ? "total" : "items") : po ? "items" : source?.mode === "total" ? "total" : "items");
   const [category, setCategory] = useState("COMMODITY");
   const [totalText, setTotalText] = useState("");
   const [taxText, setTaxText] = useState("");
@@ -78,6 +84,102 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   const [banks, setBanks] = useState([]);
   const [bankId, setBankId] = useState("");
   const [closedMonth, setClosedMonth] = useState("");
+  // Prices on this bill include VAT? Suppliers differ, so it is remembered per supplier on this computer.
+  const [taxInclusive, setTaxInclusive] = useState(false);
+  const vatKey = (sid) => `gtct.vatIncl.${clientId}.${sid}`;
+  function setInclusive(v) {
+    setTaxInclusive(v);
+    // The bill switch sets every line (a line can still be changed on its own after).
+    setLines((cur) => cur.map((l) => ({ ...l, taxIncl: undefined })));
+    if (supplierId) { try { localStorage.setItem(vatKey(supplierId), v ? "1" : "0"); } catch { /* ignore */ } }
+  }
+  const [supplierQuery, setSupplierQuery] = useState("");
+  // Where the window sits: centre (with dark cover) or docked to a half, so the bill photo stays visible.
+  const [dock, setDock] = useState(() => {
+    try { return ["left", "right", "center"].includes(localStorage.getItem("gtct.billDock")) ? localStorage.getItem("gtct.billDock") : "center"; } catch { return "center"; }
+  });
+  const placeWindow = (d) => { setDock(d); try { localStorage.setItem("gtct.billDock", d); } catch { /* ignore */ } };
+  // A bill photo / PDF from this computer, shown beside the form (not uploaded anywhere).
+  const [photo, setPhoto] = useState(null); // { name, pages: [{ url, pdf }], local, docId }
+  const [photoPage, setPhotoPage] = useState(0);
+  const [photoFit, setPhotoFit] = useState(true);
+  const [photoTurn, setPhotoTurn] = useState(0);
+  const [photoMenu, setPhotoMenu] = useState(false);
+  // Menu is placed on screen (fixed) so the docked window's scroll edge never cuts it.
+  const [menuPos, setMenuPos] = useState({ top: 0, left: 0 });
+  const photoBtnRef = useRef(null);
+  const [shopDocs, setShopDocs] = useState(null); // open bills sent by the shop (Documents inbox)
+  // Photo menu filters: text search, day, and older bills already entered (last 2 months).
+  const [docQuery, setDocQuery] = useState("");
+  const [docDay, setDocDay] = useState(""); // "" all · "today" · "yesterday" · "7d" · "YYYY-MM-DD"
+  const [docAll, setDocAll] = useState(false);
+  const [allDocs, setAllDocs] = useState(null);
+  const [linkedDocId, setLinkedDocId] = useState(""); // a shop bill picked here: marked Entered after Confirm
+  useEffect(() => () => { if (photo?.local) photo.pages.forEach((pg) => URL.revokeObjectURL(pg.url)); }, [photo]);
+  function showPhoto(next) {
+    setPhoto(next);
+    setPhotoPage(0);
+    setPhotoFit(true);
+    setPhotoTurn(0);
+    setPhotoMenu(false);
+    if (dock === "center") placeWindow("right");
+  }
+  function openLocalPhoto(file) {
+    if (!file) return;
+    const pdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    if (!pdf && !String(file.type || "").startsWith("image/")) { setErr("Choose a photo (JPG, PNG…) or a PDF."); return; }
+    showPhoto({ name: file.name, pages: [{ url: URL.createObjectURL(file), pdf }], local: true });
+  }
+  async function showAllDocs(on) {
+    setDocAll(on);
+    if (on && allDocs == null) {
+      try {
+        const list = await listShopDocs(clientId);
+        setAllDocs(list.filter((d) => (d.pages || []).length).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      } catch { setAllDocs([]); }
+    }
+  }
+  const dayKey = (ms) => new Date(Number(ms) || 0).toLocaleDateString("en-CA");
+  const menuDocs = (() => {
+    const list = docAll ? allDocs : shopDocs;
+    if (!list) return list;
+    const now = Date.now();
+    const today = dayKey(now);
+    const yesterday = dayKey(now - 864e5);
+    const q = docQuery.trim().toLowerCase();
+    return list.filter((d) => {
+      const day = dayKey(d.createdAt);
+      if (docDay === "today" && day !== today) return false;
+      if (docDay === "yesterday" && day !== yesterday) return false;
+      if (docDay === "7d" && Number(d.createdAt || 0) < now - 7 * 864e5) return false;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(docDay) && day !== docDay) return false;
+      if (!q) return true;
+      const when = d.createdAt ? new Date(Number(d.createdAt)).toLocaleString("en-GB", { day: "numeric", month: "short" }) : "";
+      return [docTypeLabel(d.type), d.note, d.createdByName, d.status, when].some((x) => String(x || "").toLowerCase().includes(q));
+    });
+  })();
+  async function togglePhotoMenu() {
+    const open = !photoMenu;
+    if (open && photoBtnRef.current) {
+      const r = photoBtnRef.current.getBoundingClientRect();
+      const w = Math.min(400, window.innerWidth - 16);
+      setMenuPos({ top: Math.round(r.bottom + 6), left: Math.round(Math.max(8, Math.min(r.left, window.innerWidth - w - 8))) });
+    }
+    setPhotoMenu(open);
+    if (open && shopDocs == null) {
+      try {
+        const list = await listOpenDocs(clientId);
+        setShopDocs(list.filter((d) => (d.pages || []).length).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      } catch { setShopDocs([]); }
+    }
+  }
+  async function openShopDoc(d) {
+    try {
+      const pages = await Promise.all((d.pages || []).map(async (pg) => ({ url: await pageUrl(pg.path), pdf: pg.contentType === "application/pdf" })));
+      showPhoto({ name: `${docTypeLabel(d.type)}${d.note ? ` · ${d.note}` : ""}`, pages, docId: d.id });
+      if (!docId) setLinkedDocId(d.id);
+    } catch (e) { setErr(e?.message || "Could not open the bill photo."); }
+  }
 
   // Items, suppliers; lines from the draft, the purchase order, or one empty line.
   useEffect(() => {
@@ -91,7 +193,7 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
       const list = inv.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => x.isActive !== false);
       setItems(list);
       // No stock items yet: start with Total only (items can still be chosen).
-      if (!po && !source?.mode && list.length === 0) setMode("total");
+      if (!po && !edit && !source?.mode && list.length === 0) setMode("total");
       const bankList = bk ? bk.docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => a.isActive !== false && isOperationalBankAccount(a)) : [];
       setBanks(bankList);
       if (bankList.length === 1) setBankId(bankList[0].id);
@@ -109,6 +211,30 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
         if (draft.category) setCategory(draft.category);
         if (draft.totalText) setTotalText(draft.totalText);
         if (draft.taxText) { setTaxText(draft.taxText); setTaxTouched(true); }
+        if (typeof draft.taxInclusive === "boolean") setTaxInclusive(draft.taxInclusive);
+      } else if (edit) {
+        // Fill in the saved bill.
+        const b = edit.purchase;
+        setSupplierId(b.partyId || "");
+        setTaxInclusive(b.billMode === "TOTAL" ? b.taxInclusive !== false : Boolean(b.taxInclusive));
+        setBillNo(b.billNo || "");
+        setBillDate(b.billDate || b.businessDate || today());
+        if (b.billMode === "TOTAL") {
+          setCategory(b.category || "COMMODITY");
+          setTotalText(rateText(b.amount, decimals));
+          if (Number(b.taxAmount) > 0) { setTaxText(rateText(b.taxAmount, decimals)); setTaxTouched(true); }
+        } else {
+          const byId = new Map(list.map((x) => [x.id, x]));
+          setLines((edit.po?.bill?.lines || []).map((l, i) => ({
+            ...packFieldsFromItem(byId.get(l.itemId) || l), key: `e${i}-${l.itemId}`,
+            itemId: l.itemId, itemCode: l.itemCode, itemName: l.itemName, itemText: `${l.itemCode} · ${l.itemName}`,
+            purchaseUnit: l.purchaseUnit || "", baseUnit: l.baseUnit || "pcs", subQty: Number(l.subQty) || 0,
+            qty: qtyText(l.qty), subUnitQty: Number(l.subUnitQty) ? qtyText(l.subUnitQty) : "",
+            unitRate: rateText(l.unitRate, decimals), taxRate: String(l.taxRate ?? tax.rate ?? 0),
+            taxMode: l.taxMode === "amt" ? "amt" : "pct", taxAmt: l.taxMode === "amt" ? rateText(l.tax, decimals) : "",
+            taxIncl: typeof l.taxIncl === "boolean" ? l.taxIncl : undefined,
+          })));
+        }
       } else if (po?.lines?.length) {
         const byId = new Map(list.map((x) => [x.id, x]));
         setLines(po.lines.map((l) => {
@@ -149,25 +275,39 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   const [newSupplier, setNewSupplier] = useState(null); // { name, contact } while adding
   const itemById = useMemo(() => new Map(items.map((x) => [x.id, x])), [items]);
   const itemByLabel = useMemo(() => new Map(items.map((x) => [`${x.itemCode} · ${x.itemName}`.toLowerCase(), x])), [items]);
-  const bill = computeBill(lines.map((l) => ({ ...l, qty: numMoney(l.qty), subUnitQty: numMoney(l.subUnitQty), unitRate: numMoney(l.unitRate) })), decimals, tax.type);
+  const bill = computeBill(lines.map((l) => ({ ...l, qty: numMoney(l.qty), subUnitQty: numMoney(l.subUnitQty), unitRate: numMoney(l.unitRate) })), decimals, tax.type, { inclusive: taxInclusive });
   // Totals for either level.
   const totalNum = numMoney(totalText);
-  const autoTax = tax.type === "NONE" ? 0 : vatInsideTotal(totalNum, tax.rate, decimals);
+  // Total only: the typed total includes VAT, or is the amount before VAT (VAT added on top).
+  const autoTax = tax.type === "NONE" ? 0
+    : taxInclusive ? vatInsideTotal(totalNum, tax.rate, decimals)
+      : Number(((totalNum * tax.rate) / 100).toFixed(decimals));
   const taxNum = tax.type === "NONE" ? 0 : taxTouched ? numMoney(taxText) : autoTax;
   const T = mode === "items"
     ? { taxable: bill.taxable, tax: bill.tax, total: bill.total }
-    : { taxable: numMoney(totalNum - taxNum), tax: taxNum, total: totalNum };
+    : taxInclusive || tax.type === "NONE"
+      ? { taxable: numMoney(totalNum - taxNum), tax: taxNum, total: totalNum }
+      : { taxable: totalNum, tax: taxNum, total: numMoney(totalNum + taxNum) };
   const paid = payout ? Number(payout.totalCents || 0) / 10 ** decimals : 0;
   const printedNum = printed.trim() === "" ? null : numMoney(printed);
   const printedOk = mode === "total" || printedNum == null || Math.abs(printedNum - T.total) < 0.5 / 10 ** decimals;
   const supplier = parties.find((p) => p.id === supplierId) || null;
-  const payOk = payout || payMode === "credit" || (payMode === "bank" ? Boolean(bankId) : activeShift?.status === "OPEN");
+  const payOk = payout || edit || payMode === "credit" || (payMode === "bank" ? Boolean(bankId) : activeShift?.status === "OPEN");
   const valid = mode === "total"
     ? Boolean(supplier) && T.total > 0 && T.tax >= 0 && T.tax < T.total && Boolean(category) && payOk
     : supplier && bill.rows.some((r) => r.itemId && r.baseQty > 0) && bill.total > 0 && printedOk && payOk
       && lines.every((l) => !l.itemId || numMoney(l.qty) > 0 || numMoney(l.subUnitQty) > 0)
       && lines.every((l) => !l.newItem || l.itemId);
   const unmatchedNew = mode === "items" ? lines.filter((l) => l.newItem && !l.itemId).length : 0;
+
+  useEffect(() => {
+    if (!supplierId || edit) return;
+    try {
+      const v = localStorage.getItem(vatKey(supplierId));
+      if (v != null) setTaxInclusive(v === "1");
+    } catch { /* ignore */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [supplierId]);
 
   // Bill dated in a month already closed: still allowed, but Month close needs Redo.
   useEffect(() => {
@@ -176,17 +316,35 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
     return () => { alive = false; };
   }, [clientId, billDate]);
 
+  /** Last purchase price per purchase unit (from the last bill, or the item's cost per stock unit). */
+  function lastPrice(it, purchaseUnit, subQty) {
+    if (!it) return 0;
+    const unit = purchaseUnit || it.baseUnit || "";
+    const per = Number(subQty) > 0 ? Number(subQty) : 1;
+    const lp = it.lastPurchase && typeof it.lastPurchase === "object" ? it.lastPurchase : null;
+    if (lp && String(lp.unit || "") === String(unit) && Number(lp.rate) > 0) return Number(lp.rate);
+    const base = Number(lp?.baseUnitCost ?? it.cost);
+    return base > 0 ? base * per : 0;
+  }
+
   const setLine = (key, patch) => setLines((cur) => cur.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   function pickItem(key, text) {
     const it = itemByLabel.get(String(text).toLowerCase()) || items.find((x) => norm(x.itemCode) === norm(text));
     if (!it) { setLine(key, { itemText: text, itemId: "" }); return; }
     const pack = packFieldsFromItem(it);
-    setLine(key, { itemText: `${it.itemCode} · ${it.itemName}`, itemId: it.id, itemCode: it.itemCode, itemName: it.itemName,
-      purchaseUnit: pack.purchaseUnit || it.purchaseUnit || "", subQty: pack.subQty || 0, baseUnit: it.baseUnit || "pcs" });
+    const purchaseUnit = pack.purchaseUnit || it.purchaseUnit || "";
+    const subQty = pack.subQty || 0;
+    const last = lastPrice(it, purchaseUnit || it.baseUnit, subQty);
+    setLines((cur) => cur.map((l) => (l.key !== key ? l : {
+      ...l, itemText: `${it.itemCode} · ${it.itemName}`, itemId: it.id, itemCode: it.itemCode, itemName: it.itemName,
+      purchaseUnit, subQty, baseUnit: it.baseUnit || "pcs",
+      // Last purchase price goes straight into Rate (only when it is still empty).
+      unitRate: String(l.unitRate ?? "").trim() === "" && last > 0 ? Number(last).toFixed(decimals) : l.unitRate,
+    })));
   }
   function saveDraft() {
     try {
-      localStorage.setItem(draftKey(clientId, sourceId), JSON.stringify({ lines, supplierId, billNo, billDate, printed, mode, category, totalText, taxText: taxTouched ? taxText : "", savedAt: Date.now() }));
+      localStorage.setItem(draftKey(clientId, sourceId), JSON.stringify({ lines, supplierId, billNo, billDate, printed, mode, category, totalText, taxText: taxTouched ? taxText : "", taxInclusive, savedAt: Date.now() }));
       setErr("");
       onClose("Draft saved on this computer. Open it again to finish.");
     } catch (e) { setErr(e?.message || "Could not save the draft."); }
@@ -249,10 +407,24 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
     try {
       const who = { id: supplier.id, name: supplier.name, type: supplier.type };
       let out;
+      let billPo = po;
+      if (edit) {
+        // Reverse the saved bill (purchase, VAT, stock it added), then save the corrected one below.
+        if (edit.po?.id) {
+          const fresh = await getDoc(doc(db, "purchase_orders", edit.po.id));
+          if (!fresh.exists() || !fresh.data()?.bill?.purchaseId) throw new Error("This bill was already changed. Refresh and try again.");
+          await voidPurchaseBill({ clientId, po: { id: fresh.id, ...fresh.data() }, reason: "Edited: corrected bill entered", user, displayName });
+          const after = await getDoc(doc(db, "purchase_orders", edit.po.id));
+          billPo = { id: after.id, ...after.data() };
+        } else {
+          await voidTotalOnlyBill({ purchaseId: edit.purchase.id });
+        }
+      }
+      const keepPayout = edit ? String(edit.purchase.posPayoutId || "") : "";
       if (mode === "total") {
         out = await confirmTotalOnlyBill({
-          clientId, supplier: who, billNo, billDate, category, total: T.total, taxAmount: T.tax, taxType: tax.type, taxRegNo: tax.regNo,
-          decimals, payout, docId, user, displayName,
+          clientId, supplier: who, billNo, billDate, category, total: T.total, taxAmount: T.tax, taxType: tax.type, taxRegNo: tax.regNo, taxInclusive,
+          decimals, payout, docId: docId || linkedDocId, user, displayName, posPayoutId: keepPayout,
         });
       } else {
         const rows = bill.rows.filter((r) => r.itemId && r.baseQty > 0).map((r) => {
@@ -260,15 +432,15 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
           return { ...r, itemCode: r.itemCode || it.itemCode, itemName: r.itemName || it.itemName, baseUnit: r.baseUnit || it.baseUnit || "pcs" };
         });
         out = await confirmPurchaseBill({
-          clientId, supplier: who, billNo, billDate, taxType: tax.type, taxRegNo: tax.regNo,
-          lines: rows, decimals, po, payout, docId, user, displayName, shiftId: activeShift?.status === "OPEN" ? activeShift.id : "",
+          clientId, supplier: who, billNo, billDate, taxType: tax.type, taxRegNo: tax.regNo, taxInclusive,
+          lines: rows, decimals, po: edit && mode === "items" ? (billPo?.id ? billPo : null) : po, payout, docId: docId || linkedDocId, user, displayName, posPayoutId: keepPayout, shiftId: activeShift?.status === "OPEN" ? activeShift.id : "",
         });
       }
       try { localStorage.removeItem(draftKey(clientId, sourceId)); } catch { /* ignore */ }
       // Paid now (no POS payout): the payment is a second step; the bill stays saved if it fails.
       let payment = null;
       let payError = "";
-      if (!payout && payMode !== "credit") {
+      if (!payout && !edit && payMode !== "credit") {
         try {
           payment = await payBillNow({
             clientId, supplier: who, amount: out.total, mode: payMode === "bank" ? "BANK" : "CASH",
@@ -278,7 +450,13 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
           payError = e?.message || "Payment not saved.";
         }
       }
-      await onConfirmed?.(out, { supplier, billNo, payment, payError, closedMonth });
+      // A shop bill picked here (not the bill this window was opened for): mark it Entered in Documents.
+      if (linkedDocId && !docId) {
+        try {
+          await markDoc(linkedDocId, "ENTERED", user, displayName, { amount: out.total, entries: 1, purchaseIds: [out.purchaseId], poNumber: out.poNumber });
+        } catch { /* stays open in Documents; the office can mark it there */ }
+      }
+      await onConfirmed?.(out, { supplier, billNo, payment, payError, closedMonth, edited: Boolean(edit) });
     } catch (e) {
       setErr(e?.message || "Not saved.");
     } finally {
@@ -287,19 +465,109 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
   }
 
   const due = payout ? numMoney(T.total - paid) : T.total;
-  const title = payout ? `from POS payout #${payout.no}` : po?.poNumber ? po.poNumber : docId ? "from a document" : "new";
+  const title = edit ? `edit · ${edit.purchase.vendorName || ""}${edit.purchase.billNo ? ` · ${edit.purchase.billNo}` : ""}` : payout ? `from POS payout #${payout.no}` : po?.poNumber ? po.poNumber : docId ? "from a document" : "new";
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/70 p-3 sm:p-6">
-      <div className="w-full max-w-4xl rounded-2xl border border-slate-800 bg-slate-950 shadow-xl" role="dialog" aria-label="Purchase bill">
+    <div className={dock === "center"
+      ? "fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/70 p-3 sm:p-6"
+      : "pointer-events-none fixed inset-0 z-50"}>
+      {photo && dock !== "center" ? (
+        <div className={`pointer-events-auto fixed bottom-0 top-0 flex w-full flex-col border-slate-800 bg-slate-950 sm:w-1/2 ${dock === "left" ? "right-0 border-l" : "left-0 border-r"}`}
+          role="region" aria-label="Bill photo">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 text-sm">
+            <span className="min-w-0 truncate text-slate-300">📄 {photo.name}</span>
+            <span className="flex gap-1">
+              {photo.pages.length > 1 ? (
+                <>
+                  <button type="button" className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40" disabled={photoPage === 0} onClick={() => { setPhotoPage((n) => n - 1); setPhotoTurn(0); }} aria-label="Previous page">◀</button>
+                  <span className="px-1 text-xs text-slate-400">{photoPage + 1} / {photo.pages.length}</span>
+                  <button type="button" className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40" disabled={photoPage >= photo.pages.length - 1} onClick={() => { setPhotoPage((n) => n + 1); setPhotoTurn(0); }} aria-label="Next page">▶</button>
+                </>
+              ) : null}
+              {!photo.pages[photoPage]?.pdf ? (
+                <>
+                  <button type="button" className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800" onClick={() => setPhotoFit((v) => !v)}>{photoFit ? "Zoom 100%" : "Fit"}</button>
+                  <button type="button" className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800" onClick={() => setPhotoTurn((t) => (t + 90) % 360)} aria-label="Rotate photo">⟳ Rotate</button>
+                </>
+              ) : null}
+              <button type="button" className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800" onClick={() => setPhoto(null)} aria-label="Close photo">✕</button>
+            </span>
+          </div>
+          <div className="flex-1 overflow-auto bg-black/40 p-2">
+            {photo.pages[photoPage]?.pdf ? (
+              <iframe title="Bill PDF" src={photo.pages[photoPage].url} className="h-full w-full rounded bg-white" />
+            ) : (
+              <img src={photo.pages[photoPage]?.url} alt="Bill photo" style={{ transform: `rotate(${photoTurn}deg)` }}
+                className={photoFit ? "mx-auto max-h-full max-w-full object-contain" : "max-w-none"} />
+            )}
+          </div>
+        </div>
+      ) : null}
+      <div className={dock === "center"
+        ? "w-full max-w-4xl rounded-2xl border border-slate-800 bg-slate-950 shadow-xl"
+        : `pointer-events-auto fixed bottom-0 top-0 w-full overflow-y-auto border-slate-800 bg-slate-950 shadow-2xl sm:w-1/2 ${dock === "left" ? "left-0 border-r" : "right-0 border-l"}`}
+        role="dialog" aria-label="Purchase bill">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3">
           <div>
             <div className="font-semibold text-slate-100">Purchase bill · {title}</div>
             <div className="text-xs text-slate-400">
-              {tax.type === "NONE" ? "No VAT / GST for this shop" : `${tax.type} ${tax.rate}%${tax.regNo ? ` · Reg. ${tax.regNo}` : ""} — rates without tax, tax kept apart`}
+              {taxNotSet ? <>VAT 0% by default (type the VAT of each line) · <a href="/clients" className="text-sky-300 underline">set Purchase tax in Clients</a></> : `${tax.type} ${tax.rate}%${tax.regNo ? ` · Reg. ${tax.regNo}` : ""} — rates without tax, tax kept apart`}
             </div>
           </div>
           <div className="flex gap-2">
             {docId ? <button type="button" className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-sky-200 hover:bg-slate-800" onClick={() => openBill(docId)}>📄 Bill photo</button> : null}
+            <span className="relative">
+              <button type="button" ref={photoBtnRef} onClick={() => void togglePhotoMenu()} aria-expanded={photoMenu}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-sky-200 hover:bg-slate-800">🖼 Open bill photo ▾</button>
+              {photoMenu ? (
+                <>
+                <button type="button" className="fixed inset-0 z-[70] cursor-default" aria-label="Close photo menu" onClick={() => setPhotoMenu(false)} />
+                <div className="fixed z-[80] w-[min(400px,calc(100vw-16px))] overflow-hidden rounded-xl border border-slate-600 bg-slate-900 shadow-2xl ring-1 ring-black/60" role="menu"
+                  style={{ top: menuPos.top, left: menuPos.left }}>
+                  <div className="space-y-2 border-b border-slate-800 px-3 py-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Sent by the shop</div>
+                    <input type="search" value={docQuery} onChange={(e) => setDocQuery(e.target.value)} placeholder="Search note, sender, date…"
+                      className={field} aria-label="Search bill photos" autoFocus />
+                    <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Photo date">
+                      {[["", "All"], ["today", "Today"], ["yesterday", "Yesterday"], ["7d", "7 days"]].map(([v, label]) => (
+                        <button key={v || "all"} type="button" aria-pressed={docDay === v} onClick={() => setDocDay(v)}
+                          className={`rounded-full px-2.5 py-1 text-xs font-semibold ${docDay === v ? "bg-slate-700 text-white" : "border border-slate-700 text-slate-400 hover:text-white"}`}>{label}</button>
+                      ))}
+                      <input type="date" value={/^\d{4}-/.test(docDay) ? docDay : ""} onChange={(e) => setDocDay(e.target.value)} aria-label="Photo date pick"
+                        className="ml-auto rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200" />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-400">
+                      <input type="checkbox" checked={docAll} onChange={(e) => void showAllDocs(e.target.checked)} />
+                      Also show bills already entered (last 2 months)
+                    </label>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto">
+                    {menuDocs == null ? <div className="px-3 py-2 text-sm text-slate-400">Loading…</div> : null}
+                    {menuDocs && !menuDocs.length ? <div className="px-3 py-2 text-sm text-slate-400">{docQuery || docDay ? "No bill photo matches." : "No open bills from the shop."}</div> : null}
+                    {(menuDocs || []).map((d) => (
+                      <button key={d.id} type="button" role="menuitem" onClick={() => void openShopDoc(d)}
+                        className={`block w-full border-b border-slate-800 px-3 py-2 text-left text-sm last:border-b-0 hover:bg-slate-800 ${photo?.docId === d.id ? "bg-slate-800" : ""}`}>
+                        <span className="block font-medium text-slate-100">{docTypeLabel(d.type)}{d.note ? ` · ${d.note}` : ""}</span>
+                        <span className="block text-xs text-slate-500">
+                          {d.createdAt ? new Date(Number(d.createdAt)).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}
+                          {d.createdByName ? ` · ${d.createdByName}` : ""} · {(d.pages || []).length} page{(d.pages || []).length === 1 ? "" : "s"}{d.status === "QUERY" ? " · question open" : ""}{d.status === "ENTERED" ? " · entered" : ""}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <label className="block cursor-pointer border-t border-slate-700 bg-slate-950 px-3 py-2 text-sm text-sky-200 hover:bg-slate-800">
+                    💻 From this computer…
+                    <input type="file" accept="image/*,application/pdf" className="sr-only" onChange={(e) => { openLocalPhoto(e.target.files?.[0]); e.target.value = ""; }} />
+                  </label>
+                </div>
+                </>
+              ) : null}
+            </span>
+            <span className="inline-flex rounded-lg border border-slate-700 p-0.5" role="group" aria-label="Window position">
+              {[["left", "◧", "Move to the left half"], ["center", "▣", "Centre"], ["right", "◨", "Move to the right half"]].map(([d, icon, label]) => (
+                <button key={d} type="button" onClick={() => placeWindow(d)} aria-label={label} title={label} aria-pressed={dock === d}
+                  className={`rounded-md px-2 py-1 text-sm ${dock === d ? "bg-slate-700 text-white" : "text-slate-400 hover:text-white"}`}>{icon}</button>
+              ))}
+            </span>
             <button type="button" className="text-slate-400 hover:text-slate-200" onClick={() => onClose()} aria-label="Close" disabled={Boolean(busy)}>✕</button>
           </div>
         </div>
@@ -315,9 +583,18 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                     setSupplierId(e.target.value);
                   }}>
                   <option value="">Choose supplier…</option>
-                  {suppliers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.contact ? ` · ${p.contact}` : ""}</option>)}
                   {!po?.vendorId ? <option value="__new">+ New supplier…</option> : null}
+                  {suppliers.filter((p) => !supplierQuery.trim() || p.id === supplierId || norm(p.name).includes(norm(supplierQuery))).map((p) => <option key={p.id} value={p.id}>{p.name}{p.contact ? ` · ${p.contact}` : ""}</option>)}
                 </select>
+                {suppliers.length > 8 && !po?.vendorId ? (
+                  <input className={`${field} mt-1`} value={supplierQuery} placeholder="Search supplier…" aria-label="Search supplier"
+                    onChange={(e) => {
+                      const q = e.target.value;
+                      setSupplierQuery(q);
+                      const hits = suppliers.filter((p) => norm(p.name).includes(norm(q)));
+                      if (q.trim() && hits.length === 1) { setSupplierId(hits[0].id); setNewSupplier(null); }
+                    }} />
+                ) : null}
                 {newSupplier ? (
                   <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-sky-900 bg-sky-950/30 p-2">
                     <label className="min-w-[10rem] flex-1 text-[11px] text-slate-400">New supplier name
@@ -359,49 +636,93 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
               </div>
             ) : null}
 
+            {tax.type !== "NONE" ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-400">Prices on this bill (all lines)</span>
+                <div className="inline-flex rounded-full border border-slate-700 bg-slate-900 p-0.5" role="radiogroup" aria-label="VAT on this bill">
+                  {[[false, `excl. ${tax.type} (added on top)`], [true, `incl. ${tax.type}`]].map(([v, label]) => (
+                    <button key={String(v)} type="button" role="radio" aria-checked={taxInclusive === v} onClick={() => setInclusive(v)}
+                      className={`rounded-full px-3 py-1 text-sm font-semibold ${taxInclusive === v ? "bg-slate-700 text-white" : "text-slate-400 hover:text-white"}`}>{label}</button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-slate-500">Remembered for this supplier. Each line can be changed below. Stock cost is always without {tax.type}.</span>
+              </div>
+            ) : null}
+
             {mode === "items" ? (<>
-            <div className="overflow-x-auto rounded-lg border border-slate-800">
-              <table className="w-full min-w-[640px] text-sm">
-                <thead className="bg-slate-900/70 text-xs text-slate-400">
-                  <tr>
-                    <th className="px-2 py-2 text-left font-medium">Item</th>
-                    <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
-                    <th className="w-20 px-2 py-2 text-right font-medium">+ pcs</th>
-                    <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
-                    {tax.type !== "NONE" ? <th className="w-16 px-2 py-2 text-right font-medium">{tax.type} %</th> : null}
-                    <th className="w-28 px-2 py-2 text-right font-medium">Total</th>
-                    <th className="w-8" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {lines.map((l, i) => {
-                    const r = bill.rows[i] || {};
-                    const unit = l.purchaseUnit || l.baseUnit || "";
-                    return (
-                      <tr key={l.key}>
-                        <td className="px-2 py-1.5">
-                          <input className={field} list="bill-items" placeholder="Search code or name" value={l.itemText ?? (l.itemId ? `${l.itemCode} · ${l.itemName}` : "")}
-                            onChange={(e) => pickItem(l.key, e.target.value)} aria-label={`Item line ${i + 1}`} />
-                          {l.newItem && !l.itemId ? (
-                            <div className="mt-1 rounded-md border border-purple-800 bg-purple-950/50 px-2 py-1 text-[11px] text-purple-100">
-                              <b>{l.newName || "New item"}</b> is not in inventory —{" "}
-                              <button type="button" className="font-semibold text-purple-200 underline" onClick={() => setNewItem({ name: l.newName || "", unit: l.newUnit || "pcs", forKey: l.key })}>Create item</button>
-                              {" "}or pick an item above to match it.
+            <div className="space-y-3">
+              {lines.map((l, i) => {
+                const r = bill.rows[i] || {};
+                const unit = l.purchaseUnit || l.baseUnit || "";
+                const lineIncl = typeof l.taxIncl === "boolean" ? l.taxIncl : taxInclusive;
+                const seg = (on) => `px-3 py-1.5 text-xs font-semibold ${on ? "bg-slate-700 text-white" : "text-slate-400 hover:text-white"}`;
+                return (
+                  <div key={l.key} className="relative rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+                    <button type="button" className="absolute right-3 top-2 text-slate-500 hover:text-rose-300" aria-label={`Remove line ${i + 1}`}
+                      onClick={() => setLines((cur) => cur.filter((x) => x.key !== l.key))}>✕</button>
+                    <div className="grid grid-cols-12 gap-3">
+                      <label className="col-span-12 text-xs text-slate-400 sm:col-span-6">Item {i + 1}
+                        <input className={`${field} mt-1 py-2`} list="bill-items" placeholder="Search code or name" value={l.itemText ?? (l.itemId ? `${l.itemCode} · ${l.itemName}` : "")}
+                          onChange={(e) => pickItem(l.key, e.target.value)} aria-label={`Item line ${i + 1}`} />
+                        {l.newItem && !l.itemId ? (
+                          <div className="mt-1 rounded-md border border-purple-800 bg-purple-950/50 px-2 py-1 text-[11px] text-purple-100">
+                            <b>{l.newName || "New item"}</b> is not in inventory —{" "}
+                            <button type="button" className="font-semibold text-purple-200 underline" onClick={() => setNewItem({ name: l.newName || "", unit: l.newUnit || "pcs", forKey: l.key })}>Create item</button>
+                            {" "}or pick an item above to match it.
+                          </div>
+                        ) : null}
+                        {l.itemId && l.subQty > 0 ? <span className="mt-1 block text-xs text-slate-500">1 {l.purchaseUnit || "pack"} = {l.subQty} {l.baseUnit || "pcs"} · stock +{qtyText(r.baseQty || 0)} {l.baseUnit || "pcs"}</span> : null}
+                      </label>
+                      <label className={`col-span-4 text-xs text-slate-400 ${l.subQty > 0 ? "sm:col-span-2" : "sm:col-span-3"}`}>Qty{unit ? ` (${unit})` : ""}
+                        <input className={`${num} mt-1 py-2`} inputMode="decimal" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} onBlur={() => setLine(l.key, { qty: qtyText(l.qty) })} aria-label={`Qty line ${i + 1}`} placeholder="0" />
+                      </label>
+                      {l.subQty > 0 ? (
+                        <label className="col-span-4 text-xs text-slate-400 sm:col-span-2">+ loose {l.baseUnit || "pcs"}
+                          <input className={`${num} mt-1 py-2`} inputMode="decimal" value={l.subUnitQty} onChange={(e) => setLine(l.key, { subUnitQty: e.target.value })} onBlur={() => setLine(l.key, { subUnitQty: qtyText(l.subUnitQty) })} aria-label={`Loose pcs line ${i + 1}`} placeholder="0" />
+                        </label>
+                      ) : null}
+                      <label className={`col-span-4 text-xs text-slate-400 ${l.subQty > 0 ? "sm:col-span-2" : "sm:col-span-3"}`}>Rate per {unit || "unit"}
+                        <input className={`${num} mt-1 py-2`} inputMode="decimal" value={l.unitRate} onChange={(e) => setLine(l.key, { unitRate: e.target.value })} onBlur={() => setLine(l.key, { unitRate: rateText(l.unitRate, decimals) })} aria-label={`Rate line ${i + 1}`} placeholder={formatMoney(0, decimals)} />
+                      </label>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-end gap-x-5 gap-y-3 border-t border-slate-800/70 pt-3">
+                      <div className="text-xs text-slate-400">{tax.type}
+                        <div className="mt-1 flex items-center gap-2">
+                          <div className="inline-flex overflow-hidden rounded-lg border border-slate-700" role="radiogroup" aria-label={`${tax.type} percent or amount, item ${i + 1}`}>
+                            <button type="button" role="radio" aria-checked={l.taxMode !== "amt"} className={seg(l.taxMode !== "amt")} aria-label={`VAT as percent line ${i + 1}`}
+                              onClick={() => setLine(l.key, { taxMode: "pct" })}>%</button>
+                            <button type="button" role="radio" aria-checked={l.taxMode === "amt"} className={seg(l.taxMode === "amt")} aria-label={`VAT as amount line ${i + 1}`}
+                              onClick={() => { if (l.taxMode !== "amt") setLine(l.key, { taxMode: "amt", taxAmt: r.tax ? rateText(r.tax, decimals) : "" }); }}>Amount</button>
+                          </div>
+                          {l.taxMode === "amt" ? (
+                            <div className="w-28">
+                              <input className={`${num} py-2`} inputMode="decimal" value={l.taxAmt ?? ""} placeholder={formatMoney(0, decimals)}
+                                onChange={(e) => setLine(l.key, { taxAmt: e.target.value })} onBlur={() => setLine(l.key, { taxAmt: rateText(l.taxAmt, decimals) })}
+                                aria-label={`Tax amount line ${i + 1}`} />
                             </div>
-                          ) : null}
-                          {l.itemId && l.subQty > 0 ? <div className="mt-0.5 text-xs text-slate-500">1 {l.purchaseUnit || "pack"} = {l.subQty} {l.baseUnit || "pcs"} · stock +{qtyText(r.baseQty || 0)} {l.baseUnit || "pcs"}</div> : null}
-                        </td>
-                        <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.qty} onChange={(e) => setLine(l.key, { qty: e.target.value })} onBlur={() => setLine(l.key, { qty: qtyText(l.qty) })} aria-label={`Qty line ${i + 1}`} placeholder={unit} /></td>
-                        <td className="px-2 py-1.5">{l.subQty > 0 ? <input className={num} inputMode="decimal" value={l.subUnitQty} onChange={(e) => setLine(l.key, { subUnitQty: e.target.value })} onBlur={() => setLine(l.key, { subUnitQty: qtyText(l.subUnitQty) })} aria-label={`Loose pcs line ${i + 1}`} /> : null}</td>
-                        <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.unitRate} onChange={(e) => setLine(l.key, { unitRate: e.target.value })} onBlur={() => setLine(l.key, { unitRate: rateText(l.unitRate, decimals) })} aria-label={`Rate line ${i + 1}`} placeholder={`per ${unit || "unit"}`} /></td>
-                        {tax.type !== "NONE" ? <td className="px-2 py-1.5"><input className={num} inputMode="decimal" value={l.taxRate} onChange={(e) => setLine(l.key, { taxRate: e.target.value })} aria-label={`Tax line ${i + 1}`} /></td> : null}
-                        <td className="px-2 py-1.5 text-right tabular-nums text-slate-200">{formatMoney(r.total || 0, decimals)}</td>
-                        <td className="px-1 text-center"><button type="button" className="text-slate-500 hover:text-rose-300" aria-label={`Remove line ${i + 1}`} onClick={() => setLines((cur) => cur.filter((x) => x.key !== l.key))}>✕</button></td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          ) : (
+                            <div className="relative w-24">
+                              <input className={`${num} py-2 pr-6`} inputMode="decimal" value={l.taxRate} onChange={(e) => setLine(l.key, { taxRate: e.target.value })} aria-label={`Tax line ${i + 1}`} />
+                              <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-500">%</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-400">Rate is
+                        <div className="mt-1 inline-flex overflow-hidden rounded-lg border border-slate-700" role="radiogroup" aria-label={`${tax.type} included or not, item ${i + 1}`}>
+                          <button type="button" role="radio" aria-checked={!lineIncl} className={seg(!lineIncl)} aria-label={`Excl. VAT line ${i + 1}`} onClick={() => setLine(l.key, { taxIncl: false })}>excl. {tax.type}</button>
+                          <button type="button" role="radio" aria-checked={lineIncl} className={seg(lineIncl)} aria-label={`Incl. VAT line ${i + 1}`} onClick={() => setLine(l.key, { taxIncl: true })}>incl. {tax.type}</button>
+                        </div>
+                      </div>
+                      <div className="ml-auto flex items-end gap-5 text-right tabular-nums">
+                        <div className="text-xs text-slate-400">Without {tax.type}<div className="mt-1 text-sm text-slate-200">{formatMoney(r.taxable || 0, decimals)}</div></div>
+                        <div className="text-xs text-slate-400">{tax.type} amount<div className="mt-1 text-sm text-amber-200" aria-label={`VAT amount line ${i + 1}`}>{formatMoney(r.tax || 0, decimals)}</div></div>
+                        <div className="text-xs text-slate-400">Line total<div className="mt-1 text-base font-semibold text-white" aria-label={`Line total ${i + 1}`}>{formatMoney(r.total || 0, decimals)}</div></div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
               <datalist id="bill-items">{items.map((x) => <option key={x.id} value={`${x.itemCode} · ${x.itemName}`} />)}</datalist>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -430,14 +751,14 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                     {BILL_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                   </select>
                 </label>
-                <label className="text-xs text-slate-400">Total on the bill
+                <label className="text-xs text-slate-400">{tax.type === "NONE" || taxInclusive ? "Total on the bill" : `Total before ${tax.type}`}
                   <input className={num} inputMode="decimal" value={totalText} onChange={(e) => setTotalText(e.target.value)} onBlur={() => setTotalText(rateText(totalText, decimals))} placeholder={formatMoney(0, decimals)} aria-label="Bill total" />
                 </label>
                 {tax.type !== "NONE" ? (
-                  <label className="text-xs text-slate-400">{tax.type} inside the total
+                  <label className="text-xs text-slate-400">{taxInclusive ? `${tax.type} inside the total` : `${tax.type} added`}
                     <input className={num} inputMode="decimal" value={taxTouched ? taxText : (autoTax ? formatMoney(autoTax, decimals) : "")}
-                      onChange={(e) => { setTaxTouched(true); setTaxText(e.target.value); }} placeholder={`${tax.rate}% = auto`} aria-label="Tax inside the total" />
-                    {taxTouched ? <button type="button" className="mt-1 text-[11px] text-sky-300" onClick={() => { setTaxTouched(false); setTaxText(""); }}>Use {tax.rate}% again</button> : null}
+                      onChange={(e) => { setTaxTouched(true); setTaxText(e.target.value); }} placeholder={taxNotSet ? formatMoney(0, decimals) : `${tax.rate}% = auto`} aria-label="Tax inside the total" />
+                    {taxTouched && !taxNotSet ? <button type="button" className="mt-1 text-[11px] text-sky-300" onClick={() => { setTaxTouched(false); setTaxText(""); }}>Use {tax.rate}% again</button> : null}
                   </label>
                 ) : <div className="text-xs text-slate-500 sm:self-end">No VAT / GST for this shop.</div>}
               </div>
@@ -478,6 +799,10 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                   </>
                 ) : (
                   <>
+                    {edit ? (
+                      <div className="text-xs text-slate-400">Editing: payments already made stay with the supplier (see Payments &amp; Receipts).</div>
+                    ) : null}
+                    {edit ? null : <>
                     <div className="text-xs text-slate-400">Payment</div>
                     <div className="grid grid-cols-1 gap-1 sm:grid-cols-3" role="radiogroup" aria-label="Payment">
                       {[["credit", "On credit"], ["bank", "Paid now · Bank"], ["cash", "Paid now · Cash"]].map(([v, label]) => (
@@ -496,7 +821,8 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
                     {payMode === "cash" && activeShift?.status !== "OPEN" ? (
                       <div className="text-xs text-amber-300">Cash comes from the office drawer: open a shift first, or choose Bank / On credit.</div>
                     ) : null}
-                    <div className={`flex justify-between font-semibold ${payMode === "credit" ? "text-amber-300" : "text-emerald-300"}`}>
+                    </>}
+                    <div className={`flex justify-between font-semibold ${payMode === "credit" || edit ? "text-amber-300" : "text-emerald-300"}`}>
                       <span>{payMode === "credit" ? "Due to supplier" : "Paid now"}</span><span className="tabular-nums">{m(T.total)}</span>
                     </div>
                   </>
@@ -518,7 +844,7 @@ export default function PurchaseBillModal({ clientId, client, user, displayName,
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-800 pt-3">
               <button type="button" className="rounded-lg border border-slate-700 px-4 py-2 text-slate-200 hover:bg-slate-800" disabled={Boolean(busy)} onClick={saveDraft}>Save draft</button>
               <button type="button" className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-500 disabled:opacity-50" disabled={!valid || Boolean(busy)} onClick={() => void confirm()}>
-                {busy === "confirm" ? "Saving…" : `Confirm bill · ${m(T.total)}`}
+                {busy === "confirm" ? "Saving…" : `${edit ? "Save changes" : "Confirm bill"} · ${m(T.total)}`}
               </button>
             </div>
           </div>

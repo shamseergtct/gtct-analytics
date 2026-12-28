@@ -39,7 +39,8 @@ const CAT_LABEL = Object.fromEntries(BILL_CATEGORIES.map((c) => [c.value, c.labe
 
 export default function PurchaseBills() {
   const navigate = useNavigate();
-  const { user, displayName } = useAuth();
+  const { user, displayName, canManageShopOps } = useAuth();
+  const canEditBills = canManageShopOps;
   const { activeClientId, activeClientData } = useClient();
   const { activeShift } = useShift();
   const decimals = resolveCurrencyDecimals(activeClientData);
@@ -117,9 +118,24 @@ export default function PurchaseBills() {
     return { count: list.length, amount: list.reduce((n, b) => n + (Number(b.amount) || 0), 0), tax: list.reduce((n, b) => n + (Number(b.taxAmount) || 0), 0) };
   }, [shown.bills]);
 
+  /** Edit a saved bill (super admin): opens it filled in; Save reverses the old one and saves the new. */
+  async function editBill(b) {
+    try {
+      let po = null;
+      if (b.billMode !== "TOTAL" && b.purchaseOrderId) {
+        const snap = await getDoc(doc(db, "purchase_orders", b.purchaseOrderId));
+        if (!snap.exists() || snap.data()?.bill?.purchaseId !== b.id) throw new Error("This bill's items could not be found. Refresh and try again.");
+        po = { id: snap.id, ...snap.data() };
+      }
+      setBillFor({ source: { po, edit: { purchase: b, po } } });
+    } catch (e) {
+      setNote({ text: e?.message || "Could not open the bill.", bad: true });
+    }
+  }
+
   async function afterConfirm(out, extra, row) {
     setBillFor(null);
-    const parts = [`Bill saved: ${extra.supplier?.name || "supplier"} · ${m(out.total)}${currency ? ` ${currency}` : ""}.`];
+    const parts = [`${extra.edited ? "Bill updated" : "Bill saved"}: ${extra.supplier?.name || "supplier"} · ${m(out.total)}${currency ? ` ${currency}` : ""}.`];
     if (out.stockAdded) parts.push(`${out.stockAdded} item${out.stockAdded === 1 ? "" : "s"} into stock.`);
     if (extra.payment) parts.push(`Paid now (${extra.payment.mode === "BANK" ? "bank" : "cash"}).`);
     if (extra.payError) parts.push(`Payment not saved: ${extra.payError} Use Payments & Receipts.`);
@@ -224,7 +240,7 @@ export default function PurchaseBills() {
           <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm">
               <thead className="text-left text-xs text-slate-400">
-                <tr><th className="py-2 pr-2">Date</th><th className="pr-2">Supplier</th><th className="pr-2">Bill no.</th><th className="pr-2">Type</th><th className="pr-2 text-right">Total</th><th className="pr-2 text-right">VAT</th></tr>
+                <tr><th className="py-2 pr-2">Date</th><th className="pr-2">Supplier</th><th className="pr-2">Bill no.</th><th className="pr-2">Type</th><th className="pr-2 text-right">Total</th><th className="pr-2 text-right">VAT</th>{canEditBills ? <th className="pr-2" /> : null}</tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {shown.bills.slice(0, 50).map((b) => (
@@ -235,6 +251,11 @@ export default function PurchaseBills() {
                     <td className="pr-2 text-slate-400">{b.billMode === "TOTAL" ? `Total only · ${CAT_LABEL[b.category] || b.category}` : `With items${b.lineCount ? ` (${b.lineCount})` : ""}`}{b.posPayoutId ? " · POS pay out" : ""}</td>
                     <td className="pr-2 text-right tabular-nums">{m(b.amount)}</td>
                     <td className="pr-2 text-right tabular-nums text-slate-400">{b.taxAmount ? m(b.taxAmount) : "—"}</td>
+                    {canEditBills ? (
+                      <td className="pr-2 text-right">
+                        <button type="button" onClick={() => void editBill(b)} className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800" aria-label={`Edit bill ${b.billNo || ""} ${b.vendorName || ""}`}>Edit</button>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>

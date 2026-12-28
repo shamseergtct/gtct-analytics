@@ -98,9 +98,14 @@ export default function Clients() {
   // temp input for warehouses
   const [newWarehouseName, setNewWarehouseName] = useState("");
 
+  const [clientQuery, setClientQuery] = useState("");
   const sorted = useMemo(() => {
-    return [...clients].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-  }, [clients]);
+    const q = clientQuery.trim().toLowerCase();
+    return [...clients]
+      .filter((c) => !q || [c.name, c.location, c.country, c.contact, c.phone, c.email, c.id]
+        .some((v) => String(v || "").toLowerCase().includes(q)))
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  }, [clients, clientQuery]);
 
   // ✅ reset modal state when closed
   useEffect(() => {
@@ -321,10 +326,15 @@ export default function Clients() {
         </button>
       </div>
 
+      <input value={clientQuery} onChange={(e) => setClientQuery(e.target.value)} placeholder="Search client (name, location, contact)"
+        aria-label="Search clients" className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500" />
+
       {/* Card */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-4">
         {loadingClients ? (
           <div className="text-slate-300">Loading clients…</div>
+        ) : sorted.length === 0 && clientQuery.trim() ? (
+          <div className="text-slate-300">No client matches “{clientQuery.trim()}”.</div>
         ) : sorted.length === 0 ? (
           <div className="text-slate-300">
             No clients yet. Click <span className="font-semibold">Add Client</span>.
