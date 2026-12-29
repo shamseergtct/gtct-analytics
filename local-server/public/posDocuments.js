@@ -3,6 +3,8 @@
  * statement for the GTCT office. Saved on this PC first and uploaded when the
  * internet is there; the office works it in GTCT Analytics → Documents.
  */
+import { photoPicker } from "./photoPages.js?v=1";
+
 function el(tag, className, text) {
   const n = document.createElement(tag);
   if (className) n.className = className;
@@ -43,33 +45,21 @@ const CSS = `
 .pd-tag.q{background:#e6f1fb;color:#0c447c}.pd-tag.off{background:#f1f5f9;color:#475569}
 .pd-q{margin:.4rem 0 0;padding:.5rem .6rem;border-radius:10px;background:#e6f1fb;color:#0c447c;font-size:.9rem}
 .pd-ans{display:flex;gap:.4rem;margin-top:.4rem}
-.pd-ans input{flex:1;min-height:40px;border-radius:10px;border:1px solid #cbd5e1;padding:0 .6rem;font:inherit}`;
-
-/** Photo → JPEG, long side ≤ 1800 px. PDFs pass through. */
-async function shrink(file) {
-  if (!file.type.startsWith("image/")) return file;
-  try {
-    const bmp = await createImageBitmap(file);
-    const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
-    const c = document.createElement("canvas");
-    c.width = Math.round(bmp.width * k);
-    c.height = Math.round(bmp.height * k);
-    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.75));
-    return blob ? new File([blob], "page.jpg", { type: "image/jpeg" }) : file;
-  } catch {
-    return file;
-  }
-}
-
-function toBase64(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(",")[1] || "");
-    r.onerror = () => reject(new Error("Could not read the file."));
-    r.readAsDataURL(file);
-  });
-}
+.pd-ans input{flex:1;min-height:40px;border-radius:10px;border:1px solid #cbd5e1;padding:0 .6rem;font:inherit}
+.pd-page{cursor:pointer}
+.pd-page .pd-x{top:3px;right:3px;width:26px;height:26px;padding:0;font-size:.95rem;line-height:26px}
+.pd-page .pd-kb{position:absolute;left:0;right:0;bottom:0;background:rgba(15,23,42,.7);color:#fff;font-size:.68rem;padding:1px 0}
+.pd-total{margin:-.2rem 0 .5rem;font-size:.82rem;color:#64748b}
+.pd-ed-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:.6rem}
+.pd-ed-top h3{margin:0;font-size:1.05rem}
+.pd-stage{position:relative;display:flex;justify-content:center;background:#0f172a;border-radius:12px;padding:14px;touch-action:none;user-select:none}
+.pd-stage canvas{max-width:100%;display:block}
+.pd-tools{display:flex;flex-wrap:wrap;gap:.4rem;margin:.6rem 0}
+.pd-tools button{min-height:40px;padding:0 .8rem;border-radius:10px}
+.pd-filters{display:flex;flex-wrap:wrap;gap:.4rem;margin:.2rem 0 .5rem}
+.pd-filters button{min-height:40px;padding:0 .8rem;border-radius:10px}
+.pd-filters button.on{background:#0c447c;color:#fff;border-color:#0c447c}
+.pd-size{font-size:.85rem;color:#475569;margin:.2rem 0 .6rem}`;
 
 const fmt = (ms) => (ms ? new Date(ms).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
 
@@ -90,7 +80,6 @@ export async function openPosDocuments({ api }) {
   dlg.replaceChildren(body);
   if (!dlg.open) dlg.showModal();
 
-  let files = [];
   let type = "PURCHASE";
   let busy = false;
 
@@ -145,55 +134,25 @@ export async function openPosDocuments({ api }) {
       return b;
     }));
   }
-  function paintPages() {
-    pagesBox.replaceChildren(...files.map((f, i) => {
-      const box = el("div", "pd-page");
-      if (f.type.startsWith("image/")) {
-        const img = el("img");
-        img.src = URL.createObjectURL(f);
-        img.alt = `Page ${i + 1}`;
-        box.append(img);
-      } else box.append(el("span", "", `📄 ${f.name || "PDF"}`));
-      const rm = el("button", "", "✕");
-      rm.type = "button";
-      rm.setAttribute("aria-label", `Remove page ${i + 1}`);
-      rm.addEventListener("click", () => { files.splice(i, 1); paintPages(); });
-      box.append(rm);
-      return box;
-    }));
-    if (files.length) {
-      const more = el("button", "pd-page", "+");
-      more.type = "button";
-      more.style.fontSize = "1.6rem";
-      more.setAttribute("aria-label", "Add page");
-      more.addEventListener("click", () => scanIn.click());
-      pagesBox.append(more);
-    }
-  }
-  const add = (fl) => { files = [...files, ...Array.from(fl || [])].slice(0, 20); paintPages(); msg.textContent = ""; };
-  scanIn.addEventListener("change", () => { add(scanIn.files); scanIn.value = ""; });
-  fileIn.addEventListener("change", () => { add(fileIn.files); fileIn.value = ""; });
+  const total = el("p", "pd-total", "");
+  pagesBox.after(total);
+  // Thumbnails, tap to crop / rotate / retake / filter, compression: shared with Pay out (photoPages.js).
+  const picker = photoPicker({ inputs: [scanIn, fileIn], box: pagesBox, summary: total, onChange: () => { msg.textContent = ""; } });
 
   send.addEventListener("click", async () => {
     if (busy) return;
-    if (!files.length) { msg.className = "pd-msg err"; msg.textContent = "Scan or choose at least one page first."; return; }
+    if (!picker.pages.length) { msg.className = "pd-msg err"; msg.textContent = "Scan or choose at least one page first."; return; }
     busy = true;
     send.disabled = true;
     msg.className = "pd-msg";
     try {
-      const pages = [];
-      for (let i = 0; i < files.length; i += 1) {
-        send.textContent = `Preparing page ${i + 1} of ${files.length}…`;
-        const f = await shrink(files[i]);
-        if (f.size > 10 * 1024 * 1024) throw new Error(`Page ${i + 1} is larger than 10 MB.`);
-        pages.push({ contentType: f.type === "application/pdf" ? "application/pdf" : "image/jpeg", name: files[i].name || "", data: await toBase64(f) });
-      }
+      send.textContent = "Preparing pages…";
+      const out = await picker.upload(); // already rotated / cropped / filtered / compressed
       send.textContent = "Saving…";
-      const res = await api("/v1/documents", { method: "POST", body: JSON.stringify({ type, note: note.value, pages }) });
+      const res = await api("/v1/documents", { method: "POST", body: JSON.stringify({ type, note: note.value, pages: out }) });
       if (!res.ok) throw new Error(res.json?.error || "Could not save the document.");
-      files = [];
+      picker.clear();
       note.value = "";
-      paintPages();
       msg.className = "pd-msg ok";
       msg.textContent = "Saved. It goes to the office now (or as soon as the internet is back).";
       setTimeout(() => void paintList(), 2500);
@@ -251,6 +210,5 @@ export async function openPosDocuments({ api }) {
   }
 
   paintTypes();
-  paintPages();
   await paintList();
 }

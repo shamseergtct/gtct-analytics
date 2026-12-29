@@ -7,7 +7,7 @@ import {
   formatTaxPercentFromBps,
 } from "./money.js";
 import { registerPwa } from "./pwa.js";
-import { openPosDocuments } from "./posDocuments.js?v=1";
+import { openPosDocuments } from "./posDocuments.js?v=3";
 import { mountOpeningBalance } from "./openingBalance.js?v=1";
 import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLineItems.js";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
@@ -10538,7 +10538,7 @@ function bindUi() {
   $("money-btn")?.addEventListener("click", async () => {
     const menu = $("settings-menu");
     if (menu) menu.open = false;
-    const { openMoney } = await import("./payouts.js?v=po7");
+    const { openMoney } = await import("./payouts.js?v=po8");
     void openMoney({ api, money: state.money, countMoney, onAlertsChanged: () => void refreshMoneyBadge() });
   });
   $("shift-analytics-btn")?.addEventListener("click", () => {

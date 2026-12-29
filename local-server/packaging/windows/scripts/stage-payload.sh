@@ -45,6 +45,7 @@ rsync -a \
   --exclude data \
   --exclude 'data-*' \
   --exclude packaging/windows/cache \
+  --exclude packaging/android \
   --exclude packaging/windows/dist \
   --exclude windows-pilot/dist \
   --exclude '.git' \

@@ -6,6 +6,8 @@
  * Server: GET/POST /v1/payouts, POST /v1/payouts/:id/cancel, GET /v1/pay-out,
  *         POST /v1/fixed-bills, POST /v1/fixed-bills/:id/remove
  */
+import { photoPicker, kb } from "./photoPages.js?v=1";
+
 function el(tag, className, text) {
   const n = document.createElement(tag);
   if (className) n.className = className;
@@ -90,27 +92,6 @@ function dueText(b) {
   return `Due ${b.dueDate}${b.daysLeft <= 3 ? ` · in ${b.daysLeft} day${b.daysLeft === 1 ? "" : "s"}` : ""}`;
 }
 
-async function shrink(file) {
-  if (!file.type.startsWith("image/")) return file;
-  try {
-    const bmp = await createImageBitmap(file);
-    const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
-    const c = document.createElement("canvas");
-    c.width = Math.round(bmp.width * k);
-    c.height = Math.round(bmp.height * k);
-    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.75));
-    return blob ? new File([blob], "bill.jpg", { type: "image/jpeg" }) : file;
-  } catch {
-    return file;
-  }
-}
-const toBase64 = (file) => new Promise((resolve, reject) => {
-  const r = new FileReader();
-  r.onload = () => resolve(String(r.result).split(",")[1] || "");
-  r.onerror = () => reject(new Error("Could not read the photo."));
-  r.readAsDataURL(file);
-});
 const newSubmission = () => `qpo${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
 function dialog() {
@@ -386,7 +367,6 @@ export async function openMoney(opts) {
     const body = el("div", "mo-body");
     panel.append(body);
     const submissionId = newSubmission();
-    const pages = [];
     const mkSelect = (id, label, value) => {
       const f = el("div", "mo-field");
       const lab = el("label", "", label);
@@ -427,15 +407,12 @@ export async function openMoney(opts) {
     file.setAttribute("capture", "environment");
     file.hidden = true;
     scanBtn.addEventListener("click", () => file.click());
-    file.addEventListener("change", async () => {
-      for (const f of [...(file.files || [])]) {
-        const sh = await shrink(f);
-        pages.push({ contentType: sh.type === "application/pdf" ? "application/pdf" : "image/jpeg", name: f.name, data: await toBase64(sh) });
-      }
-      file.value = "";
-      pagesBox.textContent = `${pages.length} page${pages.length === 1 ? "" : "s"} added`;
-    });
     scan.append(scanBtn, pagesBox, file);
+    // Thumbnails · tap to crop / rotate / retake / filter · compressed (shared photoPages.js).
+    const thumbs = el("div", "");
+    const picker = photoPicker({ inputs: [file], box: thumbs, onChange: (pg) => {
+      pagesBox.textContent = pg.length ? `${pg.length} page${pg.length === 1 ? "" : "s"} · ${kb(pg.reduce((a, x) => a + x.out.size, 0))}` : "No photo";
+    } });
     const noteField = el("div", "mo-field");
     const noteLab = el("label", "", "Note (optional)");
     noteLab.htmlFor = "tr-note";
@@ -453,7 +430,7 @@ export async function openMoney(opts) {
     const save = el("button", "mo-save", "Save");
     save.type = "button";
     actions.append(cancel, save);
-    body.append(from.f, swap, to.f, amtField, scan, noteField, hint, err, actions);
+    body.append(from.f, swap, to.f, amtField, scan, thumbs, noteField, hint, err, actions);
     const listLabel = el("p", "mo-label", "Recent transfers");
     const list = el("div", "");
     list.style.cssText = "display:flex;flex-direction:column;gap:8px";
@@ -480,6 +457,8 @@ export async function openMoney(opts) {
       save.disabled = true;
       err.hidden = true;
       const side = (v) => { const [account, bankAccountId] = v.split("|"); return { account, ...(bankAccountId ? { bankAccountId } : {}) }; };
+      let pages;
+      try { pages = await picker.upload(); } catch (e) { err.textContent = e?.message || "Could not read the photo."; err.hidden = false; paint(); return; }
       const r = await api("/v1/transfers", { method: "POST", body: JSON.stringify({ submissionId, from: side(from.sel.value), to: side(to.sel.value), amountCents: cents(), note: note.value, pages }) });
       if (!r.ok) { err.textContent = r.json?.error || "Not saved. Try again."; err.hidden = false; paint(); return; }
       await showMenu();
@@ -543,7 +522,6 @@ export async function openMoney(opts) {
     panel.append(body);
     const submissionId = newSubmission();
     let kind = "PURCHASE";
-    const pages = [];
     let payMonth = "";
     let newName = null;
     // Editing: who it was paid to stays; what for, amount, accounts, note, bill no., month can change.
@@ -656,18 +634,17 @@ export async function openMoney(opts) {
     file.setAttribute("capture", "environment");
     file.hidden = true;
     scanBtn.addEventListener("click", () => file.click());
-    file.addEventListener("change", async () => {
-      for (const f of [...(file.files || [])]) {
-        const s = await shrink(f);
-        pages.push({ contentType: s.type === "application/pdf" ? "application/pdf" : "image/jpeg", name: f.name, data: await toBase64(s) });
-      }
-      file.value = "";
-      pagesBox.textContent = `${pages.length} page${pages.length === 1 ? "" : "s"} added`;
-      paint();
-    });
     scan.append(scanBtn, pagesBox, file);
+    // Thumbnails · tap to crop / rotate / retake / filter · compressed (shared photoPages.js).
+    const thumbs = el("div", "");
+    let pickerReady = false;
+    const picker = photoPicker({ inputs: [file], box: thumbs, onChange: (pg) => {
+      pagesBox.textContent = pg.length ? `${pg.length} page${pg.length === 1 ? "" : "s"} · ${kb(pg.reduce((a, x) => a + x.out.size, 0))}` : "No photo";
+      if (pickerReady) paint();
+    } });
+    pickerReady = true;
     if (editing?.docId) body.append(el("p", "mo-hint", "📷 The bill photo was already sent to the office."));
-    else body.append(scan);
+    else body.append(scan, thumbs);
 
     // Amount
     const amtField = el("div", "mo-field");
@@ -865,7 +842,7 @@ export async function openMoney(opts) {
       let need = "";
       if (quickMode) {
         const newOk = toSel.value === "__new__" ? qNew.value.trim().length >= 2 : true;
-        if (kind === "PURCHASE" && !pages.length) need = "Add the bill photo or PDF";
+        if (kind === "PURCHASE" && !picker.pages.length) need = "Add the bill photo or PDF";
         else if (kind === "PURCHASE" && (!toSel.value || !newOk)) need = "Choose the supplier";
         else if (kind === "SALARY" && !toSel.value) need = "Choose the staff member";
         else if (toSel.value === "__new__" && !newOk) need = "Type the supplier's name";
@@ -896,6 +873,8 @@ export async function openMoney(opts) {
       save.disabled = true;
       err.hidden = true;
       save.textContent = "Saving…";
+      let pages;
+      try { pages = await picker.upload(); } catch (e) { err.textContent = e?.message || "Could not read the photo."; err.hidden = false; paint(); return; }
       const res = await api(editing ? `/v1/payouts/${encodeURIComponent(editing.payoutId)}/edit` : "/v1/payouts", {
         method: "POST",
         body: JSON.stringify({

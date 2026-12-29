@@ -25,6 +25,8 @@ import java.net.URL;
 public class MainActivity extends Activity {
     static final String POS_URL = "http://127.0.0.1:8787/";
     private static final int FILE_PICK = 41;
+    private static final int CAMERA = 42;
+    private Uri cameraUri;
     private WebView web;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private ValueCallback<Uri[]> pendingFiles;
@@ -40,6 +42,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
         NodeService.start(this);
+        cleanOldScans();
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -71,6 +74,8 @@ public class MainActivity extends Activity {
                 // Photos for bills / documents: the tablet offers camera or gallery.
                 if (pendingFiles != null) pendingFiles.onReceiveValue(null);
                 pendingFiles = cb;
+                // "Scan" buttons (capture="environment") open the tablet camera; others the file picker.
+                if (params.isCaptureEnabled() && acceptsImages(params) && openCamera()) return true;
                 try {
                     startActivityForResult(params.createIntent(), FILE_PICK);
                 } catch (ActivityNotFoundException e) {
@@ -121,6 +126,39 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private static boolean acceptsImages(WebChromeClient.FileChooserParams params) {
+        String[] types = params.getAcceptTypes();
+        if (types == null || types.length == 0) return true;
+        for (String t : types) {
+            if (t == null || t.isEmpty() || t.startsWith("image") || t.equals("*/*")) return true;
+        }
+        return false;
+    }
+
+    /** Full-size photo from the camera app, saved into this app's private cache (PhotoProvider). */
+    private boolean openCamera() {
+        cameraUri = PhotoProvider.uriFor(this, "scan-" + System.currentTimeMillis() + ".jpg");
+        Intent cam = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+        cam.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, cameraUri);
+        cam.setClipData(android.content.ClipData.newRawUri("", cameraUri));
+        cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(cam, CAMERA);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            cameraUri = null;
+            return false; // no camera app: fall back to the picker
+        }
+    }
+
+    /** Old scans are only needed until they are sent; remove those older than a day. */
+    private void cleanOldScans() {
+        java.io.File[] files = PhotoProvider.folder(this).listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - 24L * 3600 * 1000;
+        for (java.io.File f : files) if (f.lastModified() < cutoff) f.delete();
+    }
+
     /** Asks the POS whether first-run setup (shop + admin) is still needed. */
     private boolean needsSetup() {
         try {
@@ -142,6 +180,14 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == CAMERA && pendingFiles != null) {
+            java.io.File shot = cameraUri == null ? null
+                    : new java.io.File(PhotoProvider.folder(this), cameraUri.getLastPathSegment());
+            boolean ok = res == RESULT_OK && shot != null && shot.length() > 0;
+            pendingFiles.onReceiveValue(ok ? new Uri[]{cameraUri} : null);
+            pendingFiles = null;
+            return;
+        }
         if (req == FILE_PICK && pendingFiles != null) {
             pendingFiles.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
             pendingFiles = null;

@@ -29,6 +29,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Camera scans (bills / documents) saved into the app's private cache, see PhotoProvider. -->
+        <provider
+            android:name=".PhotoProvider"
+            android:authorities="${applicationId}.photos"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".NodeService"
             android:exported="false"
