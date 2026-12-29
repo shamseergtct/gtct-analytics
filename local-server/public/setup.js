@@ -36,6 +36,7 @@ function applyDevice(kind) {
     el.textContent = tablet ? "tablet" : "PC";
   });
   if (tablet) {
+    $("link-row").hidden = false;
     $("backup-row").hidden = true;
     $("backup-dir").required = false;
   }
@@ -100,15 +101,54 @@ $("setup-form").addEventListener("submit", async (event) => {
     }
     $("setup-form").hidden = true;
     $("setup-done").hidden = false;
-    setTimeout(() => {
-      window.location.replace(body?.next?.printers || "/settings.html");
-    }, 900);
+    const next = body?.next?.printers || "/settings.html";
+    const code = $("link-code").value.trim();
+    if (!code) {
+      setTimeout(() => window.location.replace(next), 900);
+      return;
+    }
+    // Tablet: link to GTCT Analytics now (same as Shop Settings → Activate this POS).
+    $("setup-done").textContent = "Setup saved. Linking to GTCT Analytics…";
+    const linked = await linkToAnalytics(payload.username, payload.password, code);
+    if (linked.ok) {
+      $("setup-done").textContent = `Setup saved. ✓ Linked to ${linked.shop} in GTCT Analytics.`;
+      setTimeout(() => window.location.replace(next), 1800);
+      return;
+    }
+    $("setup-done").textContent = "Setup saved, but this tablet is not linked yet.";
+    $("link-result").hidden = false;
+    $("link-result").textContent = `${linked.error} You can link later in Shop Settings → Activate this POS.`;
+    $("link-next-row").hidden = false;
+    $("link-next").onclick = () => window.location.replace(next);
   } catch (err) {
     showError(err instanceof Error ? err.message : "Setup failed.");
   } finally {
     btn.disabled = false;
   }
 });
+
+async function linkToAnalytics(username, password, code) {
+  try {
+    const login = await fetch("/v1/session/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    if (!login.ok) return { ok: false, error: "Could not sign in to link." };
+    const res = await fetch("/v1/cloud-delivery-bridge/activate", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body?.activation?.activated) return { ok: false, error: body.error || "Linking failed." };
+    return { ok: true, shop: body.activation.clientName || body.activation.clientId };
+  } catch {
+    return { ok: false, error: "Cannot reach the cloud. Check the internet." };
+  }
+}
 
 loadStatus().catch((err) => {
   showError(err instanceof Error ? err.message : "Setup failed to load.");

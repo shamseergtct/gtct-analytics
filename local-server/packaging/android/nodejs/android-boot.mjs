@@ -11,7 +11,7 @@ Object.assign(process.env, {
   GTCT_ALLOW_LAN_BIND: "false",
   GTCT_ENABLE_LAN_LISTENER: "false",
   GTCT_ENABLE_PHYSICAL_PRINT: "true",
-  GTCT_CLOUD_SYNC: "off",
+  // GTCT Analytics: nothing is sent until this tablet is activated with a code (setup page or Shop Settings).
   GTCT_DEVICE_KIND: "tablet", // setup page says "tablet"; backups go to the app's own folder
   GTCT_DB_SINGLE_PROCESS: "1", // only this app opens the database: clear locks left by a stopped run
 });

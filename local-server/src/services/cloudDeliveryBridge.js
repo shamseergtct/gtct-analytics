@@ -369,6 +369,14 @@ export function cloudBridgeActivationStatus(envConfig = {}) {
   };
 }
 
+/** Name shown in the office's device list; the tablet app says "· Tablet" so the office can tell it from a PC. */
+function deviceLabelFor(shop) {
+  const name = String(shop?.displayName || "").trim();
+  const tablet = String(process.env.GTCT_DEVICE_KIND || "").trim().toLowerCase() === "tablet";
+  if (!tablet) return name.slice(0, 60);
+  return `${name.slice(0, 50)}${name ? " · " : ""}Tablet`;
+}
+
 /**
  * Exchange a one-time activation code (from GTCT cloud admin) for this POS's
  * own key, then turn the bridge on for that shop.
@@ -387,7 +395,7 @@ export async function activateCloudBridge(shopId, envConfig, rawCode) {
     res = await fetch(activationUrl(cfg.url), {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ code, deviceLabel: String(shop.displayName || "").slice(0, 60) }),
+      body: JSON.stringify({ code, deviceLabel: deviceLabelFor(shop) }),
       signal: ac.signal,
     });
   } catch (err) {

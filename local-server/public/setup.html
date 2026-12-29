@@ -8,6 +8,9 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="stylesheet" href="/styles.css?v=bl3" />
     <style>
+      .setup-shell [hidden] {
+        display: none !important;
+      }
       .setup-shell {
         max-width: 640px;
         margin: 0 auto;
@@ -133,6 +136,12 @@
           <p class="setup-hint">Must stay on this computer, outside the database folder. Network shares are refused.</p>
         </div>
 
+        <div id="link-row" hidden>
+          <label for="link-code">GTCT Analytics activation code (optional)</label>
+          <input id="link-code" maxlength="14" placeholder="ABCDE-FGH23" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+          <p class="setup-hint">From the GTCT office. Needs internet. Leave empty to link later in Shop Settings → Activate this POS.</p>
+        </div>
+
         <div class="setup-actions">
           <button type="submit" class="btn primary" id="setup-submit">Save and continue</button>
         </div>
@@ -142,6 +151,10 @@
         Setup complete. Next: sign in, open Printer Settings, configure Kitchen/Cashier printers,
         then run a manual test print before enabling automatic physical printing.
       </p>
+      <p class="setup-error" id="link-result" hidden></p>
+      <div class="setup-actions" id="link-next-row" hidden>
+        <button type="button" class="btn primary" id="link-next">Continue</button>
+      </div>
     </main>
     <script src="/setup.js" type="module"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
