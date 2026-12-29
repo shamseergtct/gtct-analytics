@@ -7,7 +7,7 @@ import {
   formatTaxPercentFromBps,
 } from "./money.js";
 import { registerPwa } from "./pwa.js";
-import { openPosDocuments } from "./posDocuments.js?v=3";
+import { openPosDocuments } from "./posDocuments.js?v=4";
 import { mountOpeningBalance } from "./openingBalance.js?v=1";
 import { formatSplitGroupTotalLabel, renderOrderLineItemHtml } from "./orderLineItems.js";
 import { initVirtualKeyboard } from "./virtualKeyboard.js";
@@ -873,17 +873,17 @@ async function refreshMoneyBadge() {
   const [r, d] = await Promise.all([api("/v1/count-alerts").catch(() => null), api("/v1/fixed-bills/due").catch(() => null)]);
   const waiting = r?.ok ? (r.json?.alerts || []).filter((a) => a.waiting).length : 0;
   const due = d?.ok ? d.json?.bills || [] : [];
-  btn.textContent = waiting ? `💵 Money · ⚠ ${waiting} from office` : due.length ? `💵 Money · ⏰ ${due.length} bill${due.length === 1 ? "" : "s"} due` : "💵 Money";
+  btn.textContent = waiting ? `💵 Transactions · ⚠ ${waiting} from office` : due.length ? `💵 Transactions · ⏰ ${due.length} bill${due.length === 1 ? "" : "s"} due` : "💵 Transactions";
   if (waiting && !state._moneyAlertTold) {
     state._moneyAlertTold = true;
-    showToast(`The office has ${waiting === 1 ? "a question" : `${waiting} questions`} about the money count — Menu → Money.`, { duration: 6000 });
+    showToast(`The office has ${waiting === 1 ? "a question" : `${waiting} questions`} about the money count — Menu → Transactions.`, { duration: 6000 });
   }
   // Fixed bills (rent, electricity…) due within 3 days or overdue: tell the Admin once per session.
   if (due.length && !state._billsDueTold) {
     state._billsDueTold = true;
     const first = due[0];
     const when = first.status === "OVERDUE" ? "is overdue" : first.daysLeft === 0 ? "is due today" : `is due in ${first.daysLeft} day${first.daysLeft === 1 ? "" : "s"}`;
-    setTimeout(() => showToast(`${first.name} ${when}${due.length > 1 ? ` (+${due.length - 1} more)` : ""} — Menu → Money → Pay out.`, { duration: 7000 }), waiting ? 6500 : 0);
+    setTimeout(() => showToast(`${first.name} ${when}${due.length > 1 ? ` (+${due.length - 1} more)` : ""} — Menu → Transactions → Pay out.`, { duration: 7000 }), waiting ? 6500 : 0);
   }
 }
 
@@ -10538,7 +10538,7 @@ function bindUi() {
   $("money-btn")?.addEventListener("click", async () => {
     const menu = $("settings-menu");
     if (menu) menu.open = false;
-    const { openMoney } = await import("./payouts.js?v=po8");
+    const { openMoney } = await import("./payouts.js?v=po9");
     void openMoney({ api, money: state.money, countMoney, onAlertsChanged: () => void refreshMoneyBadge() });
   });
   $("shift-analytics-btn")?.addEventListener("click", () => {

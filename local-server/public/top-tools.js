@@ -201,7 +201,7 @@
         ["Commission Reports · soon", "", canCash || canCommission],
         ["Office", null, staffRole],
         ["📄 Send document", "/?sendDocument=1", staffRole],
-        ["💵 Money", "/?money=1", staffRole && isAdmin()],
+        ["💵 Transactions", "/?money=1", staffRole && isAdmin()],
       ];
       for (const [label, href, show] of links) {
         if (!show) continue;

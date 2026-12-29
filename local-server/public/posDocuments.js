@@ -3,7 +3,7 @@
  * statement for the GTCT office. Saved on this PC first and uploaded when the
  * internet is there; the office works it in GTCT Analytics → Documents.
  */
-import { photoPicker } from "./photoPages.js?v=1";
+import { photoPicker } from "./photoPages.js?v=2";
 
 function el(tag, className, text) {
   const n = document.createElement(tag);
@@ -19,7 +19,7 @@ const STATUS = {
 };
 
 const CSS = `
-.pd-dlg{border:0;border-radius:16px;padding:0;max-width:560px;width:calc(100vw - 24px);box-shadow:0 18px 50px rgba(0,0,0,.25);font:inherit}
+.pd-dlg{border:0;outline:none;border-radius:16px;padding:0;max-width:560px;width:calc(100vw - 24px);box-shadow:0 18px 50px rgba(0,0,0,.25);font:inherit}
 .pd-dlg::backdrop{background:rgba(15,23,42,.45)}
 .pd-body{padding:1.1rem 1.2rem 1rem;max-height:calc(100vh - 40px);overflow:auto}
 .pd-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -46,6 +46,13 @@ const CSS = `
 .pd-q{margin:.4rem 0 0;padding:.5rem .6rem;border-radius:10px;background:#e6f1fb;color:#0c447c;font-size:.9rem}
 .pd-ans{display:flex;gap:.4rem;margin-top:.4rem}
 .pd-ans input{flex:1;min-height:40px;border-radius:10px;border:1px solid #cbd5e1;padding:0 .6rem;font:inherit}
+.pd-send{position:sticky;bottom:-1rem;margin:0 -1.2rem;padding:.6rem 1.2rem .8rem;background:#fff;border-top:1px solid #e2e8f0;z-index:2}
+@media (max-width:600px){
+  .pd-dlg{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0}
+  .pd-body{max-height:100dvh;height:100dvh;box-sizing:border-box;padding:.8rem .9rem 1rem}
+  .pd-send{margin:0 -.9rem;padding:.6rem .9rem calc(.8rem + env(safe-area-inset-bottom))}
+  .pd-types{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 .pd-page{cursor:pointer}
 .pd-page .pd-x{top:3px;right:3px;width:26px;height:26px;padding:0;font-size:.95rem;line-height:26px}
 .pd-page .pd-kb{position:absolute;left:0;right:0;bottom:0;background:rgba(15,23,42,.7);color:#fff;font-size:.68rem;padding:1px 0}
@@ -124,7 +131,10 @@ export async function openPosDocuments({ api }) {
   listHead.style.margin = "1rem 0 0";
   const list = el("ul", "pd-list");
 
-  body.append(head, pick, pagesBox, types, note, send, msg, listHead, list);
+  // Note + Send stay in reach at the bottom while the list scrolls.
+  const footer = el("div", "pd-send");
+  footer.append(note, send, msg);
+  body.append(head, pick, pagesBox, types, footer, listHead, list);
 
   function paintTypes() {
     types.replaceChildren(...TYPES.map(([v, label]) => {

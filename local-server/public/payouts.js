@@ -1,12 +1,12 @@
 /**
- * Money (Admin): Quick payout — money paid now from one or more accounts,
+ * Transactions (Admin, was "Money"): Quick payout — money paid now from one or more accounts,
  * with a bill photo; the office completes the details. Today's list with cancel.
  * Pay out — a supplier's due, staff salary / advance, fixed bills (rent, electricity…):
  * the same payment form, with who it is paid to already chosen.
  * Server: GET/POST /v1/payouts, POST /v1/payouts/:id/cancel, GET /v1/pay-out,
  *         POST /v1/fixed-bills, POST /v1/fixed-bills/:id/remove
  */
-import { photoPicker, kb } from "./photoPages.js?v=1";
+import { photoPicker, kb } from "./photoPages.js?v=2";
 
 function el(tag, className, text) {
   const n = document.createElement(tag);
@@ -17,7 +17,7 @@ function el(tag, className, text) {
 const KINDS = [["PURCHASE", "Purchase"], ["EXPENSE", "Expense"], ["SALARY", "Salary"], ["OTHER", "Other"]];
 const KIND_LABEL = Object.fromEntries(KINDS);
 const CSS = `
-.mo-dlg{border:0;border-radius:18px;padding:0;width:min(480px,96vw);max-height:94dvh;box-shadow:0 18px 50px rgba(15,27,45,.25)}
+.mo-dlg{border:0;outline:none;border-radius:18px;padding:0;width:min(480px,96vw);max-height:94dvh;box-shadow:0 18px 50px rgba(15,27,45,.25)}
 .mo-dlg::backdrop{background:rgba(15,27,45,.45)}
 .mo-panel{display:flex;flex-direction:column;max-height:94dvh}
 .mo-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:18px 20px 12px;border-bottom:1px solid #e3e8ef}
@@ -68,6 +68,20 @@ const CSS = `
 .mo-actions button{height:52px;border-radius:12px;font:inherit;font-size:1rem;font-weight:700;cursor:pointer}
 .mo-cancel{flex:1;border:1px solid #d7dee8;background:#fff;color:#1d4580}
 .mo-save{flex:2;border:0;background:#1d4580;color:#fff}.mo-save:disabled{opacity:.5;cursor:default}
+/* Save / Cancel always in reach (long forms, phone keyboard open). */
+.mo-body>.mo-actions{position:sticky;bottom:-18px;margin:0 -20px -18px;padding:10px 20px 14px;background:#fff;border-top:1px solid #e3e8ef;z-index:2}
+.mo-kinds button{padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Phones: the window fills the screen; big touch targets; "What for" in 2 columns. */
+@media (max-width:600px){
+  .mo-dlg{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0}
+  .mo-panel{height:100dvh;max-height:100dvh}
+  .mo-head{padding:12px 14px 10px}
+  .mo-body{padding:12px 14px 18px}
+  .mo-body>.mo-actions{margin:0 -14px -18px;padding:10px 14px calc(14px + env(safe-area-inset-bottom))}
+  .mo-kinds{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mo-scan button{min-height:64px}
+  .mo-part input{width:96px}
+}
 .mo-pick{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:10px 12px;border-radius:12px;border:1px solid #e3e8ef;background:#fff;color:#0f1b2d;font:inherit;text-align:left;cursor:pointer}
 .mo-pick small{display:block;color:#4f5d70;font-size:.78rem}
 .mo-pick strong.due{color:#8a4b00}.mo-pick strong.adv{color:#1d4580}
@@ -136,7 +150,7 @@ export async function openMoney(opts) {
   async function showMenu() {
     const panel = el("div", "mo-panel");
     dlg.replaceChildren(panel);
-    header(panel, "Money", "Admin · works offline", () => dlg.close());
+    header(panel, "Transactions", "Pay outs · transfers · counts — works offline", () => dlg.close());
     const body = el("div", "mo-body");
     panel.append(body);
     // Questions from the office about a money count (answer here).
@@ -211,25 +225,26 @@ export async function openMoney(opts) {
       for (const b of dueBills) box.append(el("div", "", `${b.name} · ${fmt(b.amountCents)} · ${dueText(b)}`));
       body.append(box);
     }
-    const payTile = el("button", "mo-tile");
-    payTile.type = "button";
-    payTile.append(el("strong", "", "Pay out"), el("span", "", "Supplier dues, staff salary or advance, fixed bills."));
-    payTile.addEventListener("click", () => void showPayOut());
-    body.append(payTile);
+    // Most used first: Quick payout (cash for a delivery), then dues / salaries / fixed bills.
     const tile = el("button", "mo-tile");
     tile.type = "button";
-    tile.append(el("strong", "", "Quick payout"), el("span", "", "Photo + amount. The office completes the details."));
+    tile.append(el("strong", "", "⚡ Quick payout"), el("span", "", "Paid now: bill photo + amount. The office completes the details."));
     tile.addEventListener("click", () => void showQuick());
     body.append(tile);
+    const payTile = el("button", "mo-tile");
+    payTile.type = "button";
+    payTile.append(el("strong", "", "🧾 Pay out"), el("span", "", "Supplier dues, staff salary or advance, fixed bills (rent, electricity)."));
+    payTile.addEventListener("click", () => void showPayOut());
+    body.append(payTile);
     const trTile = el("button", "mo-tile");
     trTile.type = "button";
-    trTile.append(el("strong", "", "Transfer"), el("span", "", "Move money: drawer, locker, petty cash, bank."));
+    trTile.append(el("strong", "", "🔁 Transfer"), el("span", "", "Move money: drawer, locker, petty cash, bank."));
     trTile.addEventListener("click", () => void showTransfer());
     body.append(trTile);
     if (opts.countMoney) {
       const count = el("button", "mo-tile");
       count.type = "button";
-      count.append(el("strong", "", "Closing count"), el("span", "", "Count each account now (it is also asked when the shift closes)."));
+      count.append(el("strong", "", "🔢 Closing count"), el("span", "", "Count each account now (it is also asked when the shift closes)."));
       count.addEventListener("click", async () => {
         dlg.close();
         const saved = await opts.countMoney("CLOSE", "Save count");
@@ -240,7 +255,7 @@ export async function openMoney(opts) {
       const opening = el("button", "mo-tile");
       opening.type = "button";
       const openSub = el("span", "", "Check the amounts the shift started with.");
-      opening.append(el("strong", "", "Opening amounts"), openSub);
+      opening.append(el("strong", "", "🌅 Opening amounts"), openSub);
       opening.addEventListener("click", async () => {
         dlg.close();
         const saved = await opts.countMoney("OPEN", "Confirm opening");

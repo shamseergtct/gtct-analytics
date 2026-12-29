@@ -20,18 +20,23 @@ const CSS = `
 .pp-add{font-size:1.6rem;color:#1d4580}
 .pp-sum{margin:.1rem 0 .4rem;font-size:.82rem;color:#64748b}
 .pp-sum:empty{display:none}
-.pp-dlg{border:0;border-radius:16px;padding:0;max-width:560px;width:calc(100vw - 24px);box-shadow:0 18px 50px rgba(0,0,0,.3);font:inherit}
+.pp-dlg{border:0;outline:none;border-radius:16px;padding:0;max-width:560px;width:calc(100vw - 24px);box-shadow:0 18px 50px rgba(0,0,0,.3);font:inherit}
 .pp-dlg::backdrop{background:rgba(15,23,42,.55)}
 .pp-body{padding:1rem 1.1rem;max-height:calc(100vh - 32px);overflow:auto}
 .pp-ed-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:.6rem}
 .pp-ed-top h3{margin:0;font-size:1.05rem}
-.pp-stage{position:relative;display:flex;justify-content:center;background:#0f172a;border-radius:12px;padding:14px;touch-action:none;user-select:none}
+.pp-stage{position:relative;display:flex;justify-content:center;background:#0f172a;border-radius:12px;padding:4px;touch-action:none;user-select:none}
 .pp-stage canvas{max-width:100%;display:block}
 .pp-tools,.pp-filters{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}
 .pp-tools button,.pp-filters button{min-height:40px;padding:0 .8rem;border-radius:10px}
 .pp-filters button.on{background:#0c447c;color:#fff;border-color:#0c447c}
 .pp-sub{color:#64748b;font-size:.8rem}
-.pp-size{font-size:.85rem;color:#475569;margin:.2rem 0 .6rem}`;
+.pp-size{font-size:.85rem;color:#475569;margin:.2rem 0 .6rem}
+@media (max-width:600px){
+  .pp-dlg{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0}
+  .pp-body{max-height:100dvh;height:100dvh;box-sizing:border-box;padding:.7rem .8rem calc(.8rem + env(safe-area-inset-bottom))}
+  .pp-ed-top h3{font-size:.95rem}
+}`;
 function ensureCss() {
   if (document.getElementById("pp-css")) return;
   const s = document.createElement("style");
@@ -281,15 +286,17 @@ export function openPageEditor(pages, i, { onChange, onRetake } = {}) {
       const b = ensureBase();
       const maxW = Math.min(520, (body.clientWidth || 520) - 20);
       const maxH = Math.max(240, Math.round(window.innerHeight * 0.5));
-      const k = Math.min(maxW / b.w, maxH / b.h);
+      const M = 14; // room around the photo so corner / side handles are never cut off
+      const k = Math.min((maxW - 2 * M) / b.w, (maxH - 2 * M) / b.h);
       const dpr = window.devicePixelRatio || 1;
-      view = { k, w: Math.round(b.w * k), h: Math.round(b.h * k) };
-      cv.width = Math.round(view.w * dpr);
-      cv.height = Math.round(view.h * dpr);
-      cv.style.width = `${view.w}px`;
-      cv.style.height = `${view.h}px`;
+      view = { k, w: Math.round(b.w * k), h: Math.round(b.h * k), m: M };
+      cv.width = Math.round((view.w + 2 * M) * dpr);
+      cv.height = Math.round((view.h + 2 * M) * dpr);
+      cv.style.width = `${view.w + 2 * M}px`;
+      cv.style.height = `${view.h + 2 * M}px`;
       const ctx = cv.getContext("2d");
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, M * dpr, M * dpr);
+      ctx.clearRect(-M, -M, view.w + 2 * M, view.h + 2 * M);
       ctx.drawImage(b.c, 0, 0, view.w, view.h);
       const r = { x: st.crop.x * view.w, y: st.crop.y * view.h, w: st.crop.w * view.w, h: st.crop.h * view.h };
       ctx.fillStyle = "rgba(15,23,42,.55)";
@@ -328,7 +335,12 @@ export function openPageEditor(pages, i, { onChange, onRetake } = {}) {
 
     // Crop frame: drag a corner, or drag inside to move it.
     let drag = null;
-    const pos = (e) => { const b = cv.getBoundingClientRect(); return { x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height }; };
+    // Pointer → 0..1 of the photo (the canvas has a margin of view.m px around it).
+    const pos = (e) => {
+      const b = cv.getBoundingClientRect();
+      const sx = b.width / (view.w + 2 * view.m), sy = b.height / (view.h + 2 * view.m);
+      return { x: ((e.clientX - b.left) / sx - view.m) / view.w, y: ((e.clientY - b.top) / sy - view.m) / view.h };
+    };
     // What is under the pointer: a corner (tl/tr/bl/br), a side (t/b/l/r), inside (move) or nothing.
     function hitTest(p) {
       const c = st.crop;
