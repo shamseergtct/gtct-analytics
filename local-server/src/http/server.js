@@ -143,6 +143,8 @@ import {
   getLatestCaller,
   recordIncomingCaller,
   clearLatestCaller,
+  listCalls,
+  markCall,
 } from "../services/callerId.js";
 import { getCallerIdAgentStatus, restartCallerIdAgent } from "../services/callerIdAgent.js";
 import { isLoopbackRemote } from "../netPolicy.js";
@@ -1339,9 +1341,25 @@ export function createServer(config) {
         return;
       }
 
+      if (method === "GET" && path === "/v1/caller-id/calls") {
+        if (!requireAuth(req, res, config)) return;
+        sendJson(res, 200, listCalls(config.testTenantId, { recent: url.searchParams.get("recent") === "1" }));
+        return;
+      }
+
       if (method === "POST" && path === "/v1/caller-id/clear") {
         if (!requireAuth(req, res, config)) return;
-        sendJson(res, 200, clearLatestCaller(config.testTenantId));
+        try {
+          const body = await readBody(req);
+          const callId = String(body?.callId || "").trim();
+          sendJson(
+            res,
+            200,
+            callId ? markCall(config.testTenantId, callId, body?.as) : clearLatestCaller(config.testTenantId)
+          );
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message });
+        }
         return;
       }
 

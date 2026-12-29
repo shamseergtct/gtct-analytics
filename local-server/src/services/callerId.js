@@ -82,6 +82,7 @@ export function recordIncomingCaller(shopId, { phone, source = "manual" } = {}) 
     source: String(source || "manual").slice(0, 40),
   };
   writeLatest(shopId, payload);
+  const entry = addToCallList(shopId, payload);
   const customer = findCustomerByPhone(shopId, parsed.phone);
   return {
     call: {
@@ -90,14 +91,139 @@ export function recordIncomingCaller(shopId, { phone, source = "manual" } = {}) 
       receivedAt: payload.receivedAt,
       source: payload.source,
       ...callerExtras(shopId, payload.phone),
+      callId: entry.id,
+      sources: entry.sources,
+      firstAt: entry.firstAt,
     },
     customer,
   };
 }
 
-export function clearLatestCaller(shopId) {
+/* ---------- Calls list: several lines (landline, mobile, WhatsApp) can ring together ---------- */
+
+const CALLS_KEY = "gtct.caller_id.calls.v1";
+const KEEP_CALLS = 20;
+/** A ringing card stays on screen this long (the newest ringing call stays until used or closed). */
+export const CALL_ACTIVE_MS = 3 * 60 * 1000;
+/** The same number again within this time is the same caller (e.g. mobile, then WhatsApp). */
+const SAME_CALLER_MS = 3 * 60 * 1000;
+
+function readCalls(shopId) {
+  const row = getDb().prepare(`SELECT value FROM meta WHERE key = ?`).get(`${CALLS_KEY}:${shopId}`);
+  if (!row?.value) return [];
+  try {
+    const list = JSON.parse(row.value);
+    return Array.isArray(list) ? list.filter((c) => c && c.id && c.phone) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCalls(shopId, list) {
   getDb()
-    .prepare(`DELETE FROM meta WHERE key = ?`)
-    .run(`${META_KEY}:${shopId}`);
+    .prepare(
+      `INSERT INTO meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    )
+    .run(`${CALLS_KEY}:${shopId}`, JSON.stringify(list.slice(0, KEEP_CALLS)));
+}
+
+function sameCallerKey(shopId, phone) {
+  return phoneE164(phone, shopDialCode(shopId)) || String(phone).replace(/\D/g, "");
+}
+
+function addToCallList(shopId, payload) {
+  const list = readCalls(shopId);
+  const key = sameCallerKey(shopId, payload.phone);
+  const now = Date.parse(payload.receivedAt);
+  const same = list.find(
+    (c) => c.status === "ringing" && c.key === key && now - Date.parse(c.lastAt) <= SAME_CALLER_MS
+  );
+  if (same) {
+    if (!same.sources.includes(payload.source)) same.sources.push(payload.source);
+    same.lastAt = payload.receivedAt;
+    // Newest call first.
+    const rest = list.filter((c) => c !== same);
+    writeCalls(shopId, [same, ...rest]);
+    return same;
+  }
+  const entry = {
+    id: `call_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    key,
+    phone: payload.phone,
+    phoneKey: payload.phoneKey,
+    sources: [payload.source],
+    firstAt: payload.receivedAt,
+    lastAt: payload.receivedAt,
+    status: "ringing",
+    doneAt: null,
+  };
+  writeCalls(shopId, [entry, ...list]);
+  return entry;
+}
+
+function callView(shopId, c, withCustomer = true) {
+  return {
+    call: {
+      callId: c.id,
+      phone: c.phone,
+      phoneKey: c.phoneKey,
+      receivedAt: c.lastAt,
+      firstAt: c.firstAt,
+      source: c.sources[c.sources.length - 1] || "manual",
+      sources: c.sources,
+      status: c.status,
+      doneAt: c.doneAt,
+      ...callerExtras(shopId, c.phone),
+    },
+    customer: withCustomer ? findCustomerByPhone(shopId, c.phone) : null,
+  };
+}
+
+/** Cards to show now (newest first), and on request the last 20 calls. */
+export function listCalls(shopId, { recent = false, now = Date.now() } = {}) {
+  const list = readCalls(shopId);
+  const ringing = list.filter((c) => c.status === "ringing");
+  const active = ringing.filter((c, i) => i === 0 || now - Date.parse(c.lastAt) <= CALL_ACTIVE_MS);
+  const out = {
+    active: active.map((c) => callView(shopId, c)),
+    recentCount: list.length,
+    rev: list.map((c) => `${c.id}:${c.status}:${c.lastAt}`).join("|"),
+  };
+  if (recent) out.recent = list.map((c) => callView(shopId, c));
+  return out;
+}
+
+/** Card used for an order ("used") or closed ("dismissed"). */
+export function markCall(shopId, callId, as = "dismissed") {
+  const status = as === "used" ? "used" : "dismissed";
+  const list = readCalls(shopId);
+  const c = list.find((row) => row.id === callId);
+  if (!c) fail(404, "This call is no longer in the list.", "CALL_NOT_FOUND");
+  // A missed call used later from Recent calls still becomes "used".
+  if (c.status === "ringing" || status === "used") {
+    c.status = status;
+    c.doneAt = nowIso();
+  }
+  writeCalls(shopId, list);
+  const latest = readLatest(shopId);
+  if (latest && sameCallerKey(shopId, latest.phone) === c.key) deleteLatest(shopId);
+  return { ok: true, call: callView(shopId, c, false).call };
+}
+
+function deleteLatest(shopId) {
+  getDb().prepare(`DELETE FROM meta WHERE key = ?`).run(`${META_KEY}:${shopId}`);
+}
+
+export function clearLatestCaller(shopId) {
+  deleteLatest(shopId);
+  // Older screens clear without a call id: close the newest ringing card.
+  const list = readCalls(shopId);
+  const newest = list.find((c) => c.status === "ringing");
+  if (newest) {
+    newest.status = "dismissed";
+    newest.doneAt = nowIso();
+    writeCalls(shopId, list);
+  }
   return { cleared: true };
 }

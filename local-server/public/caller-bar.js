@@ -1,46 +1,74 @@
 /*
- * GTCT caller bar: one line under the top header when the landline rings.
- * Name · number · [Delivery] [Takeaway] [x]. Shown on Sales, Orders and Prep.
+ * GTCT caller bar: incoming calls under the top header, one card per caller.
+ * Landline, mobile and WhatsApp can ring together: newest card on top, 3 shown, "+N more".
+ * Each card: line icon · name · number · how long ago · [Delivery] [Takeaway] [✕].
  * On Sales the buttons fill the order (app.js registers window.GTCTCallerHost);
- * elsewhere they open Sales with ?callerApply=DELIVERY|TAKEAWAY.
- * The server's latest call is the shared state: Dismiss / Use clears it everywhere.
+ * elsewhere they open Sales with ?callerApply=DELIVERY|TAKEAWAY&callerId=…
+ * The server's call list is the shared state: ✕ / using a card closes it on every screen.
+ * The ☎ button opens "Caller number" lookup + Recent calls (last 20).
  */
 (() => {
   "use strict";
-  // The bar stays until a new call comes in or the cashier closes it (✕ / uses it).
   const POLL_MS = 1000;
+  const SHOW_MAX = 3;
   let bar = null;
-  let payload = null; // { call, customer }
-  let mode = "call"; // call | prompt | manual
-  let pendingBehavior = "";
-  let hiddenFor = ""; // receivedAt hidden on this screen only (while applying)
+  let calls = []; // [{ call, customer }] newest first
+  let recent = null; // [{ call, customer }] when the Recent list is open
+  let recentCount = 0;
+  let rev = "";
+  let mode = "calls"; // calls | manual (lookup + recent)
+  let prompt = null; // { id, behavior } cart has items: ask how to apply
+  let expanded = false;
+  const hidden = new Set(); // call ids closed here, until the server agrees
   let stopped = false;
   let busy = false;
   let busySince = 0;
-  let shownKey = ""; // what the bar currently shows (redraw only when it changes)
+  let shownKey = "";
 
   const css = `
-.gtct-caller-bar{position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  padding:8px 62px 8px 14px;border-bottom:1px solid #b7dfc5;background:#e7f6ec;color:#14532d;font:inherit;
-  box-sizing:border-box;max-width:100vw;overflow-wrap:anywhere}
-.gtct-caller-bar[data-tone="new"]{background:#fff4d6;border-bottom-color:#f1d48a;color:#713f12}
-.gtct-caller-bar[hidden]{display:none}
-.gtct-caller-bar .gcb-icon{font-size:20px;line-height:1}
-.gtct-caller-bar .gcb-who{display:flex;align-items:baseline;gap:10px;flex:1 1 260px;min-width:0;flex-wrap:wrap}
-.gtct-caller-bar .gcb-name{font-weight:700;font-size:1.05rem}
-.gtct-caller-bar .gcb-phone{font-size:1.05rem;font-variant-numeric:tabular-nums}
-.gtct-caller-bar .gcb-meta{font-size:.82rem;opacity:.85}
-.gtct-caller-bar .gcb-tag{font-size:.72rem;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.08)}
-.gtct-caller-bar button{min-height:40px;padding:6px 14px;border-radius:10px;border:1px solid rgba(0,0,0,.2);
+.gtct-caller-bar{position:sticky;top:0;z-index:60;display:flex;flex-direction:column;gap:0;
+  border-bottom:1px solid #b7dfc5;background:#f8fafc;color:#0f172a;font:inherit;box-sizing:border-box;max-width:100vw;overflow-wrap:anywhere}
+.gtct-caller-bar[hidden],.gtct-caller-bar [hidden]{display:none !important}
+.gcb-row{position:relative;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 62px 8px 14px;
+  background:#e7f6ec;color:#14532d;border-top:1px solid rgba(0,0,0,.06)}
+.gcb-row[data-tone="new"]{background:#fff4d6;color:#713f12}
+.gcb-row[data-tone="manual"]{background:#fff4d6;color:#713f12}
+.gcb-row .gcb-icon{font-size:20px;line-height:1;white-space:nowrap}
+.gcb-row .gcb-who{display:flex;align-items:baseline;gap:10px;flex:1 1 260px;min-width:0;flex-wrap:wrap}
+.gcb-row .gcb-name{font-weight:700;font-size:1.05rem}
+.gcb-row .gcb-phone{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.gcb-row .gcb-meta{font-size:.82rem;opacity:.85}
+.gcb-row .gcb-age{font-size:.82rem;font-variant-numeric:tabular-nums;opacity:.75}
+.gcb-row .gcb-tag{font-size:.72rem;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(0,0,0,.08)}
+.gcb-row .gcb-line{font-size:.75rem;font-weight:700;padding:2px 8px;border-radius:999px;background:#fff;border:1px solid rgba(0,0,0,.12);white-space:nowrap}
+.gcb-row .gcb-line.wa{background:#dcfce7;border-color:#86efac;color:#14532d}
+.gcb-row button{min-height:40px;padding:6px 14px;border-radius:10px;border:1px solid rgba(0,0,0,.2);
   background:#fff;color:inherit;font:inherit;font-weight:700;cursor:pointer}
-.gtct-caller-bar button.gcb-primary{background:#1e3a8a;border-color:#1e3a8a;color:#fff}
-.gtct-caller-bar button.gcb-x{min-width:40px;padding:6px 10px;position:absolute;right:12px;top:8px}
-.gtct-caller-bar input{min-height:40px;padding:6px 10px;border-radius:10px;border:1px solid rgba(0,0,0,.25);font:inherit;width:180px}
-.gtct-caller-bar .gcb-err{color:#b91c1c;font-size:.85rem}
-.gtct-caller-bar .gcb-second{background:#dbeafe;color:#1e3a8a}
-.gtct-caller-bar .gcb-addr{opacity:1;font-weight:700}`;
+.gcb-row button.gcb-primary{background:#1e3a8a;border-color:#1e3a8a;color:#fff}
+.gcb-row button.gcb-x{min-width:40px;padding:6px 10px;position:absolute;right:12px;top:8px}
+.gcb-row input{min-height:40px;padding:6px 10px;border-radius:10px;border:1px solid rgba(0,0,0,.25);font:inherit;width:180px}
+.gcb-row .gcb-err{color:#b91c1c;font-size:.85rem}
+.gcb-row .gcb-second{background:#dbeafe;color:#1e3a8a}
+.gcb-row .gcb-addr{opacity:1;font-weight:700}
+.gcb-foot{display:flex;justify-content:flex-end;gap:8px;padding:4px 14px 6px;background:#f8fafc}
+.gcb-foot button{min-height:34px;padding:4px 12px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#1e3a8a;font:inherit;font-size:.85rem;font-weight:700;cursor:pointer}
+.gcb-recent{background:#fff;max-height:55vh;overflow:auto}
+.gcb-recent h4{margin:0;padding:8px 14px 4px;font-size:.85rem;color:#475569}
+.gcb-rc{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 14px;border-top:1px solid #eef2f7}
+.gcb-rc .gcb-rc-who{flex:1 1 220px;min-width:0;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.gcb-rc .gcb-rc-name{font-weight:700}
+.gcb-rc .gcb-rc-time{font-variant-numeric:tabular-nums;color:#475569;font-size:.85rem}
+.gcb-rc .gcb-st{font-size:.75rem;font-weight:700;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:#475569}
+.gcb-rc .gcb-st.used{background:#dcfce7;color:#166534}
+.gcb-rc .gcb-st.missed{background:#fee2e2;color:#991b1b}
+.gcb-rc .gcb-st.ringing{background:#fef3c7;color:#92400e}
+.gcb-rc button{min-height:36px;padding:4px 12px;border-radius:10px;border:1px solid rgba(0,0,0,.2);background:#fff;font:inherit;font-weight:700;font-size:.85rem;cursor:pointer}
+.gcb-rc button.gcb-primary{background:#1e3a8a;border-color:#1e3a8a;color:#fff}
+.gcb-empty{padding:8px 14px 10px;color:#64748b;font-size:.9rem}
+@media (max-width:600px){.gcb-row{padding:8px 56px 8px 10px;gap:8px}.gcb-row .gcb-who{flex-basis:100%}
+  .gcb-row[data-tone="manual"] .gcb-icon{display:none}
+  .gcb-rc{padding:8px 10px}.gcb-rc .gcb-rc-who{flex-basis:100%}.gcb-rc button{flex:1 1 0}}`;
 
-  const $ = (sel, root = bar) => root.querySelector(sel);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   async function api(path, body) {
@@ -85,6 +113,33 @@
     });
   }
 
+  /** Which line rang: landline modem, the shop mobile, WhatsApp, or typed by staff. */
+  const LINES = {
+    landline: { icon: "📞", label: "Landline" },
+    mobile: { icon: "📱", label: "Mobile" },
+    whatsapp: { icon: "🟢", label: "WhatsApp", cls: "wa" },
+    typed: { icon: "☎", label: "Typed" },
+  };
+  function lineOf(source) {
+    const s = String(source || "").toLowerCase();
+    if (s.includes("whatsapp")) return "whatsapp";
+    if (s.includes("mobile") || s.includes("phone-helper") || s === "sim") return "mobile";
+    if (s.includes("modem") || s.includes("landline")) return "landline";
+    return "typed";
+  }
+  function linesOf(call) {
+    const list = (call?.sources?.length ? call.sources : [call?.source]).map(lineOf);
+    return [...new Set(list)];
+  }
+  function lineTags(call) {
+    return linesOf(call)
+      .map((k) => `<span class="gcb-line ${LINES[k].cls || ""}">${LINES[k].icon} ${LINES[k].label}</span>`)
+      .join("");
+  }
+  function lineIcons(call) {
+    return linesOf(call).map((k) => LINES[k].icon).join("");
+  }
+
   function addressLine(c) {
     if (!c) return "";
     return [c.blockNumber && `Block ${c.blockNumber}`, c.roadNumber && `Road ${c.roadNumber}`,
@@ -105,130 +160,222 @@
     return addressLine(c) ? `<span class="gcb-meta">${esc(addressLine(c))}</span>` : "";
   }
 
-  function render() {
+  function shownPhone(call) {
+    return call.international && call.e164 ? call.e164 : call.phone;
+  }
+
+  function age(iso) {
+    const sec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+    if (sec >= 3600) return `${Math.floor(sec / 3600)}h ago`;
+    return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  }
+
+  function clock(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function visibleCalls() {
+    return calls.filter((p) => p?.call?.callId && !hidden.has(p.call.callId));
+  }
+
+  function whoHtml(p) {
+    const call = p.call;
+    const c = p.customer;
+    return `<div class="gcb-who">
+        ${lineTags(call)}
+        ${c && c.customerCode ? `<span class="gcb-tag">${esc(c.customerCode)}</span>` : ""}
+        <span class="gcb-name">${esc(c ? c.name || "Saved customer" : "New caller")}</span>
+        <span class="gcb-phone">${esc(shownPhone(call))}</span>
+        ${call.international ? '<span class="gcb-tag">International</span>' : ""}
+        ${callerAddressHtml(c)}
+        <span class="gcb-age" data-age="${esc(call.firstAt || call.receivedAt)}">${age(call.firstAt || call.receivedAt)}</span>
+      </div>`;
+  }
+
+  function rowHtml(p) {
+    const id = esc(p.call.callId);
+    const tone = p.customer ? "known" : "new";
+    if (prompt && prompt.id === p.call.callId) {
+      const label = prompt.behavior === "DELIVERY" ? "Delivery" : "Takeaway";
+      return `<div class="gcb-row" data-tone="${tone}" data-id="${id}">${whoHtml(p)}
+        <span class="gcb-meta">The cart has items. ${esc(label)} for this caller:</span>
+        <button type="button" data-act="current">Add to this cart</button>
+        <button type="button" class="gcb-primary" data-act="new">Hold cart, new order</button>
+        <button type="button" class="gcb-x" data-act="back" aria-label="Back">↩</button></div>`;
+    }
+    return `<div class="gcb-row" data-tone="${tone}" data-id="${id}">${whoHtml(p)}
+      <button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
+      <button type="button" data-act="TAKEAWAY">Takeaway</button>
+      <button type="button" class="gcb-x" data-act="dismiss" aria-label="Close this call">✕</button></div>`;
+  }
+
+  function statusChip(call) {
+    if (call.status === "used") return '<span class="gcb-st used">✓ Order</span>';
+    if (call.status === "ringing") return '<span class="gcb-st ringing">Ringing</span>';
+    const typed = linesOf(call).every((k) => k === "typed");
+    return typed ? '<span class="gcb-st">Closed</span>' : '<span class="gcb-st missed">No order</span>';
+  }
+
+  function recentHtml() {
+    if (!recent) return '<div class="gcb-recent"><div class="gcb-empty">Loading recent calls…</div></div>';
+    // Calls already showing as cards above are not repeated here.
+    const onScreen = new Set(visibleCalls().map((p) => p.call.callId));
+    const rows = recent.filter((p) => !onScreen.has(p.call.callId));
+    if (!rows.length) return '<div class="gcb-recent"><div class="gcb-empty">No other calls yet.</div></div>';
+    return `<div class="gcb-recent"><h4>Recent calls</h4>${rows
+      .map((p) => {
+        const call = p.call;
+        const c = p.customer;
+        return `<div class="gcb-rc" data-id="${esc(call.callId)}" data-recent="1">
+          <div class="gcb-rc-who">
+            <span class="gcb-rc-time">${esc(clock(call.firstAt || call.receivedAt))}</span>
+            <span aria-hidden="true">${lineIcons(call)}</span>
+            <span class="gcb-rc-name">${esc(c ? c.name || "Saved customer" : "New caller")}</span>
+            <span>${esc(shownPhone(call))}</span>
+            ${statusChip(call)}
+          </div>
+          <button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
+          <button type="button" data-act="TAKEAWAY">Takeaway</button>
+        </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  function render(force = false) {
     if (!bar) return;
+    const list = visibleCalls();
     // Redraw only when something changed: rebuilding the buttons every second
-    // would swallow a tap that lands mid-redraw.
-    const key = JSON.stringify([mode, pendingBehavior, payload?.call?.receivedAt || "", payload?.call?.phone || "",
-      payload?.customer?.customerId || "", payload?.customer?.name || "", payload?.customer?.matchedAddressId || ""]);
-    if (key === shownKey && !bar.hidden) return;
+    // would swallow a tap that lands mid-redraw. The ages tick in place.
+    const key = JSON.stringify([mode, prompt && [prompt.id, prompt.behavior], expanded, recent ? recent.length : -1, rev, recentCount,
+      list.map((p) => [p.call.callId, p.call.receivedAt, (p.call.sources || []).join(","), p.customer?.customerId || "", p.customer?.name || ""])]);
+    if (!force && key === shownKey && !bar.hidden) return tickAges();
     shownKey = key;
+    let html = "";
     if (mode === "manual") {
-      bar.dataset.tone = "new";
-      bar.innerHTML = `<span class="gcb-icon" aria-hidden="true">☎</span>
+      html += `<div class="gcb-row" data-tone="manual">
+        <span class="gcb-icon" aria-hidden="true">☎</span>
         <div class="gcb-who"><span class="gcb-name">Caller number</span>
         <input type="tel" inputmode="tel" data-vk="tel" maxlength="30" placeholder="33450414" aria-label="Caller number" />
         <span class="gcb-err" hidden></span></div>
         <button type="button" class="gcb-primary" data-act="lookup">Look up</button>
-        <button type="button" class="gcb-x" data-act="close" aria-label="Close">✕</button>`;
-      bar.hidden = false;
-      $("input")?.focus();
-      return;
+        <button type="button" class="gcb-x" data-act="close" aria-label="Close">✕</button></div>`;
     }
-    const call = payload?.call;
-    if (!call?.phone) {
-      bar.hidden = true;
-      return;
-    }
-    const c = payload.customer;
-    const phone = call.international && call.e164 ? call.e164 : call.phone;
-    bar.dataset.tone = c ? "known" : "new";
-    const who = `<span class="gcb-icon" aria-hidden="true">☎</span>
-      <div class="gcb-who">
-        ${c && c.customerCode ? `<span class="gcb-tag">${esc(c.customerCode)}</span>` : ""}
-        <span class="gcb-name">${esc(c ? c.name || "Saved customer" : "New caller")}</span>
-        <span class="gcb-phone">${esc(phone)}</span>
-        ${call.international ? '<span class="gcb-tag">International</span>' : ""}
-        ${callerAddressHtml(c)}
+    const shown = expanded ? list : list.slice(0, SHOW_MAX);
+    html += shown.map(rowHtml).join("");
+    if (mode === "manual") {
+      html += recentHtml();
+    } else if (list.length) {
+      const more = list.length - shown.length;
+      html += `<div class="gcb-foot">
+        ${more > 0 ? `<button type="button" data-act="more">+${more} more</button>` : ""}
+        ${expanded && list.length > SHOW_MAX ? '<button type="button" data-act="less">Show less</button>' : ""}
+        <button type="button" data-act="recent">🕘 Recent calls${recentCount ? ` (${recentCount})` : ""}</button>
       </div>`;
-    if (mode === "prompt") {
-      const label = pendingBehavior === "DELIVERY" ? "Delivery" : "Takeaway";
-      bar.innerHTML = `${who}
-        <span class="gcb-meta">The cart has items. ${esc(label)} for this caller:</span>
-        <button type="button" data-act="current">Add to this cart</button>
-        <button type="button" class="gcb-primary" data-act="new">Hold cart, new order</button>
-        <button type="button" class="gcb-x" data-act="back" aria-label="Back">↩</button>`;
-    } else {
-      bar.innerHTML = `${who}
-        <button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
-        <button type="button" data-act="TAKEAWAY">Takeaway</button>
-        <button type="button" class="gcb-x" data-act="dismiss" aria-label="Dismiss caller">✕</button>`;
     }
-    bar.hidden = false;
+    const focusInput = mode === "manual" && !bar.querySelector("input");
+    const typed = bar.querySelector("input")?.value || "";
+    bar.innerHTML = html;
+    if (mode === "manual") {
+      const input = bar.querySelector("input");
+      if (input) input.value = typed;
+      if (focusInput) input?.focus();
+    }
+    bar.hidden = !html;
   }
 
-  function currentCall() {
-    const call = payload?.call;
-    if (!call?.receivedAt) return null;
-    if (hiddenFor && hiddenFor === call.receivedAt) return null;
-    return call;
+  function tickAges() {
+    bar?.querySelectorAll("[data-age]").forEach((el) => {
+      el.textContent = age(el.dataset.age);
+    });
+  }
+
+  async function loadRecent() {
+    const res = await api("/v1/caller-id/calls?recent=1");
+    if (!res.ok) return;
+    recent = res.json?.recent || [];
+    recentCount = recent.length;
+    render(true);
   }
 
   async function poll() {
     if (busy && Date.now() - busySince > 30000) busy = false; // never stay stuck
     if (stopped || busy || document.hidden) return;
-    const res = await api("/v1/caller-id/latest");
+    const res = await api("/v1/caller-id/calls");
     if (res.status === 401 || res.status === 403) {
-      payload = null;
+      calls = [];
       if (bar) bar.hidden = true;
       return;
     }
     if (!res.ok) return;
-    const next = { call: res.json?.call || null, customer: res.json?.customer || null };
-    const changed = next.call?.receivedAt !== payload?.call?.receivedAt;
-    // Manual lookup box open: leave it alone unless a new call comes in.
-    if (mode === "manual" && !(changed && next.call?.receivedAt)) return;
-    payload = next;
-    if (changed) {
-      mode = "call";
-      pendingBehavior = "";
-    }
-    if (mode === "prompt") return; // keep the prompt the cashier is answering
-    if (currentCall()) render();
-    else if (bar) bar.hidden = true;
+    const nextRev = String(res.json?.rev || "");
+    const changed = nextRev !== rev;
+    calls = res.json?.active || [];
+    recentCount = Number(res.json?.recentCount || 0);
+    rev = nextRev;
+    // Server agrees a card is closed: forget the local hide.
+    for (const id of [...hidden]) if (!calls.some((p) => p.call.callId === id)) hidden.delete(id);
+    // A call picked from Recent stays on screen while the cashier answers the cart question.
+    if (prompt && !calls.some((p) => p.call.callId === prompt.id)) calls = [prompt.p, ...calls];
+    if (changed && mode === "manual" && recent) void loadRecent();
+    render();
   }
 
-  async function clearServer() {
-    await api("/v1/caller-id/clear", {});
+  function findCall(id) {
+    return (
+      calls.find((p) => p.call.callId === id) ||
+      (recent || []).find((p) => p.call.callId === id) ||
+      (prompt?.id === id ? prompt.p : null)
+    );
   }
 
-  async function choose(behavior) {
+  async function closeOnServer(id, as) {
+    await api("/v1/caller-id/clear", { callId: id, as });
+  }
+
+  async function choose(id, behavior) {
+    const p = findCall(id);
+    if (!p) return;
     const h = host();
     if (!h) {
       // Not on Sales: open Sales and fill the order there.
-      window.location.href = `/?callerApply=${encodeURIComponent(behavior)}`;
+      window.location.href = `/?callerApply=${encodeURIComponent(behavior)}&callerId=${encodeURIComponent(id)}`;
       return;
     }
     if (h.hasCartItems?.()) {
-      pendingBehavior = behavior;
-      mode = "prompt";
-      render();
+      if (mode === "manual") mode = "calls";
+      // A call picked from Recent shows as a card while the cashier answers.
+      if (!calls.some((row) => row.call.callId === id)) calls = [p, ...calls];
+      prompt = { id, behavior, p };
+      render(true);
       return;
     }
-    await apply(behavior, "current");
+    await apply(id, behavior, "current");
   }
 
-  async function apply(behavior, cartMode) {
+  async function apply(id, behavior, cartMode) {
     const h = host();
-    if (!h || !payload?.call?.phone) return;
+    const p = findCall(id);
+    if (!h || !p?.call?.phone) return;
     busy = true;
     busySince = Date.now();
     try {
-      const ok = await h.apply(behavior, payload, cartMode);
+      const ok = await h.apply(behavior, p, cartMode);
       if (ok === false) return;
-      hiddenFor = payload.call.receivedAt;
-      mode = "call";
-      pendingBehavior = "";
-      if (bar) bar.hidden = true;
-      await clearServer();
+      hidden.add(id);
+      prompt = null;
+      if (mode === "manual") { mode = "calls"; recent = null; }
+      render(true);
+      await closeOnServer(id, "used");
     } finally {
       busy = false;
     }
   }
 
   async function manualLookup() {
-    const input = $("input");
-    const err = $(".gcb-err");
+    const input = bar.querySelector("input");
+    const err = bar.querySelector(".gcb-err");
     const phone = String(input?.value || "").trim();
     if (!phone) {
       if (err) { err.hidden = false; err.textContent = "Enter a phone number."; }
@@ -239,49 +386,69 @@
       if (err) { err.hidden = false; err.textContent = res.json?.error || "Could not look up this number."; }
       return;
     }
-    payload = { call: res.json?.call || null, customer: res.json?.customer || null };
-    hiddenFor = "";
-    mode = "call";
-    render();
+    const p = { call: res.json?.call || null, customer: res.json?.customer || null };
+    if (p.call?.callId) {
+      hidden.delete(p.call.callId);
+      calls = [p, ...calls.filter((row) => row.call.callId !== p.call.callId)];
+    }
+    mode = "calls";
+    recent = null;
+    render(true);
   }
 
   function onClick(event) {
     const btn = event.target?.closest?.("button[data-act]");
     if (!btn) return;
     const act = btn.dataset.act;
-    if (act === "DELIVERY" || act === "TAKEAWAY") void choose(act);
-    else if (act === "current" || act === "new") void apply(pendingBehavior, act);
-    else if (act === "back") { mode = "call"; pendingBehavior = ""; render(); }
+    const id = btn.closest("[data-id]")?.dataset.id || "";
+    if (act === "DELIVERY" || act === "TAKEAWAY") void choose(id, act);
+    else if (act === "current" || act === "new") { if (prompt) void apply(prompt.id, prompt.behavior, act); }
+    else if (act === "back") { prompt = null; render(true); }
     else if (act === "lookup") void manualLookup();
-    else if (act === "close") { mode = "call"; render(); if (!currentCall()) bar.hidden = true; }
+    else if (act === "close") { mode = "calls"; recent = null; render(true); }
+    else if (act === "more") { expanded = true; render(true); }
+    else if (act === "less") { expanded = false; render(true); }
+    else if (act === "recent") { mode = "manual"; recent = null; render(true); void loadRecent(); }
     else if (act === "dismiss") {
-      if (payload?.call?.receivedAt) hiddenFor = payload.call.receivedAt;
-      bar.hidden = true;
-      void clearServer();
+      if (!id) return;
+      hidden.add(id);
+      if (prompt?.id === id) prompt = null;
+      render(true);
+      void closeOnServer(id, "dismissed");
     }
   }
 
-  /** Sales opened from another screen with ?callerApply=DELIVERY|TAKEAWAY. */
+  /** Sales opened from another screen with ?callerApply=DELIVERY|TAKEAWAY&callerId=… */
   async function consumeApplyParam() {
     const url = new URL(window.location.href);
     const behavior = String(url.searchParams.get("callerApply") || "").toUpperCase();
     if (!["DELIVERY", "TAKEAWAY"].includes(behavior)) return;
+    const id = String(url.searchParams.get("callerId") || "");
     url.searchParams.delete("callerApply");
+    url.searchParams.delete("callerId");
     window.history.replaceState({}, "", url.pathname + url.search + url.hash);
     for (let i = 0; i < 40 && !host()?.ready?.(); i++) {
       await new Promise((r) => setTimeout(r, 250));
     }
-    const res = await api("/v1/caller-id/latest");
-    if (!res.ok || !res.json?.call?.phone) return;
-    payload = { call: res.json.call, customer: res.json.customer || null };
-    await choose(behavior);
+    const res = await api("/v1/caller-id/calls?recent=1");
+    if (!res.ok) return;
+    calls = res.json?.active || [];
+    recent = res.json?.recent || [];
+    const target = id ? findCall(id) : calls[0];
+    recent = null;
+    if (!target) return;
+    if (!calls.some((p) => p.call.callId === target.call.callId)) calls = [target, ...calls];
+    await choose(target.call.callId, behavior);
   }
 
   window.GTCTCallerBar = {
+    /** ☎ button: type a number, and see the recent calls. */
     openManual() {
       mount();
       mode = "manual";
-      render();
+      recent = null;
+      render(true);
+      void loadRecent();
     },
     stop() { stopped = true; if (bar) bar.hidden = true; },
     start() { stopped = false; },
