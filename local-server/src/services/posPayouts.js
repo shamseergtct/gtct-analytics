@@ -15,6 +15,7 @@ import { recordAudit } from "./audit.js";
 import { getShopSettings } from "./shopSettings.js";
 import { createPosDocument } from "./posDocuments.js";
 import { queueDayClose } from "./cloudDayClose.js";
+import { afterLateEntry, lateEntryText, reviewShift } from "./countReview.js";
 
 export const PAYOUT_KINDS = ["PURCHASE", "EXPENSE", "SALARY", "OTHER"];
 /** Pay out types (Money → Pay out). '' = Quick payout. Each maps to a payout kind. */
@@ -81,6 +82,7 @@ function view(db, shopId, row, banks = bankNames(db, shopId)) {
     cancelReason: row.cancel_reason || "",
     createdByName: row.created_by_name || "",
     createdAt: row.created_at,
+    addedLaterAt: row.added_later_at || null,
     // Can be edited: active, its shift still open, not posted by the office yet.
     editable: row.status === "ACTIVE" && row.details_status !== "COMPLETE" && Boolean(row.shift_id)
       && Boolean(db.prepare(`SELECT 1 FROM shop_business_shifts WHERE shift_id = ? AND status = 'OPEN'`).get(row.shift_id)),
@@ -109,7 +111,11 @@ export function createQuickPayout(config, input, auth) {
   const existing = db.prepare(`SELECT * FROM pos_payouts WHERE shop_id = ? AND submission_id = ?`).get(shopId, submissionId);
   if (existing) return { payout: view(db, shopId, existing, banks), replayed: true };
 
-  const shift = db.prepare(`SELECT shift_id, business_date FROM shop_business_shifts WHERE shop_id = ? AND status = 'OPEN'`).get(shopId);
+  // Missing pay out of a shift the office asked about: goes into that (closed) shift, marked "added later".
+  const forShiftId = String(input?.forShiftId || "").trim();
+  const shift = forShiftId
+    ? reviewShift(shopId, forShiftId, db).shift
+    : db.prepare(`SELECT shift_id, business_date FROM shop_business_shifts WHERE shop_id = ? AND status = 'OPEN'`).get(shopId);
   if (!shift) fail(409, "Open a shift first: money paid out belongs to a shift.", "BUSINESS_SHIFT_CLOSED");
   if (pay.type === "BILL") {
     if (!pay.month) pay.month = shift.business_date.slice(0, 7);
@@ -141,11 +147,19 @@ export function createQuickPayout(config, input, auth) {
     }
     const ins = db.prepare(`INSERT INTO pos_payout_parts (payout_id, line_no, account, bank_account_id, amount_cents) VALUES (?, ?, ?, ?, ?)`);
     parts.forEach((p, i) => ins.run(payoutId, i + 1, p.account, p.bankAccountId, p.amount));
-    recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: "payout.create", entityType: "pos_payout", entityId: payoutId,
-      detail: { shopId, payoutNo: no, kind, totalCents: total, parts, docId, ...(pay.type ? { payType: pay.type, payTo: pay.name, month: pay.month, billId: pay.billId } : {}) } });
+    if (forShiftId) db.prepare(`UPDATE pos_payouts SET added_later_at = ? WHERE payout_id = ?`).run(ts, payoutId);
+    recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: forShiftId ? "payout.create_later" : "payout.create", entityType: "pos_payout", entityId: payoutId,
+      detail: { shopId, payoutNo: no, kind, totalCents: total, parts, docId, ...(forShiftId ? { shiftId: shift.shift_id, businessDate: shift.business_date } : {}),
+        ...(pay.type ? { payType: pay.type, payTo: pay.name, month: pay.month, billId: pay.billId } : {}) } });
   });
   run.immediate();
-  return { payout: view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId), banks), replayed: false };
+  const out = view(db, shopId, db.prepare(`SELECT * FROM pos_payouts WHERE payout_id = ?`).get(payoutId), banks);
+  if (forShiftId) {
+    const what = `${pay.type ? PAY_LABEL[pay.type] : "Quick payout"} #${out.payoutNo}${pay.name ? ` · ${pay.name}` : ""}`;
+    const from = out.parts.map((x) => x.account === "BANK" ? x.bankName || "Bank" : x.account === "PETTY" ? "Petty cash" : "Drawer cash").join(" + ");
+    void afterLateEntry(config, shift.shift_id, lateEntryText(shopId, what, total, from, note, auth, shift.business_date), auth);
+  }
+  return { payout: out, replayed: false };
 }
 
 /** Paid from: 1–6 accounts (drawer, petty, active operational banks), each once, adding up to the amount. */

@@ -12,6 +12,7 @@ import { nowIso } from "../util/time.js";
 import { recordAudit } from "./audit.js";
 import { getShopSettings } from "./shopSettings.js";
 import { createPosDocument } from "./posDocuments.js";
+import { afterLateEntry, lateEntryText, reviewShift } from "./countReview.js";
 
 const ACCOUNTS = ["DRAWER", "LOCKER", "PETTY", "BANK"];
 // Allowed pairs → GTCT Analytics Internal Transfers type.
@@ -70,7 +71,7 @@ function view(row, bankMap) {
     type: transferType(row.from_account, row.to_account), amountCents: row.amount_cents, note: row.note || "",
     ...(transferLegs(row.from_account, row.to_account) ? { legs: transferLegs(row.from_account, row.to_account) } : {}),
     docId: row.doc_id || "", status: row.status, cancelReason: row.cancel_reason || "", officePosted: Number(row.office_posted) === 1,
-    createdByName: row.created_by_name || "", createdAt: row.created_at,
+    createdByName: row.created_by_name || "", createdAt: row.created_at, addedLaterAt: row.added_later_at || null,
   };
 }
 
@@ -102,7 +103,11 @@ export function createTransfer(config, input, auth) {
 
   const existing = db.prepare(`SELECT * FROM pos_transfers WHERE shop_id = ? AND submission_id = ?`).get(shopId, submissionId);
   if (existing) return { transfer: view(existing, bankMap), replayed: true };
-  const shift = db.prepare(`SELECT shift_id, business_date FROM shop_business_shifts WHERE shop_id = ? AND status = 'OPEN'`).get(shopId);
+  // Missing transfer of a shift the office asked about: goes into that (closed) shift, marked "added later".
+  const forShiftId = String(input?.forShiftId || "").trim();
+  const shift = forShiftId
+    ? reviewShift(shopId, forShiftId, db).shift
+    : db.prepare(`SELECT shift_id, business_date FROM shop_business_shifts WHERE shop_id = ? AND status = 'OPEN'`).get(shopId);
   if (!shift) fail(409, "Open a shift first.", "BUSINESS_SHIFT_CLOSED");
 
   const pages = Array.isArray(input?.pages) ? input.pages : [];
@@ -120,11 +125,17 @@ export function createTransfer(config, input, auth) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, shopId, no, shift.business_date, shift.shift_id, from, fromBank, to, toBank, amount, getShopSettings(shopId).currencyCode,
         note, docId, submissionId, auth.userId, String(auth.fullName || auth.username || "").slice(0, 80), ts, ts);
-    recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: "transfer.create", entityType: "pos_transfer", entityId: id,
-      detail: { shopId, transferNo: no, from, fromBank, to, toBank, amountCents: amount, docId } });
+    if (forShiftId) db.prepare(`UPDATE pos_transfers SET added_later_at = ? WHERE transfer_id = ?`).run(ts, id);
+    recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: forShiftId ? "transfer.create_later" : "transfer.create", entityType: "pos_transfer", entityId: id,
+      detail: { shopId, transferNo: no, from, fromBank, to, toBank, amountCents: amount, docId, ...(forShiftId ? { shiftId: shift.shift_id, businessDate: shift.business_date } : {}) } });
   });
   run.immediate();
-  return { transfer: view(db.prepare(`SELECT * FROM pos_transfers WHERE transfer_id = ?`).get(id), bankMap), replayed: false };
+  const out = view(db.prepare(`SELECT * FROM pos_transfers WHERE transfer_id = ?`).get(id), bankMap);
+  if (forShiftId) {
+    void afterLateEntry(config, shift.shift_id,
+      lateEntryText(shopId, `Transfer #${out.transferNo} · ${out.from.label} → ${out.to.label}`, amount, "", note, auth, shift.business_date), auth);
+  }
+  return { transfer: out, replayed: false };
 }
 
 export function cancelTransfer(config, transferId, input, auth) {

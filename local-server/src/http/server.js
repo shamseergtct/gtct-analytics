@@ -10,6 +10,7 @@ import { queueDayClose, runCloudOutbox, cloudOutboxStatus } from "../services/cl
 import { createPosDocument, listPosDocuments, replyPosDocument, sendPendingDocuments } from "../services/posDocuments.js";
 import { getOpeningBalance, setOpeningBalance } from "../services/customerOpening.js";
 import { createQuickPayout, cancelPayout, listPayouts, editPayout } from "../services/posPayouts.js";
+import { acceptDifferences, correctCount, reviewForm as countReviewForm } from "../services/countReview.js";
 import { syncOfficeNow, listCountAlerts, replyCountAlert, listDues, hideCountAlert } from "../services/officeSync.js";
 import { listBills, saveBill, removeBill, billsDue, BILL_CATEGORIES } from "../services/fixedBills.js";
 import { autoOpening, countForm, saveCount } from "../services/shiftCounts.js";
@@ -1489,6 +1490,23 @@ export function createServer(config) {
             sendJson(res, 200, { count: saveCount(config, body, auth) });
           }
         } catch (err) { sendJson(res, err.status || 400, { error: err.message, code: err.code }); }
+        return;
+      }
+      // Office question about a count (Admin): open that shift's count, correct it, or accept a difference.
+      const alertReview = path.match(/^\/v1\/count-alerts\/([A-Za-z0-9_-]{4,80})\/(review|correct|accept)$/);
+      if (alertReview && ((method === "GET" && alertReview[2] === "review") || (method === "POST" && alertReview[2] !== "review"))) {
+        const auth = requireAuth(req, res, config);
+        if (!auth) return;
+        if (auth.role !== "admin" || !auth.userId) { sendJson(res, 403, { error: "Admin only.", code: "ADMIN_ONLY" }); return; }
+        try {
+          if (alertReview[2] === "review") {
+            sendJson(res, 200, await countReviewForm(config.testTenantId, alertReview[1]));
+          } else if (alertReview[2] === "correct") {
+            sendJson(res, 200, await correctCount(config, alertReview[1], await readBody(req), auth));
+          } else {
+            sendJson(res, 200, await acceptDifferences(config, alertReview[1], await readBody(req), auth));
+          }
+        } catch (err) { sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) }); }
         return;
       }
       // Money count alerts from the office (Admin): list, answer.

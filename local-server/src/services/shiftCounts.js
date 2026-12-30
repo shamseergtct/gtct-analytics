@@ -119,6 +119,21 @@ function writeCount(db, shopId, shift, kind, source, lines, note, auth) {
   return countId;
 }
 
+/** Closing count of a closed shift, rewritten after an office question (countReview.js keeps the old amounts). */
+export function rewriteCloseCount(db, shopId, shift, lines, note, auth) {
+  return writeCount(db, shopId, shift, "CLOSE", "ADMIN", lines, note, auth);
+}
+
+/** Differences accepted at the shop for a shift (count_differences), per account. */
+function acceptedDifferences(db, shiftId) {
+  try {
+    return db.prepare(`SELECT account_key, label, amount_cents, diff_type, reason, by_name, created_at FROM count_differences
+        WHERE shift_id = ? AND status = 'ACTIVE' ORDER BY created_at`).all(shiftId);
+  } catch {
+    return [];
+  }
+}
+
 /** Opening = last close, no changes (cashier opened the shift, or the Admin did not change anything yet). */
 export function autoOpening(shopId, shiftId, auth = null) {
   const db = getDb();
@@ -236,9 +251,14 @@ export function countsForDay(shopId, businessDate, report) {
       const openBy = new Map(open.lines.map((l) => [l.key, l.cents]));
       for (const k of keys) expected[k] = (openBy.get(k) || 0) + (move[k] || 0);
     }
+    // Differences accepted at the shop (missing, lost, …) are part of the expected amount.
+    const differences = acceptedDifferences(db, s.shift_id);
+    if (expected) for (const d of differences) expected[d.account_key] = (expected[d.account_key] || 0) + Number(d.amount_cents || 0);
     const closeOut = close ? { ...close, lines: close.lines.map((l) => (l.key === "LOCKER" && l.note === LOCKER_AUTO_NOTE
       ? { ...l, cents: expected?.LOCKER ?? lockerBook(db, shopId, s.shift_id) } : l)) } : close;
-    out.push({ shiftId: s.shift_id, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at || null, open, close: closeOut, expected });
+    out.push({ shiftId: s.shift_id, status: s.status, openedAt: s.opened_at, closedAt: s.closed_at || null, open, close: closeOut, expected,
+      ...(differences.length ? { differences: differences.map((d) => ({ key: d.account_key, label: d.label, cents: d.amount_cents,
+        type: d.diff_type, reason: d.reason, by: d.by_name, at: d.created_at })) } : {}) });
   }
   return out;
 }

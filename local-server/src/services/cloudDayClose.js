@@ -23,6 +23,7 @@ import { BACKUP_PUBLIC_KEY_PEM, BACKUP_KEY_ID } from "../backup/backupPublicKey.
 import { sendPendingDocuments } from "./posDocuments.js";
 import { officePullDue, pullOfficeEntries } from "./officeSync.js";
 import { countsForDay } from "./shiftCounts.js";
+import { sendPendingCountReplies } from "./countReview.js";
 import { sendMenuIfChanged } from "./cloudMenuSync.js";
 
 const PART_BYTES = 8 * 1024 * 1024;
@@ -164,7 +165,7 @@ export function buildDaySummary(shopId, businessDate) {
       from: { account: t.from.account, bankAccountId: t.from.bankAccountId, label: t.from.label },
       to: { account: t.to.account, bankAccountId: t.to.bankAccountId, label: t.to.label },
       cents: t.amountCents, note: t.note, posDocId: t.docId || "", status: t.status, cancelReason: t.cancelReason || "",
-      by: t.createdByName || "", createdAt: t.createdAt })),
+      by: t.createdByName || "", createdAt: t.createdAt, ...(t.addedLaterAt ? { addedLaterAt: t.addedLaterAt } : {}) })),
     // Closing count / opening amounts of the day's shifts, with expected per account (Analytics only).
     counts: safeCounts(shopId, businessDate),
     // Items sold (per menu item and size): Usage Check (recipes) and item margin in Analytics.
@@ -181,6 +182,8 @@ export function buildDaySummary(shopId, businessDate) {
       parts: p.parts.map((x) => ({ account: x.account, bankAccountId: x.bankAccountId || "", bankName: x.bankName || "", cents: x.amountCents })),
       note: p.note, posDocId: p.docId || "", detailsStatus: p.detailsStatus, status: p.status, cancelReason: p.cancelReason || "",
       by: p.createdByName || "", createdAt: p.createdAt,
+      // Entered later into this (closed) shift, after an office question.
+      ...(p.addedLaterAt ? { addedLaterAt: p.addedLaterAt } : {}),
       // Pay out: who it was paid to (Analytics party id, code, name only), salary / bill month, fixed bill.
       ...(p.payType ? { payType: p.payType, payTo: p.payTo, payMonth: p.payMonth, billName: p.payType === "BILL" ? p.payTo?.name || "" : "",
         billCategory: p.payType === "BILL" ? billCategoryOf(p.billId) : "" } : {}),
@@ -476,6 +479,8 @@ export async function runCloudOutbox(config) {
     }
     // Documents scanned at the shop for the office.
     await sendPendingDocuments(config, target);
+    // Answers to office count questions written while offline.
+    await sendPendingCountReplies(config, target, { post, syncUrl });
     // QR menu: light menu copy (names, sizes, prices, sold out) only when it changed.
     await sendMenuIfChanged(shopId, target, { post, syncUrl });
     // Days the office has checked and sent: only every few hours here (also on shift open, Money, Reports).

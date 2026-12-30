@@ -10538,7 +10538,7 @@ function bindUi() {
   $("money-btn")?.addEventListener("click", async () => {
     const menu = $("settings-menu");
     if (menu) menu.open = false;
-    const { openMoney } = await import("./payouts.js?v=po9");
+    const { openMoney } = await import("./payouts.js?v=po10");
     void openMoney({ api, money: state.money, countMoney, onAlertsChanged: () => void refreshMoneyBadge() });
   });
   $("shift-analytics-btn")?.addEventListener("click", () => {

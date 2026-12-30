@@ -28,6 +28,20 @@ const CSS = `
 .mo-alert{border:2px solid #c77700;background:#fff8ec;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
 .mo-alert h3{margin:0;font-size:1rem;color:#8a4b00}
 .mo-alert ul{margin:0;padding-left:1.1rem;font-size:.88rem}
+.mo-alert-acts{display:flex;flex-wrap:wrap;gap:6px}
+.mo-alert-acts button{min-height:40px;padding:6px 12px;border-radius:10px;border:1.5px solid #1d4580;background:#fff;color:#1d4580;font:inherit;font-weight:700;font-size:.85rem;cursor:pointer}
+.mo-late{margin:0;padding:10px 12px;border-radius:12px;background:#fff8ec;border:1.5px dashed #c77700;color:#8a4b00;font-size:.88rem;font-weight:600}
+.mo-msg.pending small::after{content:" · waiting for internet";color:#b45309}
+.mo-acc{display:grid;grid-template-columns:1fr 130px;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #e6ebf2}
+.mo-acc .mo-acc-l strong{display:block}.mo-acc .mo-acc-l small{color:#6b7686}
+.mo-acc.warn .mo-acc-l strong::before{content:"⚠ ";color:#c77700}
+.mo-acc input{min-height:42px;padding:6px 10px;border-radius:10px;border:1px solid #b8c4d6;font:inherit;text-align:right;width:100%;box-sizing:border-box}
+.mo-diff{border:1.5px solid #e6ebf2;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.mo-diff.on{border-color:#1d4580;background:#f5f8fd}
+.mo-diff-top{display:flex;align-items:center;gap:8px;font-weight:700}
+.mo-diff-top input{width:20px;height:20px}
+.mo-diff .neg{color:#b42318}.mo-diff .pos{color:#166534}
+.mo-done{font-size:.82rem;color:#475569;margin:0}
 .mo-msg{font-size:.88rem;border-radius:10px;padding:8px 10px;background:#fff}
 .mo-msg.shop{background:#e9f2ff;margin-left:2rem}
 .mo-msg small{display:block;color:#4f5d70;font-size:.74rem}
@@ -147,7 +161,13 @@ export async function openMoney(opts) {
   let showHidden = false;
   // Payouts list in the Money window: closed until tapped; dates Today / Yesterday / from–to.
   const listState = { open: false, mode: "today", from: "", to: "" };
+  // Adding a missing pay out / transfer into a shift the office asked about: { shiftId, businessDate }.
+  let late = null;
+  const lateBanner = (body) => {
+    if (late) body.append(el("p", "mo-late", `➕ Adding to the shift of ${late.businessDate} — marked "added later". The office is told.`));
+  };
   async function showMenu() {
+    late = null;
     const panel = el("div", "mo-panel");
     dlg.replaceChildren(panel);
     header(panel, "Transactions", "Pay outs · transfers · counts — works offline", () => dlg.close());
@@ -183,11 +203,18 @@ export async function openMoney(opts) {
         box.append(ul);
       }
       for (const t of a.thread) {
-        const msgBox = el("div", `mo-msg${t.from === "SHOP" ? " shop" : ""}`);
+        const msgBox = el("div", `mo-msg${t.from === "SHOP" ? " shop" : ""}${t.pending ? " pending" : ""}`);
         msgBox.append(el("small", "", `${t.from === "SHOP" ? t.byName || "Shop" : `Office${t.byName && t.byName !== "Office" ? ` · ${t.byName}` : ""}`}${t.at ? ` · ${new Date(t.at).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false })}` : ""}`),
           el("span", "", t.text));
         box.append(msgBox);
       }
+      // Fix it here: correct the count, add a missing entry, or accept the difference with a reason.
+      const acts = el("div", "mo-alert-acts");
+      const act = (label, fn) => { const b = el("button", "", label); b.type = "button"; b.addEventListener("click", fn); acts.append(b); };
+      act("✏ Correct the count", () => void showCorrect(a));
+      act("➕ Missing pay out / transfer", () => void showLateMenu(a));
+      act("✔ Accept difference", () => void showAccept(a));
+      box.append(acts);
       const reply = el("div", "mo-reply");
       const inp = el("input");
       inp.placeholder = "Answer the office…";
@@ -381,6 +408,7 @@ export async function openMoney(opts) {
     header(panel, "Transfer", "Move money between the shop's own accounts", () => void showMenu());
     const body = el("div", "mo-body");
     panel.append(body);
+    lateBanner(body);
     const submissionId = newSubmission();
     const mkSelect = (id, label, value) => {
       const f = el("div", "mo-field");
@@ -474,7 +502,8 @@ export async function openMoney(opts) {
       const side = (v) => { const [account, bankAccountId] = v.split("|"); return { account, ...(bankAccountId ? { bankAccountId } : {}) }; };
       let pages;
       try { pages = await picker.upload(); } catch (e) { err.textContent = e?.message || "Could not read the photo."; err.hidden = false; paint(); return; }
-      const r = await api("/v1/transfers", { method: "POST", body: JSON.stringify({ submissionId, from: side(from.sel.value), to: side(to.sel.value), amountCents: cents(), note: note.value, pages }) });
+      const r = await api("/v1/transfers", { method: "POST", body: JSON.stringify({ submissionId, from: side(from.sel.value), to: side(to.sel.value), amountCents: cents(), note: note.value, pages,
+        ...(late ? { forShiftId: late.shiftId } : {}) }) });
       if (!r.ok) { err.textContent = r.json?.error || "Not saved. Try again."; err.hidden = false; paint(); return; }
       await showMenu();
     });
@@ -511,6 +540,187 @@ export async function openMoney(opts) {
     amount.focus();
   }
 
+  // ---- Office question about a money count: fix it at the shop ----
+  const officeLines = (body, a) => {
+    if (!a.lines?.length) return;
+    const box = el("div", "mo-alert");
+    box.append(el("h3", "", `⚠ Office · money count ${a.businessDate}`));
+    const ul = el("ul", "");
+    for (const l of a.lines) ul.append(el("li", "", l));
+    box.append(ul);
+    body.append(box);
+  };
+  const loadReview = async (body, a) => {
+    body.append(el("p", "mo-sub", "Loading…"));
+    const r = await api(`/v1/count-alerts/${encodeURIComponent(a.shiftId)}/review`);
+    body.lastChild.remove();
+    if (!r.ok) { body.append(el("p", "mo-err", r.json?.error || "Could not open this count.")); return null; }
+    return r.json;
+  };
+  const signed = (c) => `${c > 0 ? "+" : c < 0 ? "−" : ""}${fmt(Math.abs(c))}`;
+
+  /** Missing pay out / transfer: the normal windows, saved into that shift. */
+  function showLateMenu(a) {
+    const panel = el("div", "mo-panel");
+    dlg.replaceChildren(panel);
+    header(panel, `Missing entry · ${a.businessDate}`, "Something paid or moved that day but not entered", () => void showMenu());
+    const body = el("div", "mo-body");
+    panel.append(body);
+    officeLines(body, a);
+    late = { shiftId: a.shiftId, businessDate: a.businessDate };
+    lateBanner(body);
+    const tile = (icon, title, sub, fn) => {
+      const t = el("button", "mo-tile");
+      t.type = "button";
+      t.append(el("strong", "", `${icon} ${title}`), el("span", "", sub));
+      t.addEventListener("click", fn);
+      body.append(t);
+    };
+    tile("⚡", "Quick payout", "Cash paid for a purchase or delivery that day.", () => void showQuick());
+    tile("🧾", "Pay out", "Supplier due, salary or advance, fixed bill paid that day.", () => void showPayOut());
+    tile("🔁", "Transfer", "Money moved that day: drawer, locker, petty cash, bank.", () => void showTransfer());
+  }
+
+  /** Correct the closing count of that shift (old amounts kept, reason needed). */
+  async function showCorrect(a) {
+    const panel = el("div", "mo-panel");
+    dlg.replaceChildren(panel);
+    header(panel, `Correct the count · ${a.businessDate}`, "The old amounts are kept in history.", () => void showMenu());
+    const body = el("div", "mo-body");
+    panel.append(body);
+    officeLines(body, a);
+    const f = await loadReview(body, a);
+    if (!f) return;
+    if (!f.hasCount) { body.append(el("p", "mo-err", "This shift has no closing count.")); return; }
+    const toMoney = (c) => (Number(c) / 10 ** money.decimals).toFixed(money.decimals);
+    const inputs = [];
+    for (const acc of f.accounts) {
+      const row = el("div", `mo-acc${acc.diffCents ? " warn" : ""}`);
+      const left = el("div", "mo-acc-l");
+      left.append(el("strong", "", acc.label),
+        el("small", "", `Counted ${fmt(acc.countedCents)}${acc.worked ? " · worked out, not counted" : ""}${acc.diffCents ? ` · office difference ${signed(acc.diffCents)}` : ""}`));
+      const inp = el("input");
+      inp.inputMode = "decimal";
+      inp.value = toMoney(acc.countedCents);
+      inp.setAttribute("aria-label", `${acc.label} amount`);
+      row.append(left, inp);
+      body.append(row);
+      inputs.push({ acc, inp });
+    }
+    const rf = el("div", "mo-field");
+    const lab = el("label", "", "Reason for the change");
+    lab.htmlFor = "mo-cr-reason";
+    const reason = el("input", "mo-input");
+    reason.id = "mo-cr-reason";
+    reason.maxLength = 300;
+    reason.placeholder = "e.g. Counted again, money was in the locker bag";
+    rf.append(lab, reason);
+    body.append(rf);
+    if (f.corrections.length) {
+      body.append(el("p", "mo-done", `Changed before: ${f.corrections.map((c) => `${c.by || "Admin"} · ${c.reason}`).join(" · ")}`));
+    }
+    const err = el("p", "mo-err", "");
+    err.hidden = true;
+    const actions = el("div", "mo-actions");
+    const cancel = el("button", "mo-cancel", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => void showMenu());
+    const save = el("button", "mo-save", "Save correction");
+    save.type = "button";
+    actions.append(cancel, save);
+    body.append(err, actions);
+    save.addEventListener("click", async () => {
+      err.hidden = true;
+      const lines = [];
+      for (const { acc, inp } of inputs) {
+        let c;
+        try { c = money.parse(String(inp.value || "").trim() || "0"); } catch { c = NaN; }
+        if (!Number.isInteger(c) || c < 0) { err.textContent = `Check the amount of ${acc.label}.`; err.hidden = false; inp.focus(); return; }
+        lines.push({ key: acc.key, cents: c });
+      }
+      if (!lines.some((l, i) => l.cents !== inputs[i].acc.countedCents)) { err.textContent = "Nothing changed."; err.hidden = false; return; }
+      if (reason.value.trim().length < 3) { err.textContent = "Write the reason for the change."; err.hidden = false; reason.focus(); return; }
+      save.disabled = true;
+      save.textContent = "Saving…";
+      const r = await api(`/v1/count-alerts/${encodeURIComponent(a.shiftId)}/correct`, { method: "POST", body: JSON.stringify({ lines, reason: reason.value }) });
+      if (!r.ok) { err.textContent = r.json?.error || "Not saved. Try again."; err.hidden = false; save.disabled = false; save.textContent = "Save correction"; return; }
+      opts.onAlertsChanged?.();
+      await showMenu();
+    });
+  }
+
+  /** Accept the difference of an account: type + reason; then counted = expected for that account. */
+  async function showAccept(a) {
+    const panel = el("div", "mo-panel");
+    dlg.replaceChildren(panel);
+    header(panel, `Accept difference · ${a.businessDate}`, "The office is told the type and reason.", () => void showMenu());
+    const body = el("div", "mo-body");
+    panel.append(body);
+    officeLines(body, a);
+    const f = await loadReview(body, a);
+    if (!f) return;
+    for (const d of f.accepted) body.append(el("p", "mo-done", `✓ Accepted: ${d.label} ${signed(d.cents)} · ${d.typeLabel} · ${d.reason}`));
+    const open = f.accounts.filter((x) => x.diffCents);
+    if (!open.length) {
+      body.append(el("p", "mo-sub", "No difference left on this count."));
+      return;
+    }
+    body.append(el("p", "mo-hint", "First add any missing pay out or transfer, or correct the count. Accept only what is really missing, lost or extra."));
+    const picks = [];
+    for (const acc of open) {
+      const box = el("div", "mo-diff");
+      const top = el("label", "mo-diff-top");
+      const cb = el("input");
+      cb.type = "checkbox";
+      const amt = el("span", acc.diffCents < 0 ? "neg" : "pos", `${signed(acc.diffCents)} ${acc.diffCents < 0 ? "short" : "extra"}`);
+      top.append(cb, el("span", "", acc.label), amt);
+      const type = el("select", "mo-sel");
+      type.setAttribute("aria-label", `Type for ${acc.label}`);
+      type.append(new Option("Choose type…", ""));
+      for (const t of f.types) type.append(new Option(t.label, t.key));
+      if (acc.diffCents > 0) type.value = "EXTRA";
+      const reason = el("input", "mo-input");
+      reason.maxLength = 300;
+      reason.placeholder = "Reason (what happened)";
+      reason.setAttribute("aria-label", `Reason for ${acc.label}`);
+      const sync = () => { box.classList.toggle("on", cb.checked); type.hidden = reason.hidden = !cb.checked; };
+      cb.addEventListener("change", sync);
+      sync();
+      box.append(top, type, reason);
+      body.append(box);
+      picks.push({ acc, cb, type, reason });
+    }
+    if (open.length === 1) { picks[0].cb.checked = true; picks[0].cb.dispatchEvent(new Event("change")); }
+    const err = el("p", "mo-err", "");
+    err.hidden = true;
+    const actions = el("div", "mo-actions");
+    const cancel = el("button", "mo-cancel", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => void showMenu());
+    const save = el("button", "mo-save", "Accept difference");
+    save.type = "button";
+    actions.append(cancel, save);
+    body.append(err, actions);
+    save.addEventListener("click", async () => {
+      err.hidden = true;
+      const chosen = picks.filter((p) => p.cb.checked);
+      if (!chosen.length) { err.textContent = "Tick the account to accept."; err.hidden = false; return; }
+      for (const p of chosen) {
+        if (!p.type.value) { err.textContent = `Choose the type for ${p.acc.label}.`; err.hidden = false; p.type.focus(); return; }
+        if (p.reason.value.trim().length < 3) { err.textContent = `Write the reason for ${p.acc.label}.`; err.hidden = false; p.reason.focus(); return; }
+      }
+      const total = chosen.reduce((n, p) => n + p.acc.diffCents, 0);
+      if (!window.confirm(`Accept ${signed(total)} as ${chosen.map((p) => p.acc.label).join(", ")}? The office is told.`)) return;
+      save.disabled = true;
+      save.textContent = "Saving…";
+      const r = await api(`/v1/count-alerts/${encodeURIComponent(a.shiftId)}/accept`, { method: "POST",
+        body: JSON.stringify({ items: chosen.map((p) => ({ key: p.acc.key, type: p.type.value, reason: p.reason.value })) }) });
+      if (!r.ok) { err.textContent = r.json?.error || "Not saved. Try again."; err.hidden = false; save.disabled = false; save.textContent = "Accept difference"; return; }
+      opts.onAlertsChanged?.();
+      await showMenu();
+    });
+  }
+
   /**
    * Payment form. preset (Pay out): { payType, party: {id, code, name, balanceCents}, bill, back }
    * — who it is paid to is fixed; without preset it is a Quick payout.
@@ -535,6 +745,7 @@ export async function openMoney(opts) {
     header(panel, title, preset ? "Money paid now, from one or more accounts." : "Money paid now, from one or more accounts.", back);
     const body = el("div", "mo-body");
     panel.append(body);
+    if (!editing) lateBanner(body);
     const submissionId = newSubmission();
     let kind = "PURCHASE";
     let payMonth = "";
@@ -894,6 +1105,7 @@ export async function openMoney(opts) {
         method: "POST",
         body: JSON.stringify({
           submissionId, kind, totalCents: cents(amount.value), note: note.value,
+          ...(late && !editing ? { forShiftId: late.shiftId } : {}),
           ...(editing ? { billNo: billNo?.value ?? "", payMonth } : {}),
           ...(quickMode ? (kind === "SALARY" ? { partyId: toSel.value, payMonth: qMonth.value }
             : toSel.value === "__new__" ? { newSupplierName: qNew.value } : toSel.value ? { partyId: toSel.value } : {}) : {}),
@@ -912,7 +1124,8 @@ export async function openMoney(opts) {
         paint();
         return;
       }
-      if (preset) await showPayOut(preset.tab);
+      if (late && !editing) await showMenu();
+      else if (preset) await showPayOut(preset.tab);
       else await showMenu();
     });
     if (preset?.payType === "BILL" && preset.bill.account) {
@@ -935,6 +1148,7 @@ export async function openMoney(opts) {
     if (!dlg.open) dlg.showModal();
     const r = await api("/v1/pay-out");
     body.replaceChildren();
+    lateBanner(body);
     if (!r.ok) { body.append(el("p", "mo-err", r.json?.error || "Could not load.")); return; }
     const { dues, bills } = r.json;
     const tabs = el("div", "mo-kinds");
