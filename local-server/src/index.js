@@ -12,6 +12,7 @@ import { cloudSyncOff, startCloudDeliveryBridgeLoop } from "./services/cloudDeli
 import { startCloudOutboxLoop } from "./services/cloudDayClose.js";
 import { startPrintJobCleanupLoop } from "./services/printQueue.js";
 import { startCallerIdAgent } from "./services/callerIdAgent.js";
+import { startCallerHelper, stopCallerHelper } from "./services/callerHelper.js";
 import { assignMissingCustomerNumbers } from "./services/customers.js";
 
 // One bad request or background job must not take the whole POS down.
@@ -158,6 +159,8 @@ async function boot() {
 
   // USB caller ID modem listener (Windows): runs hidden, managed by the POS.
   const callerIdAgent = startCallerIdAgent();
+  // Caller ID from the shop's Android phone (GTCT Calls): opens only once a phone is paired.
+  await startCallerHelper(config).catch((err) => log.warn("caller helper not started", { error: err.message }));
 
   log.info("GTCT local server listening", {
     host: config.host,
@@ -178,6 +181,7 @@ async function boot() {
     dispatcher.stop();
     cloudBridge.stop();
     callerIdAgent.stop();
+    void stopCallerHelper();
     testBackups.stop();
     loopbackServer?.close();
     server.close(() => {

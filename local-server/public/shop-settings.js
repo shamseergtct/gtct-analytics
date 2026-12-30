@@ -1392,6 +1392,132 @@ const cidTimer = setInterval(() => {
 void cidTimer;
 setTimeout(() => void loadCallerIdAgent(), 1500);
 
+/* ---------- Caller ID from phones (GTCT Calls app: mobile + WhatsApp) ---------- */
+let cphState = null;
+let cphTimer = null;
+
+function cphTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const today = new Date().toDateString() === d.toDateString();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return today ? hm : `${d.getDate()}/${d.getMonth() + 1} ${hm}`;
+}
+
+function renderCallerPhones(s) {
+  cphState = s;
+  const status = $("cph-status");
+  if (!status) return;
+  // The USB modem works only on the Windows PC: hide it on the tablet.
+  const modemCard = $("caller-id-card");
+  if (modemCard) modemCard.hidden = s?.deviceKind === "tablet";
+  if (!s) return;
+  if (!s.enabled) {
+    status.textContent = "Phone caller ID is turned off on this computer.";
+    $("cph-add").hidden = true;
+    return;
+  }
+  const n = (s.devices || []).length;
+  status.textContent = n
+    ? `${n} phone${n === 1 ? "" : "s"} paired.${s.running ? "" : " Not listening — the Wi-Fi port may be in use; restart the POS."}`
+    : "No phone paired yet. Tap Add phone.";
+  const list = $("cph-list");
+  list.innerHTML = "";
+  for (const d of s.devices || []) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "cph-name";
+    name.textContent = `📱 ${d.name}`;
+    const seen = document.createElement("span");
+    seen.className = "cph-seen";
+    seen.textContent = d.lastCallAt ? `Last call ${cphTime(d.lastCallAt)}` : `Paired ${cphTime(d.pairedAt)}`;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "btn ghost";
+    rm.dataset.cphRemove = d.deviceId;
+    rm.textContent = "Remove";
+    li.append(name, seen, rm);
+    list.append(li);
+  }
+  const box = $("cph-code-box");
+  box.hidden = !s.pairing;
+  $("cph-add").hidden = Boolean(s.pairing);
+  if (s.pairing) {
+    $("cph-code").textContent = s.pairing.code.replace(/(\d{3})(\d{3})/, "$1 $2");
+    $("cph-shop").textContent = $("f-display-name")?.value || "this shop";
+  }
+  const addr = (s.addresses || [])[0];
+  $("cph-address").textContent = addr && (s.pairing || n)
+    ? `If the phone does not find the POS, type this address on the phone: ${addr} (port ${s.port}). The phone and this ${s.deviceKind === "tablet" ? "tablet" : "PC"} must be on the same Wi-Fi.`
+    : "";
+  tickPairing();
+}
+
+function tickPairing() {
+  const left = $("cph-left");
+  if (!left || !cphState?.pairing) return;
+  const ms = Date.parse(cphState.pairing.expiresAt) - Date.now();
+  if (ms <= 0) {
+    void loadCallerPhones();
+    return;
+  }
+  const m = Math.floor(ms / 60000);
+  const sec = Math.floor((ms % 60000) / 1000);
+  left.textContent = `Valid for ${m}:${String(sec).padStart(2, "0")}`;
+}
+
+async function loadCallerPhones() {
+  if (!$("cph-status")) return;
+  const res = await api("/v1/caller-helper");
+  if (!res.ok) {
+    $("cph-status").textContent = res.json?.error || "Phone caller ID status not available.";
+    return;
+  }
+  const before = (cphState?.devices || []).length;
+  renderCallerPhones(res.json);
+  if (cphState?.pairing === null && before < (res.json.devices || []).length) {
+    $("cph-msg").textContent = "✓ Phone paired. Tap “Send test call” on the phone to check.";
+  }
+}
+
+document.addEventListener("click", async (event) => {
+  const t = event.target;
+  if (!(t instanceof HTMLElement)) return;
+  const msg = $("cph-msg");
+  if (t.id === "cph-add") {
+    t.disabled = true;
+    if (msg) msg.textContent = "";
+    const res = await api("/v1/caller-helper/pairing", { method: "POST", body: "{}" });
+    t.disabled = false;
+    if (!res.ok) {
+      if (msg) msg.textContent = res.json?.error || "Could not start pairing.";
+      return;
+    }
+    renderCallerPhones(res.json);
+  } else if (t.id === "cph-cancel") {
+    const res = await api("/v1/caller-helper/pairing", { method: "DELETE" });
+    if (res.ok) renderCallerPhones(res.json);
+  } else if (t.dataset.cphRemove) {
+    const name = t.closest("li")?.querySelector(".cph-name")?.textContent || "this phone";
+    if (!window.confirm(`Remove ${name}? Its calls will stop showing in Sales.`)) return;
+    const res = await api(`/v1/caller-helper/devices/${encodeURIComponent(t.dataset.cphRemove)}`, { method: "DELETE" });
+    if (res.ok) renderCallerPhones(res.json);
+    else if (msg) msg.textContent = res.json?.error || "Could not remove.";
+  }
+});
+
+cphTimer = setInterval(() => {
+  if (!$("caller-phones-card")?.offsetParent) return;
+  if (cphState?.pairing) {
+    tickPairing();
+    // While a code waits, watch for the phone to pair.
+    if (Date.now() % 3000 < 1000) void loadCallerPhones();
+  }
+}, 1000);
+void cphTimer;
+setTimeout(() => void loadCallerPhones(), 1200);
+
 function fillTimeZone(zone) {
   const sel = $("f-timezone");
   if (!sel) return;

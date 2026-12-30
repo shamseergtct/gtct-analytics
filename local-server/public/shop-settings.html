@@ -9,7 +9,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="stylesheet" href="/styles.css?v=bl3" />
     <link rel="stylesheet" href="/menu-setup.css?v=sw3" />
-    <link rel="stylesheet" href="/shop-settings.css?v=cc1" />
+    <link rel="stylesheet" href="/shop-settings.css?v=cc2" />
     <link rel="stylesheet" href="/virtual-keyboard.css?v=vk-split-pad" />
   </head>
   <body class="menu-setup-page shop-settings-page">
@@ -286,6 +286,28 @@
                   <summary>Show log (last 40 lines)</summary>
                   <pre id="cid-log" style="max-height:16rem;overflow:auto;font-size:.72rem;white-space:pre-wrap;background:#0f172a;color:#e2e8f0;padding:.6rem;border-radius:8px"></pre>
                 </details>
+              </div>
+              <div class="ms-card ss-card" id="caller-phones-card">
+                <h2>Caller ID from phones (mobile &amp; WhatsApp)</h2>
+                <p class="muted helper">Install <strong>GTCT Calls</strong> on the shop's Android phone. Calls to that phone and WhatsApp calls pop up in Sales.</p>
+                <p id="cph-status" class="info-callout">Checking…</p>
+                <div id="cph-code-box" class="cph-code-box" hidden>
+                  <div class="cph-code-label">Pairing code</div>
+                  <div id="cph-code" class="cph-code">------</div>
+                  <div id="cph-left" class="muted"></div>
+                  <ol class="cph-steps">
+                    <li>On the phone, open <strong>GTCT Calls</strong> and tap <strong>Pair with POS</strong>.</li>
+                    <li>Choose <strong id="cph-shop">this shop</strong> (same Wi-Fi), or type the address below.</li>
+                    <li>Type this code.</li>
+                  </ol>
+                  <button type="button" id="cph-cancel" class="btn ghost">Cancel</button>
+                </div>
+                <ul id="cph-list" class="cph-list"></ul>
+                <p id="cph-address" class="muted helper"></p>
+                <div class="form-actions" style="display:flex;gap:.5rem;flex-wrap:wrap">
+                  <button type="button" id="cph-add" class="btn primary">Add phone</button>
+                </div>
+                <p id="cph-msg" class="muted" aria-live="polite"></p>
               </div>
               <div class="ms-card ss-card">
                 <h2>Online delivery bridge</h2>
@@ -634,7 +656,7 @@
         </form>
       </dialog>
     </div>
-    <script type="module" src="/shop-settings.js?v=cc1"></script>
+    <script type="module" src="/shop-settings.js?v=cc2"></script>
     <script type="module" src="/invoiceNumber.js?v=3"></script>
     <script type="module" src="/reportsPinSettings.js?v=1"></script>
       <script defer src="/scroll-nav.js?v=3"></script>

@@ -68,7 +68,19 @@ export function getLatestCaller(shopId) {
   };
 }
 
-export function recordIncomingCaller(shopId, { phone, source = "manual" } = {}) {
+export function recordIncomingCaller(shopId, { phone, source = "manual", label = "" } = {}) {
+  const name = String(label || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60);
+  // The phone helper may only know a name (WhatsApp shows the saved contact name, no number).
+  if (!String(phone || "").trim() && name) {
+    const entry = addToCallList(shopId, {
+      phone: "",
+      phoneKey: "",
+      label: name,
+      receivedAt: nowIso(),
+      source: String(source || "manual").slice(0, 40),
+    });
+    return { call: callView(shopId, entry, false).call, customer: null };
+  }
   let parsed;
   try {
     parsed = parsePhone(phone);
@@ -82,7 +94,7 @@ export function recordIncomingCaller(shopId, { phone, source = "manual" } = {}) 
     source: String(source || "manual").slice(0, 40),
   };
   writeLatest(shopId, payload);
-  const entry = addToCallList(shopId, payload);
+  const entry = addToCallList(shopId, { ...payload, label: name });
   const customer = findCustomerByPhone(shopId, parsed.phone);
   return {
     call: {
@@ -94,6 +106,7 @@ export function recordIncomingCaller(shopId, { phone, source = "manual" } = {}) 
       callId: entry.id,
       sources: entry.sources,
       firstAt: entry.firstAt,
+      label: entry.label || "",
     },
     customer,
   };
@@ -113,7 +126,7 @@ function readCalls(shopId) {
   if (!row?.value) return [];
   try {
     const list = JSON.parse(row.value);
-    return Array.isArray(list) ? list.filter((c) => c && c.id && c.phone) : [];
+    return Array.isArray(list) ? list.filter((c) => c && c.id && (c.phone || c.label)) : [];
   } catch {
     return [];
   }
@@ -128,13 +141,14 @@ function writeCalls(shopId, list) {
     .run(`${CALLS_KEY}:${shopId}`, JSON.stringify(list.slice(0, KEEP_CALLS)));
 }
 
-function sameCallerKey(shopId, phone) {
+function sameCallerKey(shopId, phone, label = "") {
+  if (!String(phone || "").trim()) return `name:${String(label).toLowerCase()}`;
   return phoneE164(phone, shopDialCode(shopId)) || String(phone).replace(/\D/g, "");
 }
 
 function addToCallList(shopId, payload) {
   const list = readCalls(shopId);
-  const key = sameCallerKey(shopId, payload.phone);
+  const key = sameCallerKey(shopId, payload.phone, payload.label);
   const now = Date.parse(payload.receivedAt);
   const same = list.find(
     (c) => c.status === "ringing" && c.key === key && now - Date.parse(c.lastAt) <= SAME_CALLER_MS
@@ -142,6 +156,7 @@ function addToCallList(shopId, payload) {
   if (same) {
     if (!same.sources.includes(payload.source)) same.sources.push(payload.source);
     same.lastAt = payload.receivedAt;
+    if (payload.label && !same.label) same.label = payload.label;
     // Newest call first.
     const rest = list.filter((c) => c !== same);
     writeCalls(shopId, [same, ...rest]);
@@ -152,6 +167,7 @@ function addToCallList(shopId, payload) {
     key,
     phone: payload.phone,
     phoneKey: payload.phoneKey,
+    label: payload.label || "",
     sources: [payload.source],
     firstAt: payload.receivedAt,
     lastAt: payload.receivedAt,
@@ -163,6 +179,7 @@ function addToCallList(shopId, payload) {
 }
 
 function callView(shopId, c, withCustomer = true) {
+  const hasPhone = Boolean(String(c.phone || "").trim());
   return {
     call: {
       callId: c.id,
@@ -174,9 +191,10 @@ function callView(shopId, c, withCustomer = true) {
       sources: c.sources,
       status: c.status,
       doneAt: c.doneAt,
-      ...callerExtras(shopId, c.phone),
+      label: c.label || "",
+      ...(hasPhone ? callerExtras(shopId, c.phone) : { international: false, e164: "" }),
     },
-    customer: withCustomer ? findCustomerByPhone(shopId, c.phone) : null,
+    customer: withCustomer && hasPhone ? findCustomerByPhone(shopId, c.phone) : null,
   };
 }
 
@@ -207,7 +225,7 @@ export function markCall(shopId, callId, as = "dismissed") {
   }
   writeCalls(shopId, list);
   const latest = readLatest(shopId);
-  if (latest && sameCallerKey(shopId, latest.phone) === c.key) deleteLatest(shopId);
+  if (latest && c.phone && sameCallerKey(shopId, latest.phone) === c.key) deleteLatest(shopId);
   return { ok: true, call: callView(shopId, c, false).call };
 }
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The POS is on the shop Wi-Fi (plain http on the local network). Every call is signed with
+     this phone's own key, so a copied message cannot be sent again or changed. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

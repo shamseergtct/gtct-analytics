@@ -146,6 +146,12 @@ import {
   listCalls,
   markCall,
 } from "../services/callerId.js";
+import {
+  callerHelperStatus,
+  cancelPairing,
+  removeDevice as removeCallerHelperDevice,
+  startPairing,
+} from "../services/callerHelper.js";
 import { getCallerIdAgentStatus, restartCallerIdAgent } from "../services/callerIdAgent.js";
 import { isLoopbackRemote } from "../netPolicy.js";
 import {
@@ -1338,6 +1344,40 @@ export function createServer(config) {
       if (method === "POST" && path === "/v1/caller-id/agent/restart") {
         if (!requireAuth(req, res, config, ["admin"])) return;
         sendJson(res, 200, restartCallerIdAgent());
+        return;
+      }
+
+      // Shop Settings: phones that send mobile / WhatsApp caller ID (GTCT Calls app).
+      if (path === "/v1/caller-helper" || path.startsWith("/v1/caller-helper/")) {
+        const auth = requireAuth(req, res, config, ["admin"]);
+        if (!auth) return;
+        try {
+          let out;
+          if (method === "GET" && path === "/v1/caller-helper") {
+            out = callerHelperStatus();
+          } else if (method === "POST" && path === "/v1/caller-helper/pairing") {
+            out = await startPairing();
+          } else if (method === "DELETE" && path === "/v1/caller-helper/pairing") {
+            out = await cancelPairing();
+          } else if (method === "DELETE" && path.startsWith("/v1/caller-helper/devices/")) {
+            const deviceId = decodeURIComponent(path.slice("/v1/caller-helper/devices/".length));
+            out = await removeCallerHelperDevice(deviceId);
+            recordAudit({
+              actorRole: auth.role,
+              actorUserId: auth.userId || "",
+              action: "caller_helper.remove_phone",
+              entityType: "shop_settings",
+              entityId: deviceId,
+              detail: {},
+            });
+          } else {
+            sendJson(res, 405, { error: "Method not allowed" });
+            return;
+          }
+          sendJson(res, 200, out);
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message, code: err.code });
+        }
         return;
       }
 

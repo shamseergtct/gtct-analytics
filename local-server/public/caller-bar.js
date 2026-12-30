@@ -119,9 +119,11 @@
     mobile: { icon: "📱", label: "Mobile" },
     whatsapp: { icon: "🟢", label: "WhatsApp", cls: "wa" },
     typed: { icon: "☎", label: "Typed" },
+    test: { icon: "✅", label: "Test" },
   };
   function lineOf(source) {
     const s = String(source || "").toLowerCase();
+    if (s.includes("test")) return "test";
     if (s.includes("whatsapp")) return "whatsapp";
     if (s.includes("mobile") || s.includes("phone-helper") || s === "sim") return "mobile";
     if (s.includes("modem") || s.includes("landline")) return "landline";
@@ -176,6 +178,13 @@
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
+  /** Saved customer name, else the name the phone showed (WhatsApp contact), else "New caller". */
+  function callerName(p) {
+    if (p.customer) return p.customer.name || "Saved customer";
+    if (p.call?.label) return p.call.label;
+    return "New caller";
+  }
+
   function visibleCalls() {
     return calls.filter((p) => p?.call?.callId && !hidden.has(p.call.callId));
   }
@@ -186,8 +195,8 @@
     return `<div class="gcb-who">
         ${lineTags(call)}
         ${c && c.customerCode ? `<span class="gcb-tag">${esc(c.customerCode)}</span>` : ""}
-        <span class="gcb-name">${esc(c ? c.name || "Saved customer" : "New caller")}</span>
-        <span class="gcb-phone">${esc(shownPhone(call))}</span>
+        <span class="gcb-name">${esc(callerName(p))}</span>
+        ${call.phone ? `<span class="gcb-phone">${esc(shownPhone(call))}</span>` : linesOf(call).includes("test") ? "" : '<span class="gcb-meta">number not shown on the phone</span>'}
         ${call.international ? '<span class="gcb-tag">International</span>' : ""}
         ${callerAddressHtml(c)}
         <span class="gcb-age" data-age="${esc(call.firstAt || call.receivedAt)}">${age(call.firstAt || call.receivedAt)}</span>
@@ -204,6 +213,12 @@
         <button type="button" data-act="current">Add to this cart</button>
         <button type="button" class="gcb-primary" data-act="new">Hold cart, new order</button>
         <button type="button" class="gcb-x" data-act="back" aria-label="Back">↩</button></div>`;
+    }
+    if (!p.call.phone) {
+      const isTest = linesOf(p.call).includes("test");
+      return `<div class="gcb-row" data-tone="${isTest ? "known" : "new"}" data-id="${id}">${whoHtml(p)}
+      ${isTest ? '<span class="gcb-meta">The phone is connected ✓</span>' : '<button type="button" class="gcb-primary" data-act="typeNumber">Type number</button>'}
+      <button type="button" class="gcb-x" data-act="dismiss" aria-label="Close this call">✕</button></div>`;
     }
     return `<div class="gcb-row" data-tone="${tone}" data-id="${id}">${whoHtml(p)}
       <button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
@@ -232,12 +247,12 @@
           <div class="gcb-rc-who">
             <span class="gcb-rc-time">${esc(clock(call.firstAt || call.receivedAt))}</span>
             <span aria-hidden="true">${lineIcons(call)}</span>
-            <span class="gcb-rc-name">${esc(c ? c.name || "Saved customer" : "New caller")}</span>
-            <span>${esc(shownPhone(call))}</span>
+            <span class="gcb-rc-name">${esc(callerName(p))}</span>
+            <span>${esc(call.phone ? shownPhone(call) : "no number")}</span>
             ${statusChip(call)}
           </div>
-          <button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
-          <button type="button" data-act="TAKEAWAY">Takeaway</button>
+          ${call.phone ? `<button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
+          <button type="button" data-act="TAKEAWAY">Takeaway</button>` : ""}
         </div>`;
       })
       .join("")}</div>`;
@@ -409,6 +424,13 @@
     else if (act === "more") { expanded = true; render(true); }
     else if (act === "less") { expanded = false; render(true); }
     else if (act === "recent") { mode = "manual"; recent = null; render(true); void loadRecent(); }
+    else if (act === "typeNumber") {
+      // WhatsApp gave only a name: ask the caller's number, keep the card until used.
+      mode = "manual";
+      recent = null;
+      render(true);
+      void loadRecent();
+    }
     else if (act === "dismiss") {
       if (!id) return;
       hidden.add(id);

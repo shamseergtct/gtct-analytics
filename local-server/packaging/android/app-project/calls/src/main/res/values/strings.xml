@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GTCT Calls</string>
+    <string name="wa_listener">GTCT Calls: WhatsApp calls</string>
+</resources>
