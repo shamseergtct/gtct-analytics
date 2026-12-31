@@ -458,7 +458,11 @@ export async function runCloudOutbox(config) {
     const shopId = config.testTenantId;
     const target = cloudSyncTarget(shopId, config);
     if (!target.enabled || !target.clientId || !target.headers) return;
-    if (BACKUP_PUBLIC_KEY_PEM) queueWeeklyBackup(shopId);
+    if (BACKUP_PUBLIC_KEY_PEM) {
+      queueWeeklyBackup(shopId);
+      // A tablet is easy to lose or break: also one backup per closed business day.
+      if (isTablet()) queueDailyBackup(shopId);
+    }
     const due = db.prepare(`SELECT * FROM cloud_outbox WHERE shop_id = ? AND status = 'PENDING'
         AND (next_at IS NULL OR next_at <= ?) ORDER BY kind = 'BACKUP', created_at LIMIT 5`).all(shopId, nowIso());
     for (const item of due) {
@@ -489,6 +493,30 @@ export async function runCloudOutbox(config) {
     log.warn("Analytics outbox error", { error: err instanceof Error ? err.message : String(err) });
   } finally {
     running = false;
+  }
+}
+
+function isTablet() {
+  return String(process.env.GTCT_DEVICE_KIND || "").trim().toLowerCase() === "tablet";
+}
+
+/**
+ * Tablet: one backup per business day, sent after its shift is closed (shop closed, data final).
+ * Named by the business date (YYYY-MM-DD); GTCT Analytics keeps the last 7 of these.
+ */
+export function queueDailyBackup(shopId) {
+  const db = getDb();
+  try {
+    if (db.prepare(`SELECT 1 FROM shop_business_shifts WHERE shop_id = ? AND status = 'OPEN'`).get(shopId)) return null;
+    const last = db.prepare(`SELECT business_date FROM shop_business_shifts WHERE shop_id = ? AND status <> 'OPEN'
+        ORDER BY COALESCE(closed_at, opened_at) DESC LIMIT 1`).get(shopId);
+    const day = last?.business_date;
+    if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+    const have = db.prepare(`SELECT 1 FROM cloud_outbox WHERE shop_id = ? AND kind = 'BACKUP' AND ref = ?`).get(shopId, day);
+    if (!have) queueCloudItem(shopId, "BACKUP", day);
+    return day;
+  } catch {
+    return null;
   }
 }
 

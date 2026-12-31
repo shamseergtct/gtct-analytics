@@ -144,10 +144,29 @@ export async function importPortableBackup(config, { base64Data, confirmPhrase }
 
   const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "gtct-import-"));
   const scratch = path.join(scratchDir, `upload-${randomUUID()}.sqlite`);
+  try {
+    fs.writeFileSync(scratch, buffer, { flag: "wx", mode: 0o600 });
+    return await importPortableFile(config, scratch);
+  } finally {
+    try {
+      fs.rmSync(scratchDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * Replace the live TEST database with a verified backup file already on disk
+ * (Admin import, or first-run restore on a new PC / tablet). Keeps a pre-import safety copy.
+ */
+export async function importPortableFile(config, scratch) {
+  if (config.operatingMode !== "TEST") {
+    fail(403, "Portable import is only available in TEST mode.", "TEST_ONLY");
+  }
   let safetyPath = "";
   let replacedLive = false;
   try {
-    fs.writeFileSync(scratch, buffer, { flag: "wx", mode: 0o600 });
     const meta = verifyPortableSqliteFile(scratch, config);
 
     const dbPath = config.dbPath;
@@ -212,11 +231,5 @@ export async function importPortableBackup(config, { base64Data, confirmPhrase }
       }
     }
     throw err;
-  } finally {
-    try {
-      fs.rmSync(scratchDir, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
   }
 }

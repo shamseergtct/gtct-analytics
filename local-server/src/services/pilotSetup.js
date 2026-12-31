@@ -124,6 +124,39 @@ export function getPilotSetupStatus(config) {
   };
 }
 
+/**
+ * First run on a new PC / tablet: restore a GTCT backup file (.sqlite, opened by the GTCT office)
+ * instead of starting empty. Only while no Admin exists. The shop's own Admin logins come with it.
+ */
+export async function restoreFromBackupFile(config, filePath, input = {}) {
+  const shopId = config.testTenantId;
+  if (activeAdminExists(shopId)) {
+    throw Object.assign(new Error("Setup is already complete. Use Admin → Backup → Import instead."), { status: 409, code: "SETUP_DONE" });
+  }
+  const tablet = deviceKind() === "tablet";
+  const backupDir = assertSafeBackupDir(
+    (tablet ? "" : input.backupDir) || process.env.GTCT_TEST_BACKUP_DIR || defaultBackupDir(),
+    config.dataDir
+  );
+  fs.mkdirSync(backupDir, { recursive: true });
+  const { importPortableFile } = await import("./portableBackup.js");
+  const out = await importPortableFile(config, filePath);
+  if (!activeAdminExists(shopId)) {
+    throw Object.assign(new Error("Restored, but this backup has no active Admin. Finish the setup form to add one."), { status: 409, code: "NO_ADMIN_IN_BACKUP" });
+  }
+  const runtime = {
+    version: 1,
+    packageLabel: "TEST_PILOT",
+    backupDir,
+    port: Number(config.port) || 8787,
+    restoredAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(path.join(config.dataDir, RUNTIME_FILE), `${JSON.stringify(runtime, null, 2)}\n`, { encoding: "utf8", flag: "w" });
+  const shop = getShopSettings(shopId);
+  return { ok: true, shopName: shop.displayName || "", bytes: out.bytes, safetyCopyKept: out.safetyCopyKept, next: { login: "/" } };
+}
+
 export function bootstrapPilotSetup(config, input = {}) {
   if (config.operatingMode !== "TEST") {
     throw Object.assign(new Error("Setup is available only in TEST PILOT mode."), { status: 403 });

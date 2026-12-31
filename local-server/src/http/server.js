@@ -29,6 +29,7 @@ import { getCustomerCredit, createCreditReceipt, cancelCreditReceipt, creditOpen
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
+import { join as joinPath } from "node:path";
 import { URL } from "node:url";
 import { authenticateRequest, requireRole } from "../auth.js";
 import { authAllows } from "../services/staffAuth.js";
@@ -258,7 +259,7 @@ import {
   importPortableBackup,
   portableBackupConfirmPhrase,
 } from "../services/portableBackup.js";
-import { getPilotSetupStatus, bootstrapPilotSetup } from "../services/pilotSetup.js";
+import { getPilotSetupStatus, bootstrapPilotSetup, restoreFromBackupFile } from "../services/pilotSetup.js";
 import {
   getPrintSettings,
   updatePrintSettings,
@@ -430,6 +431,44 @@ export function createServer(config) {
         sendJson(res, 200, getPilotSetupStatus(config));
         return;
       }
+      // First run on a new PC / tablet: restore a GTCT backup file (.sqlite) instead of starting empty.
+      if (method === "POST" && path === "/v1/setup/restore") {
+        if (!config.loopback) {
+          sendJson(res, 403, { error: "First-run setup is only allowed on this computer." });
+          return;
+        }
+        if (!getPilotSetupStatus(config).needsSetup) {
+          sendJson(res, 409, { error: "Setup is already complete. Use Admin → Backup → Import instead.", code: "SETUP_DONE" });
+          return;
+        }
+        const tmpFile = joinPath(config.dataDir, `restore-upload-${Date.now()}.sqlite`);
+        try {
+          await new Promise((resolve, reject) => {
+            let bytes = 0;
+            const out = fs.createWriteStream(tmpFile, { flags: "wx", mode: 0o600 });
+            req.on("data", (chunk) => {
+              bytes += chunk.length;
+              if (bytes > 250_000_000) {
+                req.destroy();
+                out.destroy();
+                reject(Object.assign(new Error("Backup file is too large (250 MB max)."), { status: 413 }));
+              }
+            });
+            req.on("error", reject);
+            out.on("error", reject);
+            out.on("finish", resolve);
+            req.pipe(out);
+          });
+          const result = await restoreFromBackupFile(config, tmpFile, { backupDir: url.searchParams.get("backupDir") || "" });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message || "Restore failed.", code: err.code || undefined });
+        } finally {
+          try { fs.rmSync(tmpFile, { force: true }); } catch { /* gone */ }
+        }
+        return;
+      }
+
       if (method === "POST" && path === "/v1/setup/bootstrap") {
         if (!config.loopback) {
           sendJson(res, 403, { error: "First-run setup is only allowed on this computer." });

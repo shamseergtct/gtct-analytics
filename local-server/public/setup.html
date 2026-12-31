@@ -77,6 +77,21 @@
         font-size: 0.92rem;
         line-height: 1.45;
       }
+      .restore-box {
+        margin-bottom: 1rem;
+      }
+      .restore-box summary {
+        cursor: pointer;
+        font-size: 0.95rem;
+        line-height: 1.4;
+      }
+      .restore-box[open] summary {
+        margin-bottom: 0.6rem;
+      }
+      .restore-box input[type="file"] {
+        width: 100%;
+        min-height: 44px;
+      }
     </style>
   </head>
   <body>
@@ -88,6 +103,18 @@
         No default password is installed. Physical printing stays off until you
         authorize a manual printer test later.
       </p>
+      <details class="setup-card restore-box" id="restore-box">
+        <summary>Moving to a new PC or tablet? <strong>Restore from a GTCT backup</strong></summary>
+        <p class="setup-hint">Use the backup file (<code>.sqlite</code>) from the GTCT office. Menu, customers, staff and settings come back,
+          and you sign in with the shop's usual Admin username and password. Everything on this device now is replaced.</p>
+        <label for="restore-file">Backup file</label>
+        <input id="restore-file" type="file" accept=".sqlite,application/octet-stream,application/x-sqlite3" />
+        <div class="setup-actions">
+          <button type="button" class="btn primary" id="restore-btn" disabled>Restore this backup</button>
+        </div>
+        <p class="setup-hint" id="restore-msg" hidden></p>
+      </details>
+
       <form class="setup-card" id="setup-form" autocomplete="off">
         <label for="shop-name">Shop name</label>
         <input id="shop-name" name="shopName" required maxlength="80" />
