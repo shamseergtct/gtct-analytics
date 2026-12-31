@@ -4,7 +4,7 @@ import { nowIso } from "../util/time.js";
 import { log } from "../util/logger.js";
 import { renderTicketText } from "./ticketFormat.js";
 import { applyCashierCategories, rebuildCashierPayload, rebuildKitchenPayload } from "../services/printQueue.js";
-import { readAllocationSummary } from "../services/paymentAllocations.js";
+import { readAllocationSummary, changeOnOrder } from "../services/paymentAllocations.js";
 import {
   getPrintSettings,
   isPhysicalPrintEffectivelyEnabled,
@@ -439,6 +439,7 @@ function freshCashierPayload(db, job, oldPayload) {
       bankCents: pay.bankCents,
       advanceCents: pay.advanceCents || 0,
       advanceInCents: advanceKeptOnOrder(db, order.tenant_id, job.order_id),
+      ...(() => { const c = changeOnOrder(db, order.tenant_id, job.order_id); return { changeCashCents: c.cashCents, changeBankCents: c.bankCents }; })(),
     };
   } else if (oldPayload?.paymentConfirmed && oldPayload.paymentSummary) {
     paymentSummary = oldPayload.paymentSummary;

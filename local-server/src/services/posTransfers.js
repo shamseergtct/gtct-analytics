@@ -138,6 +138,28 @@ export function createTransfer(config, input, auth) {
   return { transfer: out, replayed: false };
 }
 
+/**
+ * Change for a bill paid with too much (inside the payment's own database transaction, cashier allowed):
+ * DRAWER → BANK when the extra came by bank and was given back in cash, BANK → DRAWER the other way.
+ */
+export function insertChangeTransfer(db, { shopId, shift, from, to, bankId, amountCents, note, orderId, allocationId, auth }) {
+  if (!hasTransferTable(db)) fail(503, "Update the POS database first (restart the POS).", "NO_TABLE");
+  if (!shift) fail(409, "Open a shift first: change given belongs to a shift.", "BUSINESS_SHIFT_CLOSED");
+  if (!transferType(from, to)) fail(400, "This move is not possible.", "NOT_ALLOWED");
+  const id = newId("tr");
+  const no = Number(db.prepare(`SELECT COALESCE(MAX(transfer_no), 0) + 1 AS n FROM pos_transfers WHERE shop_id = ?`).get(shopId).n);
+  const ts = nowIso();
+  db.prepare(`INSERT INTO pos_transfers (transfer_id, shop_id, transfer_no, business_date, shift_id, from_account, from_bank_id, to_account, to_bank_id,
+      amount_cents, currency_code, note, doc_id, submission_id, created_by_user_id, created_by_name, created_at, updated_at, order_id, allocation_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`)
+    .run(id, shopId, no, shift.business_date, shift.shift_id, from, from === "BANK" ? bankId : null, to, to === "BANK" ? bankId : null,
+      amountCents, getShopSettings(shopId).currencyCode, String(note || "").slice(0, 200), auth.userId,
+      String(auth.fullName || auth.username || "").slice(0, 80), ts, ts, orderId, allocationId);
+  recordAudit({ actorRole: auth.role, actorUserId: auth.userId, action: "transfer.change_for_bill", entityType: "pos_transfer", entityId: id,
+    detail: { shopId, transferNo: no, from, to, bankId, amountCents, orderId, allocationId } });
+  return { transferId: id, transferNo: no };
+}
+
 export function cancelTransfer(config, transferId, input, auth) {
   if (auth?.role !== "admin" || !auth.userId) fail(403, "Only Admin can cancel a transfer.", "ADMIN_ONLY");
   const db = getDb();

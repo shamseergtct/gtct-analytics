@@ -9004,20 +9004,44 @@ function advanceToUse(view) {
   return Math.max(0, Math.min(advanceAvailable(view), remaining));
 }
 
+/** Split only: "-4.4" (or "−4.4") = change given back that way. */
+function signedPaymentUnits(raw, decimals) {
+  const text = String(raw ?? "").trim().replace(/^−/, "-");
+  if (!text.startsWith("-")) return exactPaymentUnits(text, decimals);
+  const units = exactPaymentUnits(text.slice(1), decimals);
+  return units === null ? null : -units;
+}
+
 function paymentEntryAmounts(view) {
   const decimals = Number(view?.currencyDecimals ?? 2);
   const mode = selectedEntryMode();
-  const cashCents = exactPaymentUnits($("payment-cash-input").value, decimals);
-  const bankCents = exactPaymentUnits($("payment-bank-input").value, decimals);
+  const split = mode === "SPLIT";
+  let cashCents = split ? signedPaymentUnits($("payment-cash-input").value, decimals) : exactPaymentUnits($("payment-cash-input").value, decimals);
+  let bankCents = split ? signedPaymentUnits($("payment-bank-input").value, decimals) : exactPaymentUnits($("payment-bank-input").value, decimals);
   const creditCents = exactPaymentUnits($("payment-credit-input").value, decimals);
   if ([cashCents, bankCents, creditCents].some((n) => n === null)) return null;
+  // Minus in Split: the customer paid more one way and got the extra back the other way.
+  // The bill keeps only its own part; the minus becomes the change (a linked transfer on the POS).
+  let changeCents = 0;
+  let changeFrom = "";
+  let receivedCents = 0;
+  if (cashCents < 0 && bankCents < 0) return null;
+  if (cashCents < 0) {
+    changeCents = -cashCents; changeFrom = "CASH"; receivedCents = bankCents;
+    if (bankCents <= changeCents) return null;
+    bankCents -= changeCents; cashCents = 0;
+  } else if (bankCents < 0) {
+    changeCents = -bankCents; changeFrom = "BANK"; receivedCents = cashCents;
+    if (cashCents <= changeCents) return null;
+    cashCents -= changeCents; bankCents = 0;
+  }
   if (mode === "CASH" && (bankCents || creditCents)) return null;
   if (mode === "BANK" && (cashCents || creditCents)) return null;
   if (mode === "CREDIT" && (cashCents || bankCents)) return null;
   const advanceCents = advanceToUse(view);
   const total = cashCents + bankCents + creditCents + advanceCents;
   if (!Number.isSafeInteger(total)) return null;
-  return { cashCents, bankCents, creditCents, advanceCents, total };
+  return { cashCents, bankCents, creditCents, advanceCents, total, changeCents, changeFrom, receivedCents };
 }
 
 function renderPaymentAccounts() {
@@ -9045,6 +9069,7 @@ function resetEntryMode(mode = "CASH") {
   const rest = Math.max(0, remaining - advanceToUse(view));
   if (fields[mode]) $(fields[mode]).value = paymentInputText(rest, decimals);
   if ($("payment-cash-given")) $("payment-cash-given").value = "";
+  if ($("payment-change-note")) $("payment-change-note").value = "";
   renderPaymentEntry();
 }
 
@@ -9166,7 +9191,19 @@ function renderPaymentEntry() {
   const amounts = paymentEntryAmounts(view);
   const remaining = Number(view.unallocatedCents ?? view.balanceCents ?? 0);
   const money = paymentMoney(view);
-  const bankRequired = mode === "BANK" || (mode === "SPLIT" && (amounts?.bankCents || 0) > 0);
+  const bankRequired = mode === "BANK" || (mode === "SPLIT" && ((amounts?.bankCents || 0) > 0 || amounts?.changeFrom === "BANK"));
+  // Minus in Split: show what happened and ask for the note.
+  const changeWrap = $("payment-change-wrap");
+  const hasChange = Boolean(amounts?.changeCents);
+  if (changeWrap) {
+    changeWrap.hidden = !hasChange;
+    if (hasChange) {
+      $("payment-change-info").textContent = amounts.changeFrom === "CASH"
+        ? `Paid ${money.format(amounts.receivedCents)} by bank · change ${money.format(amounts.changeCents)} given in cash · bill gets ${money.format(amounts.bankCents)}`
+        : `Paid ${money.format(amounts.receivedCents)} cash · change ${money.format(amounts.changeCents)} sent back by bank · bill gets ${money.format(amounts.cashCents)}`;
+    }
+  }
+  const changeNoteOk = !hasChange || String($("payment-change-note")?.value || "").trim().length >= 3;
   $("payment-bank-fields").hidden = !bankRequired;
   const hasAccounts = (state.payment.accounts || []).some((a) => a.accountType === "OPERATIONAL" && a.isActive);
   $("payment-bank-empty").hidden = !bankRequired || hasAccounts;
@@ -9182,7 +9219,7 @@ function renderPaymentEntry() {
     amounts.creditCents + amounts.advanceCents <= remaining);
   const valid = Boolean(amounts && amounts.total > 0 && extraOk &&
     (!creditRequired || state.payment.creditCustomer?.customerId) &&
-    (!bankRequired || (hasAccounts && $("payment-bank-account").value)) && !given.short);
+    (!bankRequired || (hasAccounts && $("payment-bank-account").value)) && !given.short && changeNoteOk);
   $("payment-remaining").textContent = !amounts ? "Check the amounts"
     : extra > 0 ? `Extra ${money.format(extra)}` : money.format(remaining - amounts.total);
   $("payment-remaining").classList.toggle("payment-invalid", !amounts || !extraOk);
@@ -9434,6 +9471,8 @@ function askExtraAsAdvance(view, extraCash, extraBank) {
   const customer = state.payment.creditCustomer?.customerId ? state.payment.creditCustomer : null;
   const name = customer ? [customer.customerCode, customer.name].filter(Boolean).join(" ") || "this customer" : "";
   const canChange = extraBank === 0;
+  // Extra came by bank: it can be given back in cash (recorded as change, with a linked transfer).
+  const canBankChange = extraBank > 0 && extraCash === 0;
   let dlg = $("adv-ask-dialog");
   if (!dlg) {
     dlg = document.createElement("dialog");
@@ -9441,12 +9480,15 @@ function askExtraAsAdvance(view, extraCash, extraBank) {
     dlg.className = "adv-ask";
     document.body.append(dlg);
   }
+  const bankChangeBtn = canBankChange ? [["bankchange", "btn ghost", `Give back ${money.format(extraBank)} in cash`]] : [];
   const buttons = customer
     ? [["advance", "btn primary", `Yes, save as advance for ${name}`],
        ...(canChange ? [["change", "btn ghost", `No, give change ${money.format(extraCash)}`]] : []),
+       ...bankChangeBtn,
        ["cancel", "btn ghost", canChange ? "Back" : "No, fix the amount"]]
     : [["pick", "btn primary", "Select customer"],
        ...(canChange ? [["change", "btn ghost", `No, give change ${money.format(extraCash)}`]] : []),
+       ...bankChangeBtn,
        ["cancel", "btn ghost", "Back"]];
   dlg.innerHTML = `<div class="adv-ask-body">
       <h3>Extra amount received</h3>
@@ -9499,6 +9541,11 @@ async function confirmUnifiedPayment() {
   }
   let advanceIn = { cash: 0, bank: 0, customerId: "" };
   let changeCents = 0;
+  // Change given back the other way (Split minus, or extra bank money given back in cash).
+  let backCents = Number(entered.changeCents || 0);
+  let backFrom = entered.changeFrom || "";
+  let backNote = backCents ? String($("payment-change-note")?.value || "").trim() : "";
+  if (backCents && backNote.length < 3) { showPaymentError("Write a note for the change given back."); $("payment-change-note")?.focus(); return; }
   if (extraCash + extraBank > 0) {
     const answer = await askExtraAsAdvance(view, extraCash, extraBank);
     if (answer === "pick") {
@@ -9509,7 +9556,11 @@ async function confirmUnifiedPayment() {
       return;
     }
     if (answer === "cancel") return;
-    if (answer === "advance") {
+    if (answer === "bankchange") {
+      const money = paymentMoney(view);
+      backCents = extraBank; backFrom = "CASH";
+      backNote = `Customer sent ${money.format(parts.bankCents + extraBank)} by bank; change ${money.format(extraBank)} given in cash`;
+    } else if (answer === "advance") {
       advanceIn = { cash: extraCash, bank: extraBank, customerId: state.payment.creditCustomer?.customerId || "" };
     } else {
       // "No": extra cash is given back as change (bank extra cannot be).
@@ -9525,6 +9576,11 @@ async function confirmUnifiedPayment() {
   const bankAccountId = parts.bankCents ? $("payment-bank-account").value : "";
   if (parts.bankCents && !bankAccountId) {
     showPaymentError("Select an operational bank account.");
+    return;
+  }
+  const changeBankAccountId = backFrom === "BANK" ? $("payment-bank-account").value : "";
+  if (backFrom === "BANK" && !changeBankAccountId) {
+    showPaymentError("Select the bank account the change is sent from.");
     return;
   }
   state.payment.confirming = true;
@@ -9549,7 +9605,8 @@ async function confirmUnifiedPayment() {
     }
     // Keep one submission ID for retries. Never silently resubmit with another ID.
     const signature = JSON.stringify([parts.cashCents, parts.bankCents, parts.creditCents, parts.advanceCents,
-      advanceIn.cash, advanceIn.bank, advanceIn.customerId, bankAccountId, creditCustomerId, view.currencyCode]);
+      advanceIn.cash, advanceIn.bank, advanceIn.customerId, bankAccountId, creditCustomerId, view.currencyCode,
+      backCents, backFrom, changeBankAccountId, backNote]);
     const previous = state.payment.unifiedSubmission;
     if (previous && previous.signature !== signature) {
       showPaymentError("Reopen this order before changing a pending payment.");
@@ -9571,6 +9628,8 @@ async function confirmUnifiedPayment() {
           advanceInCashCents: advanceIn.cash || undefined,
           advanceInBankCents: advanceIn.bank || undefined,
           advanceInCustomerId: advanceIn.cash + advanceIn.bank ? advanceIn.customerId : undefined,
+          ...(backCents ? { changeCents: backCents, changeFrom: backFrom, changeNote: backNote,
+            ...(changeBankAccountId ? { changeBankAccountId } : {}) } : {}),
           currencyCode: view.currencyCode,
           printCashier: wantCashierPrint() })
       });
@@ -10677,6 +10736,19 @@ function bindUi() {
     });
   }
   $("payment-bank-account")?.addEventListener("change", () => renderPaymentEntry());
+  $("payment-change-note")?.addEventListener("input", () => renderPaymentEntry());
+  // ± in Split: make Cash or Bank minus (the change given back that way).
+  document.querySelectorAll("#payment-dialog .pay-sign").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      const input = $(btn.dataset.signFor);
+      if (!input || input.disabled) return;
+      const v = String(input.value || "").trim().replace(/^−/, "-");
+      input.value = v.startsWith("-") ? v.slice(1) : `-${v && v !== "0" ? v : ""}`;
+      input.focus();
+      renderPaymentEntry();
+    });
+  });
   for (const id of ["payment-credit-search", "payment-credit-search-name"]) {
     $(id)?.addEventListener("input", () => {
       clearTimeout(paymentCreditSearchTimer);

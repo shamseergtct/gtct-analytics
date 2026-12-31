@@ -9050,3 +9050,12 @@ body.sales-app .pane-toolbar.is-searching .menu-folder-bar {
 .bills-more summary::-webkit-details-marker { display: none; }
 .bills-more[open] summary { margin-bottom: 4px; }
 .bills-more .bills-list { white-space: normal; max-width: 280px; font-size: 0.82rem; line-height: 1.45; color: #334155; overflow-wrap: anywhere; }
+
+/* Split: minus amount = change given back the other way (cash ↔ bank) */
+#payment-dialog .pay-sign { margin-left: 0.35rem; min-width: 2rem; min-height: 1.6rem; padding: 0 0.45rem; border: 1px solid var(--line); border-radius: 0.5rem; background: #fff; color: var(--ink); font-weight: 800; font-size: 0.9rem; cursor: pointer; }
+#payment-dialog .payment-entry-fields.is-single .pay-sign { display: none; }
+#payment-dialog .payment-change-wrap { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.6rem 0.75rem; border: 1.5px dashed #c77700; border-radius: 0.75rem; background: #fff8ec; }
+#payment-dialog .payment-change-wrap[hidden] { display: none; }
+#payment-dialog .payment-change-info { margin: 0; font-weight: 700; color: #8a4b00; font-size: 0.9rem; }
+#payment-dialog .payment-change-wrap label { font-size: 0.84rem; font-weight: 650; color: var(--muted); }
+#payment-dialog .payment-change-wrap input { min-height: 2.6rem; border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.4rem 0.6rem; font: inherit; }

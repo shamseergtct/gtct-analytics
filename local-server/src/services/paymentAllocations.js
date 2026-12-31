@@ -11,6 +11,7 @@ import { recordAudit } from './audit.js';
 import { enqueueCashierReceiptAfterPayment } from './printQueue.js';
 import { log } from '../util/logger.js';
 import { requireAdvance, recordAdvanceIn } from './customerAdvances.js';
+import { insertChangeTransfer } from './posTransfers.js';
 
 function fail(status, message, code) {
   throw Object.assign(new Error(message), { status, code });
@@ -71,6 +72,7 @@ export function listPaymentAllocations(shopId, orderId) {
   if (!order) fail(404, 'Order not found.', 'ORDER_NOT_FOUND');
   const rows = db.prepare(`SELECT a.allocation_id, a.cash_cents, a.bank_cents, a.credit_cents,
      a.advance_cents, a.created_at, a.created_by_user_id, a.credit_customer_id,
+     ${hasChangeColumns(db) ? 'a.change_cents, a.change_from, a.change_note,' : ''}
      c.name AS credit_customer_name, c.phone AS credit_customer_phone,
      b.display_name AS bank_name
      FROM order_payment_allocations a LEFT JOIN shop_bank_accounts b
@@ -83,7 +85,24 @@ export function listPaymentAllocations(shopId, orderId) {
       creditCustomerId:r.credit_customer_id || null,
       creditCustomerName:r.credit_customer_name || '',
       creditCustomerPhone:r.credit_customer_phone || '',
-      bankAccountLabel:r.bank_name || ''})) };
+      bankAccountLabel:r.bank_name || '',
+      ...(Number(r.change_cents||0)>0?{changeCents:Number(r.change_cents),changeFrom:r.change_from,changeNote:r.change_note||''}:{})})) };
+}
+
+function hasChangeColumns(db) {
+  try { return db.prepare(`PRAGMA table_info(order_payment_allocations)`).all().some((c) => c.name === 'change_cents'); } catch { return false; }
+}
+function currencyDecimals(db, shopId) {
+  try { const d = Number(db.prepare(`SELECT currency_decimals FROM shop_settings WHERE shop_id=?`).get(shopId)?.currency_decimals); return Number.isInteger(d) ? d : 3; } catch { return 3; }
+}
+
+/** Change given back on a bill (for the receipt): { cashCents, bankCents } given from the drawer / sent by bank. */
+export function changeOnOrder(db, shopId, orderId) {
+  if (!hasChangeColumns(db)) return { cashCents: 0, bankCents: 0 };
+  const r = db.prepare(`SELECT COALESCE(SUM(CASE WHEN change_from='CASH' THEN change_cents ELSE 0 END),0) AS cash,
+      COALESCE(SUM(CASE WHEN change_from='BANK' THEN change_cents ELSE 0 END),0) AS bank
+    FROM order_payment_allocations WHERE shop_id=? AND order_id=?`).get(shopId, orderId);
+  return { cashCents: Number(r?.cash || 0), bankCents: Number(r?.bank || 0) };
 }
 /** One immutable allocation event; repeat request idempotent, never cash twice. */
 export function recordPaymentAllocation(shopId, orderId, input, actor) {
@@ -114,9 +133,24 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
   if (credit && !creditCustomerId) fail(400, 'Select a customer for credit.', 'CREDIT_CUSTOMER_REQUIRED');
   if (!credit && creditCustomerId) fail(400, 'Customer selection is only for credit.', 'CREDIT_CUSTOMER_NOT_APPLICABLE');
   if (creditCustomerId.length > 128) fail(400, 'Invalid credit customer.', 'CREDIT_CUSTOMER_INVALID');
+  // Paid more than the bill by bank and got the extra back in cash (change_from CASH), or the other way (BANK).
+  // The bill keeps only its own part; the change becomes a linked transfer between the drawer and the bank.
+  const change = cents(input?.changeCents ?? 0, 'Change');
+  const changeFrom = change ? String(input?.changeFrom || '').toUpperCase() : '';
+  const changeNote = change ? String(input?.changeNote || '').trim().slice(0, 200) : '';
+  const changeBankAccountId = changeFrom === 'BANK' ? String(input?.changeBankAccountId || '').trim() : '';
+  if (change) {
+    if (!['CASH', 'BANK'].includes(changeFrom)) fail(400, 'Say how the extra was given back (cash or bank).', 'CHANGE_FROM_REQUIRED');
+    if (changeNote.length < 3) fail(400, 'Write a note for the extra given back.', 'CHANGE_NOTE_REQUIRED');
+    if (advInCash + advInBank) fail(400, 'Keep the extra as advance or give it back, not both.', 'CHANGE_AND_ADVANCE');
+    if (changeFrom === 'CASH' && !bank) fail(400, 'Cash change can only be given when the customer paid by bank.', 'CHANGE_INVALID');
+    if (changeFrom === 'BANK' && !cash) fail(400, 'Bank change can only be sent when the customer paid cash.', 'CHANGE_INVALID');
+    if (changeFrom === 'BANK' && !changeBankAccountId) fail(400, 'Select the bank account the change is sent from.', 'BANK_REQUIRED');
+  }
   const currency = String(input?.currencyCode || '').trim();
   const fingerprint = createHash('sha256').update(JSON.stringify({shopId,orderId,submissionId,cash,bank,credit,bankAccountId,currency,...(credit?{creditCustomerId}:{}),
-    ...(advance?{advance,advanceCustomerId}:{}),...(advInCash+advInBank?{advInCash,advInBank,advanceInCustomerId}:{})})).digest('hex');
+    ...(advance?{advance,advanceCustomerId}:{}),...(advInCash+advInBank?{advInCash,advInBank,advanceInCustomerId}:{}),
+    ...(change?{change,changeFrom,changeBankAccountId,changeNote}:{})})).digest('hex');
   const db=getDb();
   const tx=db.transaction(()=>{
     const previous=db.prepare(`SELECT * FROM order_payment_allocations WHERE shop_id=? AND submission_id=?`)
@@ -202,6 +236,21 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
       .run(allocationId,shopId,orderId,submissionId,fingerprint,order.currency_code,
         cash,bank,credit,bankAccountId || null,creditCustomerId || null,actor.userId,at,
         advance,advanceCustomerId || null);
+    if (change) {
+      const shift=db.prepare(`SELECT shift_id, business_date FROM shop_business_shifts WHERE shop_id=? AND status='OPEN'`).get(shopId);
+      const bankId=changeFrom==='CASH'?bankAccountId:changeBankAccountId;
+      if (changeFrom==='BANK') {
+        const b=db.prepare(`SELECT account_type,is_active FROM shop_bank_accounts WHERE shop_id=? AND account_id=?`).get(shopId,bankId);
+        if (!b || b.account_type!=='OPERATIONAL' || Number(b.is_active)!==1) fail(400,'Choose an active operational bank account.','BANK_NOT_OPERATIONAL');
+      }
+      const received=(changeFrom==='CASH'?bank:cash)+change;
+      const tr=insertChangeTransfer(db,{shopId,shift,
+        from:changeFrom==='CASH'?'DRAWER':'BANK',to:changeFrom==='CASH'?'BANK':'DRAWER',bankId,amountCents:change,
+        note:`Change for bill ${order.order_number}: paid ${(received/10**currencyDecimals(db,shopId)).toFixed(currencyDecimals(db,shopId))} by ${changeFrom==='CASH'?'bank':'cash'}, change given by ${changeFrom==='CASH'?'cash':'bank'} · ${changeNote}`,
+        orderId,allocationId,auth:actor});
+      db.prepare(`UPDATE order_payment_allocations SET change_cents=?,change_from=?,change_note=?,change_transfer_id=? WHERE allocation_id=?`)
+        .run(change,changeFrom,changeNote,tr.transferId,allocationId);
+    }
     if (advInCash + advInBank) {
       recordAdvanceIn(db,{shopId,customerId:advanceInCustomerId,cashCents:advInCash,bankCents:advInBank,
         bankAccountId:advInBank?bankAccountId:null,orderId,allocationId,currencyCode:order.currency_code,
@@ -222,6 +271,7 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
       entityType:'order_payment_allocation',entityId:allocationId,
       detail:{shopId,orderId,submissionId,cashCents:cash,bankCents:bank,
         creditCents:credit,advanceCents:advance,advanceInCents:advInCash+advInBank,bankAccountId:bankAccountId||null,creditCustomerId:creditCustomerId||null,
+        ...(change?{changeCents:change,changeFrom,changeNote}:{}),
         unallocatedBeforeCents:before.unallocatedCents,unallocatedAfterCents:after.unallocatedCents,
         note:'TEST_ONLY_CREDIT_NOT_RECEIVABLE_POSTED'}});
     return {...listPaymentAllocations(shopId,orderId),created:true,replayed:false,
@@ -245,6 +295,7 @@ export function recordPaymentAllocation(shopId, orderId, input, actor) {
         bankCents: result._paymentSummary.bankCents,
         advanceCents: result._paymentSummary.advanceCents || 0,
         advanceInCents: advInCash + advInBank,
+        ...(() => { const c = changeOnOrder(getDb(), shopId, orderId); return { changeCashCents: c.cashCents, changeBankCents: c.bankCents }; })(),
       }, { testTenantId: shopId });
       cashierPrint = {
         ok: true,

@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=bl3" />
+    <link rel="stylesheet" href="/styles.css?v=bl4" />
     <link rel="stylesheet" href="/riderAssign.css?v=2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
@@ -877,10 +877,10 @@
             </div>
             <div id="payment-entry-fields" class="payment-entry-fields">
               <label id="payment-cash-field" class="payment-entry-field" for="payment-cash-input">
-                <span>Cash</span><input id="payment-cash-input" inputmode="decimal" autocomplete="off" spellcheck="false" value="0" />
+                <span>Cash <button type="button" class="pay-sign" data-sign-for="payment-cash-input" title="Minus: change given back in cash" aria-label="Make cash minus (change given back)">±</button></span><input id="payment-cash-input" inputmode="decimal" autocomplete="off" spellcheck="false" value="0" />
               </label>
               <label id="payment-bank-field" class="payment-entry-field" for="payment-bank-input" hidden>
-                <span>Bank</span><input id="payment-bank-input" inputmode="decimal" autocomplete="off" spellcheck="false" value="0" />
+                <span>Bank <button type="button" class="pay-sign" data-sign-for="payment-bank-input" title="Minus: change sent back by bank" aria-label="Make bank minus (change sent back)">±</button></span><input id="payment-bank-input" inputmode="decimal" autocomplete="off" spellcheck="false" value="0" />
               </label>
               <label id="payment-credit-field" class="payment-entry-field" for="payment-credit-input" hidden>
                 <span>Credit</span><input id="payment-credit-input" inputmode="decimal" autocomplete="off" spellcheck="false" value="0" />
@@ -916,6 +916,11 @@
               <label class="payment-bank-label" for="payment-bank-account">Bank / card account</label>
               <select id="payment-bank-account" class="payment-bank-select"></select>
               <p id="payment-bank-empty" class="error" hidden>No operational bank account available.</p>
+            </div>
+            <div id="payment-change-wrap" class="payment-change-wrap" hidden>
+              <p id="payment-change-info" class="payment-change-info"></p>
+              <label for="payment-change-note">Note for the change *</label>
+              <input id="payment-change-note" maxlength="200" autocomplete="off" placeholder="e.g. Paid 5.000 by Benefit, change given in cash" />
             </div>
             <div id="payment-allocation-preview" class="payment-allocation-preview" aria-live="polite">
               <span>Balance left</span><strong id="payment-remaining">—</strong>
@@ -965,7 +970,7 @@
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=7"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/app.js?v=sb3"></script>
+    <script type="module" src="/app.js?v=sb4"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
       <script defer src="/top-tools.js?v=fm7"></script>
       <script src="/rememberLogin.js?v=1" defer></script>

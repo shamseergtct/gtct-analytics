@@ -631,12 +631,17 @@ export function renderCashierReceipt(payload, options = {}) {
   if (payload.paymentConfirmed && payload.paymentSummary && hasMoney) {
     const pay = payload.paymentSummary;
     lines.push(center("PAYMENT", width));
-    if (Number(pay.cashCents) > 0) {
-      lines.push(receiptColumns("Cash", fmt(pay.cashCents), width));
+    // Paid more than the bill and got the extra back the other way: show what was really paid, then the change.
+    const chCash = Number(pay.changeCashCents || 0);
+    const chBank = Number(pay.changeBankCents || 0);
+    if (Number(pay.cashCents) + chBank > 0) {
+      lines.push(receiptColumns("Cash", fmt(Number(pay.cashCents) + chBank), width));
     }
-    if (Number(pay.bankCents) > 0) {
-      lines.push(receiptColumns("Bank", fmt(pay.bankCents), width));
+    if (Number(pay.bankCents) + chCash > 0) {
+      lines.push(receiptColumns("Bank", fmt(Number(pay.bankCents) + chCash), width));
     }
+    if (chCash > 0) lines.push(receiptColumns("Change given (cash)", `-${fmt(chCash)}`, width));
+    if (chBank > 0) lines.push(receiptColumns("Change sent (bank)", `-${fmt(chBank)}`, width));
     if (Number(pay.creditCents) > 0) {
       lines.push(receiptColumns("Credit", fmt(pay.creditCents), width));
     }
