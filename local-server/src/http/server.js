@@ -101,6 +101,7 @@ import {
   upsertModifier,
   upsertTarget,
   upsertStandalone,
+  reorderKitchenOptions,
   setOptionActive,
   setItemInstructionConfig,
   getItemInstructionConfig,
@@ -1938,6 +1939,29 @@ export function createServer(config) {
         sendJson(res, 200, {
           library: getKitchenLibrary(config.testTenantId, { includeInactive }),
         });
+        return;
+      }
+
+      if (method === "POST" && path === "/v1/kitchen-library/order") {
+        const auth = requireAuth(req, res, config, ["admin"]);
+        if (!auth) return;
+        try {
+          const body = await readBody(req);
+          const order = reorderKitchenOptions(config.testTenantId, String(body.kind || ""), body.ids, {
+            role: auth.role,
+          });
+          recordAudit({
+            actorRole: auth.role,
+            actorUserId: auth.userId || "",
+            action: "kitchen.library.reorder",
+            entityType: "kitchen_library",
+            entityId: String(body.kind || ""),
+            detail: { count: order.length },
+          });
+          sendJson(res, 200, { ok: true, order });
+        } catch (err) {
+          sendJson(res, err.status || 400, { error: err.message });
+        }
         return;
       }
 

@@ -205,19 +205,27 @@ export function listCalls(shopId, { recent = false, now = Date.now() } = {}) {
   const active = ringing.filter((c, i) => i === 0 || now - Date.parse(c.lastAt) <= CALL_ACTIVE_MS);
   const out = {
     active: active.map((c) => callView(shopId, c)),
-    recentCount: list.length,
-    rev: list.map((c) => `${c.id}:${c.status}:${c.lastAt}`).join("|"),
+    recentCount: list.filter((c) => !c.hidden).length,
+    rev: list.map((c) => `${c.id}:${c.status}:${c.lastAt}:${c.hidden ? 1 : 0}`).join("|"),
   };
-  if (recent) out.recent = list.map((c) => callView(shopId, c));
+  // ✕ on a Recent calls line hides it from the list; the call itself is kept.
+  if (recent) out.recent = list.filter((c) => !c.hidden).map((c) => callView(shopId, c));
   return out;
 }
 
-/** Card used for an order ("used") or closed ("dismissed"). */
+/** Card used for an order ("used"), closed ("dismissed"), or hidden from Recent calls ("hidden"). */
 export function markCall(shopId, callId, as = "dismissed") {
   const status = as === "used" ? "used" : "dismissed";
   const list = readCalls(shopId);
   const c = list.find((row) => row.id === callId);
   if (!c) fail(404, "This call is no longer in the list.", "CALL_NOT_FOUND");
+  if (as === "hidden") {
+    c.hidden = true;
+    c.hiddenAt = nowIso();
+    if (c.status === "ringing") { c.status = "dismissed"; c.doneAt = c.hiddenAt; }
+    writeCalls(shopId, list);
+    return { ok: true, call: callView(shopId, c, false).call };
+  }
   // A missed call used later from Recent calls still becomes "used".
   if (c.status === "ringing" || status === "used") {
     c.status = status;

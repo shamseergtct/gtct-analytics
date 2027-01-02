@@ -748,14 +748,20 @@ function renderKitchenLibrary() {
     host.innerHTML = `<p class="muted">No options yet.</p>`;
     return;
   }
-  host.innerHTML = rows
-    .map((r) => {
+  const canDrag = !q;
+  host.innerHTML = `<div class="lib-order-bar">
+      <span class="muted">${canDrag ? "Drag ⋮⋮ or use ▲ ▼ to set the order on the sales screen." : "Clear the search to drag."}</span>
+      <span class="lib-order-actions"><button type="button" class="btn ghost small" id="lib-suggest-icons">Suggest icons</button><button type="button" class="btn ghost small" id="lib-sort-az">Sort A–Z</button></span>
+    </div>` + rows
+    .map((r, idx) => {
       const id = r[idKey];
-      return `<div class="lib-row">
-        <div><strong>${escapeHtml(r.name)}</strong>
+      return `<div class="lib-row" data-row-id="${escapeHtml(id)}"${canDrag ? ' draggable="true"' : ""}>
+        <div class="lib-row-name"><span class="lib-drag${canDrag ? "" : " is-off"}" aria-hidden="true">⋮⋮</span><button type="button" class="lib-icon-btn${r.icon ? "" : " is-empty"}" data-icon-for="${escapeHtml(id)}" title="Choose icon" aria-label="Icon for ${escapeHtml(r.name)}">${r.icon ? escapeHtml(r.icon) : "＋"}</button><strong>${escapeHtml(r.name)}</strong>
           <span class="status-pill ${r.isActive ? "ok" : "off"}">${r.isActive ? "Active" : "Inactive"}</span>
         </div>
         <div class="item-actions">
+          <button type="button" class="btn ghost small lib-move" data-move-up="${escapeHtml(id)}" aria-label="Move ${escapeHtml(r.name)} up" ${idx === 0 ? "disabled" : ""}>▲</button>
+          <button type="button" class="btn ghost small lib-move" data-move-down="${escapeHtml(id)}" aria-label="Move ${escapeHtml(r.name)} down" ${idx === rows.length - 1 ? "disabled" : ""}>▼</button>
           <button type="button" class="btn ghost small" data-rename="${escapeHtml(id)}">Rename</button>
           <button type="button" class="btn ghost small" data-toggle="${escapeHtml(id)}">${r.isActive ? "Deactivate" : "Activate"}</button>
         </div>
@@ -778,9 +784,192 @@ function renderKitchenLibrary() {
       await upsertLibraryOption(id, row.name, !row.isActive);
     });
   });
+
+  host.querySelectorAll("[data-icon-for]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-icon-for");
+      const row = rows.find((r) => r[idKey] === id);
+      if (!row) return;
+      openIconPicker(row.name, row.icon || "", async (icon) => {
+        await upsertLibraryOption(id, row.name, row.isActive !== false, icon);
+      });
+    });
+  });
+  $("lib-suggest-icons")?.addEventListener("click", async () => {
+    const all = state.kitchenLibrary[key] || [];
+    const todo = all
+      .filter((r) => !r.icon)
+      .map((r) => ({ r, icon: suggestKitchenIcon(r.name) }))
+      .filter((x) => x.icon);
+    if (!todo.length) {
+      toast("No new icons to suggest — tap ＋ on a row to pick one.");
+      return;
+    }
+    const preview = todo.slice(0, 12).map((x) => `${x.icon} ${x.r.name}`).join("\n");
+    if (!window.confirm(`Add icons to ${todo.length} option(s)?\n\n${preview}${todo.length > 12 ? "\n…" : ""}\n\nOptions that already have an icon are not changed.`)) return;
+    let saved = 0;
+    for (const x of todo) {
+      const ok = await upsertLibraryOption(x.r[idKey], x.r.name, x.r.isActive !== false, x.icon, { quiet: true });
+      if (ok === "OLD_SERVER") return;
+      if (ok) saved++;
+    }
+    await loadAll();
+    renderKitchenLibrary();
+    if (saved === todo.length) toast(`Icons added to ${saved} option(s)`);
+    else toast(`Icons added to ${saved} of ${todo.length} option(s)`, true);
+  });
+
+  // Arrange: moves work on the full list (inactive ones keep their place).
+  const fullIds = () => (state.kitchenLibrary[key] || []).map((r) => r[idKey]);
+  const visibleIds = rows.map((r) => r[idKey]);
+  const moveNextTo = (id, otherId, after) => {
+    const ids = fullIds().filter((x) => x !== id);
+    const at = ids.indexOf(otherId);
+    if (at < 0) return null;
+    ids.splice(after ? at + 1 : at, 0, id);
+    return ids;
+  };
+  host.querySelectorAll("[data-move-up],[data-move-down]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const up = btn.hasAttribute("data-move-up");
+      const id = btn.getAttribute(up ? "data-move-up" : "data-move-down");
+      const i = visibleIds.indexOf(id);
+      const other = visibleIds[up ? i - 1 : i + 1];
+      if (!other) return;
+      const ids = moveNextTo(id, other, !up);
+      if (ids) saveLibraryOrder(key, ids, id);
+    });
+  });
+  $("lib-sort-az")?.addEventListener("click", () => {
+    if (!window.confirm("Put this list in A–Z order?")) return;
+    const ids = [...(state.kitchenLibrary[key] || [])]
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+      .map((r) => r[idKey]);
+    saveLibraryOrder(key, ids, null);
+  });
+  if (canDrag) {
+    let dragId = null;
+    host.querySelectorAll(".lib-row[draggable]").forEach((rowEl) => {
+      rowEl.addEventListener("dragstart", (e) => {
+        dragId = rowEl.dataset.rowId;
+        rowEl.classList.add("is-dragging");
+        try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragId); } catch { /* ignore */ }
+      });
+      rowEl.addEventListener("dragend", () => {
+        rowEl.classList.remove("is-dragging");
+        host.querySelectorAll(".drop-before,.drop-after").forEach((el) => el.classList.remove("drop-before", "drop-after"));
+      });
+      rowEl.addEventListener("dragover", (e) => {
+        if (!dragId || dragId === rowEl.dataset.rowId) return;
+        e.preventDefault();
+        const box = rowEl.getBoundingClientRect();
+        const after = e.clientY > box.top + box.height / 2;
+        rowEl.classList.toggle("drop-after", after);
+        rowEl.classList.toggle("drop-before", !after);
+      });
+      rowEl.addEventListener("dragleave", () => rowEl.classList.remove("drop-before", "drop-after"));
+      rowEl.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const target = rowEl.dataset.rowId;
+        const after = rowEl.classList.contains("drop-after");
+        rowEl.classList.remove("drop-before", "drop-after");
+        if (!dragId || dragId === target) return;
+        const ids = moveNextTo(dragId, target, after);
+        const moved = dragId;
+        dragId = null;
+        if (ids) saveLibraryOrder(key, ids, moved);
+      });
+    });
+  }
 }
 
-async function upsertLibraryOption(id, name, isActive) {
+async function saveLibraryOrder(kind, ids, focusId) {
+  const res = await api("/v1/kitchen-library/order", {
+    method: "POST",
+    body: JSON.stringify({ kind, ids }),
+  });
+  if (!res.ok) {
+    toast(res.json?.error || "Could not save the order", true);
+    return;
+  }
+  await loadAll();
+  renderKitchenLibrary();
+  if (focusId) {
+    const el = document.querySelector(`#kitchen-lib-list .lib-row[data-row-id="${CSS.escape(focusId)}"]`);
+    el?.classList.add("is-moved");
+    setTimeout(() => el?.classList.remove("is-moved"), 900);
+  }
+  toast("Order saved");
+}
+
+const KITCHEN_ICON_GROUPS = [
+  ["Heat & spice", ["🌶️", "🔥", "🧂", "🫑", "🧄", "🧅", "🥵"]],
+  ["Cooking", ["🍳", "♨️", "❄️", "🧊", "⏱️", "🔪", "✂️", "🥄"]],
+  ["Bread & wraps", ["🍞", "🥖", "🫓", "🌯", "🥙", "🌮", "🥪", "🍔", "🍕"]],
+  ["Vegetables", ["🍅", "🥒", "🥬", "🥗", "🥕", "🌽", "🥔", "🍆", "🫒", "🍋", "🌿", "🍄", "🥑"]],
+  ["Dairy & egg", ["🧀", "🥛", "🧈", "🥚", "🍦"]],
+  ["Meat & fish", ["🍗", "🥩", "🍖", "🐟", "🍤", "🥓"]],
+  ["Sauces & sweet", ["🥫", "🫙", "🍯", "🍫", "🍬", "🥜", "🍟"]],
+  ["Drinks", ["🧃", "🥤", "☕", "🍵", "🧋", "🍹"]],
+  ["Pack & serve", ["🥡", "🛍️", "📦", "🍽️", "🥢", "🧻"]],
+  ["Signs", ["➖", "➕", "🚫", "⭐", "✳️", "2️⃣", "☝️", "✅", "⚠️", "❗", "✨"]],
+];
+
+// First match wins; words are matched inside the option name (any case).
+const KITCHEN_ICON_SUGGEST = [
+  [["green chil", "chilli", "chilly", "chili", "spicy", "hot", "filfil", "har"], "🌶️"],
+  [["well done", "grill", "burn", "crisp"], "🔥"],
+  [["less"], "➖"], [["more"], "➕"], [["no"], "🚫"], [["extra"], "⭐"],
+  [["add"], "✳️"], [["double"], "2️⃣"], [["only"], "☝️"],
+  [["cheese", "jibn"], "🧀"], [["chips", "fries"], "🍟"], [["tomato", "tamat"], "🍅"],
+  [["onion", "basal"], "🧅"], [["garlic", "toum", "thoum"], "🧄"], [["salt", "milh"], "🧂"],
+  [["pepper"], "🫑"], [["ketchup", "sauce"], "🥫"], [["mayo", "taheena", "tahina", "tahini", "hummus"], "🫙"],
+  [["cucumber", "kiyar", "khiyar", "pickle", "mukhalal"], "🥒"], [["salad", "lettuce", "khas"], "🥗"],
+  [["milk", "laban"], "🥛"], [["sugar", "sweet", "sukkar"], "🍬"], [["honey"], "🍯"], [["ice"], "🧊"],
+  [["egg", "bayd"], "🥚"], [["chicken", "dajaj"], "🍗"], [["meat", "lahm", "beef"], "🥩"], [["fish", "samak"], "🐟"],
+  [["box", "pack", "parcel"], "🥡"], [["bag"], "🛍️"], [["roll", "wrap", "shawarma"], "🌯"],
+  [["slice", "cut", "half"], "🔪"], [["sammoon", "samoon", "baguette"], "🥖"],
+  [["kubus", "khubz", "khubus", "bread", "chapati", "paratha"], "🫓"], [["cold"], "❄️"], [["tea", "chai"], "🍵"], [["coffee"], "☕"],
+];
+
+function suggestKitchenIcon(name) {
+  const n = ` ${String(name || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ")} `;
+  for (const [words, icon] of KITCHEN_ICON_SUGGEST) {
+    if (words.some((w) => (w.length <= 3 ? n.includes(` ${w} `) : n.includes(w)))) return icon;
+  }
+  return "";
+}
+
+function openIconPicker(name, current, onPick) {
+  let dlg = document.getElementById("kitchen-icon-dialog");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "kitchen-icon-dialog";
+    dlg.className = "kicon-dialog";
+    document.body.appendChild(dlg);
+  }
+  dlg.innerHTML = `<form method="dialog" class="kicon-box">
+      <div class="kicon-head"><strong>Icon for “${escapeHtml(name)}”</strong><button type="submit" class="btn ghost small" value="cancel" aria-label="Close">✕</button></div>
+      <div class="kicon-groups">${KITCHEN_ICON_GROUPS.map(([label, icons]) => `
+        <div class="kicon-group"><span class="kicon-label">${escapeHtml(label)}</span>
+          <div class="kicon-grid">${icons.map((ic) => `<button type="button" class="kicon${ic === current ? " is-on" : ""}" data-pick="${escapeHtml(ic)}">${escapeHtml(ic)}</button>`).join("")}</div>
+        </div>`).join("")}
+      </div>
+      <div class="kicon-own"><input id="kicon-own" type="text" maxlength="16" placeholder="Or paste any emoji" value="${escapeHtml(current && !KITCHEN_ICON_GROUPS.some(([, l]) => l.includes(current)) ? current : "")}" />
+        <button type="button" class="btn primary small" id="kicon-own-use">Use</button></div>
+      <div class="kicon-foot"><button type="button" class="btn ghost small" id="kicon-clear">No icon</button></div>
+    </form>`;
+  const finish = (icon) => { dlg.close(); onPick(icon); };
+  dlg.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => finish(b.getAttribute("data-pick"))));
+  dlg.querySelector("#kicon-clear").addEventListener("click", () => finish(""));
+  dlg.querySelector("#kicon-own-use").addEventListener("click", () => {
+    const v = dlg.querySelector("#kicon-own").value.trim();
+    if (v) finish(v);
+  });
+  dlg.showModal();
+}
+
+async function upsertLibraryOption(id, name, isActive, icon, { quiet = false } = {}) {
   const path =
     state.libTab === "modifiers"
       ? "/v1/kitchen-modifiers"
@@ -793,14 +982,25 @@ async function upsertLibraryOption(id, name, isActive) {
       : state.libTab === "targets"
         ? { targetId: id || undefined, name, isActive }
         : { standaloneId: id || undefined, name, isActive };
+  if (icon !== undefined) body.icon = icon;
   const res = await api(path, { method: "PUT", body: JSON.stringify(body) });
   if (!res.ok) {
     toast(res.json?.error || "Save failed", true);
-    return;
+    return false;
   }
+  if (icon !== undefined) {
+    const saved = res.json?.modifier || res.json?.target || res.json?.standalone || {};
+    if (!("icon" in saved)) {
+      // Screen is new but the POS server is still the old one (not restarted after the update).
+      toast("Icons need the updated POS — please restart the POS, then try again.", true);
+      return "OLD_SERVER";
+    }
+  }
+  if (quiet) return true;
   await loadAll();
   renderKitchenLibrary();
   toast("Library updated");
+  return true;
 }
 
 function renderAddonsLibrary() {

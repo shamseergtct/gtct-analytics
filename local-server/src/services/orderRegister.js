@@ -37,6 +37,76 @@ function orderBankShortNames(db, shopId, orderId) {
   }
 }
 
+/* ---------- Payment filter (Orders list + board) ----------
+ * pay=UNPAID,PARTIAL,CREDIT,CASH,BANK,BANK:<accountId>,MULTI,ADVANCE,VOID  (any of them = OR).
+ * A split bill counts under every way it was paid (Cash + Benefit → CASH, BANK, BANK:benefit, MULTI).
+ */
+export const PAY_KEYS = new Set(["UNPAID", "PARTIAL", "CREDIT", "CASH", "BANK", "MULTI", "ADVANCE", "VOID"]);
+const PAY_SCAN_MAX = 5000;
+
+export function parsePayFilter(raw) {
+  const keys = String(raw || "")
+    .split(",")
+    .map((k) => k.trim())
+    .filter(Boolean)
+    .map((k) => (k.toUpperCase().startsWith("BANK:") ? `BANK:${k.slice(5)}` : k.toUpperCase()))
+    .filter((k) => PAY_KEYS.has(k) || (k.startsWith("BANK:") && k.length > 5 && k.length <= 80));
+  return keys.length ? new Set(keys.slice(0, 30)) : null;
+}
+
+/** Bank amount per account on a bill (allocations + older single-tender settlements). */
+function orderBankByAccount(db, shopId, orderId) {
+  const out = {};
+  try {
+    for (const r of db
+      .prepare(
+        `SELECT bank_account_id AS id, SUM(bank_cents) AS c FROM order_payment_allocations
+         WHERE shop_id = ? AND order_id = ? AND bank_cents > 0 AND bank_account_id IS NOT NULL GROUP BY bank_account_id
+         UNION ALL
+         SELECT bank_account_id AS id, SUM(amount_cents) AS c FROM order_settlements
+         WHERE shop_id = ? AND order_id = ? AND tender = 'BANK' AND bank_account_id IS NOT NULL GROUP BY bank_account_id`
+      )
+      .all(shopId, orderId, shopId, orderId)) {
+      if (r.id) out[r.id] = (out[r.id] || 0) + Number(r.c || 0);
+    }
+  } catch {
+    /* older database: no per-account split */
+  }
+  return out;
+}
+
+/** Which payment filters a bill belongs to, and how much went each way. */
+export function paymentWaysFor(db, shopId, row, payment) {
+  const keys = new Set();
+  const cents = {};
+  if (String(row.status || "") === "VOID") {
+    keys.add("VOID");
+    return { keys, cents };
+  }
+  const status = String(payment.paymentStatus || "UNPAID").toUpperCase();
+  const due = Number(payment.unallocatedCents ?? 0);
+  const cash = Number(payment.cashCents || 0);
+  const bank = Number(payment.bankCents || 0);
+  const credit = Number(payment.creditCents || 0);
+  const advance = Number(payment.advanceCents || 0);
+  if (status === "UNPAID" && cash + bank + credit + advance <= 0) keys.add("UNPAID");
+  else if (status !== "PAID" && due > 0) keys.add("PARTIAL");
+  let ways = 0;
+  if (cash > 0) { keys.add("CASH"); cents.CASH = cash; ways += 1; }
+  if (bank > 0) {
+    keys.add("BANK");
+    cents.BANK = bank;
+    const byAcc = orderBankByAccount(db, shopId, row.order_id);
+    const ids = Object.keys(byAcc);
+    for (const id of ids) { keys.add(`BANK:${id}`); cents[`BANK:${id}`] = byAcc[id]; }
+    ways += Math.max(1, ids.length);
+  }
+  if (credit > 0 || status === "CREDIT") { keys.add("CREDIT"); cents.CREDIT = credit; ways += 1; }
+  if (advance > 0) { keys.add("ADVANCE"); cents.ADVANCE = advance; ways += 1; }
+  if (ways >= 2) keys.add("MULTI");
+  return { keys, cents };
+}
+
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
@@ -524,7 +594,7 @@ export function listOrderRegister(shopId, query) {
   const filters = filtersFrom(shopId, query);
   const db = getDb();
   const where = whereClause(shopId, filters);
-  const total = Number(
+  const totalAll = Number(
     db.prepare(`SELECT COUNT(*) AS n FROM orders o WHERE ${where.sql}`).get(...where.params).n
   );
   const tokenOrder = `${numericRank("o.token_number")}, o.created_at ASC, o.order_number ASC`;
@@ -537,14 +607,59 @@ export function listOrderRegister(shopId, query) {
     orderBy = tokenOrder;
   }
   const offset = (filters.page - 1) * filters.pageSize;
-  const rows = db
-    .prepare(
-      `${LIST_SELECT} ${LIST_FROM} WHERE ${where.sql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
-    )
-    .all(...where.params, filters.pageSize, offset)
+  const payFilter = parsePayFilter(query.get("pay"));
+  const wantPayCounts = query.get("payCounts") === "1";
+  let total = totalAll;
+  let pageRows;
+  let payTotals = null;
+  let payCounts = null;
+  const payments = new Map();
+  if (payFilter || wantPayCounts) {
+    // Payment state is worked out per bill, so scan the period (same filters), then page.
+    const scanned = db
+      .prepare(`${LIST_SELECT} ${LIST_FROM} WHERE ${where.sql} ORDER BY ${orderBy} LIMIT ?`)
+      .all(...where.params, PAY_SCAN_MAX);
+    const kept = [];
+    if (wantPayCounts) payCounts = {};
+    payTotals = { orders: 0, billCents: 0, wayCents: 0 };
+    for (const row of scanned) {
+      const payment = getOrderPayment(row.order_id, shopId);
+      const ways = paymentWaysFor(db, shopId, row, payment);
+      if (payCounts) for (const k of ways.keys) payCounts[k] = (payCounts[k] || 0) + 1;
+      if (payFilter && ![...ways.keys].some((k) => payFilter.has(k))) continue;
+      payments.set(row.order_id, payment);
+      kept.push(row);
+      payTotals.orders += 1;
+      payTotals.billCents += row.status === "VOID" ? 0 : Number(row.total_cents || 0);
+      // Money that came in the chosen way(s): Cash + Benefit picked → cash part + Benefit part.
+      if (payFilter) {
+        let way = 0;
+        const bankPicked = payFilter.has("BANK");
+        for (const [k, c] of Object.entries(ways.cents)) {
+          if (k === "BANK") { if (bankPicked) way += c; continue; }
+          if (k.startsWith("BANK:")) { if (!bankPicked && payFilter.has(k)) way += c; continue; }
+          if (payFilter.has(k)) way += c;
+        }
+        payTotals.wayCents += way;
+      }
+    }
+    if (payFilter) {
+      total = kept.length;
+      pageRows = kept.slice(offset, offset + filters.pageSize);
+    } else {
+      payTotals = null;
+    }
+    payTotals && (payTotals.capped = scanned.length >= PAY_SCAN_MAX);
+  }
+  if (!pageRows) {
+    pageRows = db
+      .prepare(`${LIST_SELECT} ${LIST_FROM} WHERE ${where.sql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+      .all(...where.params, filters.pageSize, offset);
+  }
+  const rows = pageRows
     .map((row) => {
       const stage = readOrderOperationalState(db, shopId, row);
-      const payment = getOrderPayment(row.order_id,shopId);
+      const payment = payments.get(row.order_id) || getOrderPayment(row.order_id,shopId);
       return { ...summary(row), paymentStatus:payment.paymentStatus,
         cashCents:payment.cashCents, bankCents:payment.bankCents,
         bankNames: payment.bankCents > 0 ? orderBankShortNames(db, shopId, row.order_id) : [],
@@ -589,11 +704,30 @@ export function listOrderRegister(shopId, query) {
     orderTypes: types,
     addressLabels: labels,
     orders: rows,
+    pay: payFilter ? [...payFilter] : [],
+    payTotals,
+    payCounts,
+    bankAccounts: wantPayCounts ? listPayBankAccounts(db, shopId) : undefined,
     deliveryGroups:
       filters.behavior === "DELIVERY" && filters.sort === "block-road"
         ? groupDelivery(rows)
         : null,
   };
+}
+
+/** Bank accounts for the Payment filter (active ones, plus any old one still on bills). */
+function listPayBankAccounts(db, shopId) {
+  try {
+    return db
+      .prepare(
+        `SELECT account_id, display_name, bank_name, is_active FROM shop_bank_accounts
+         WHERE shop_id = ? ORDER BY is_active DESC, display_name COLLATE NOCASE`
+      )
+      .all(shopId)
+      .map((r) => ({ accountId: r.account_id, name: String(r.display_name || r.bank_name || "Bank"), isActive: Boolean(r.is_active) }));
+  } catch {
+    return [];
+  }
 }
 
 export function getOrderRegisterDetail(shopId, orderId) {

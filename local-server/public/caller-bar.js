@@ -1,7 +1,9 @@
 /*
  * GTCT caller bar: incoming calls under the top header, one card per caller.
  * Landline, mobile and WhatsApp can ring together: newest card on top, 3 shown, "+N more".
- * Each card: line icon · name · number · how long ago · [Delivery] [Takeaway] [✕].
+ * Each card: line icon · name · number · how long ago · [Select] [✕].
+ * Select puts the customer on the cart; the order type is asked at Review & Send.
+ * Caller number + Recent calls open as a floating window (drag by its title, Esc / outside click closes).
  * On Sales the buttons fill the order (app.js registers window.GTCTCallerHost);
  * elsewhere they open Sales with ?callerApply=DELIVERY|TAKEAWAY&callerId=…
  * The server's call list is the shared state: ✕ / using a card closes it on every screen.
@@ -65,6 +67,13 @@
 .gcb-rc button{min-height:36px;padding:4px 12px;border-radius:10px;border:1px solid rgba(0,0,0,.2);background:#fff;font:inherit;font-weight:700;font-size:.85rem;cursor:pointer}
 .gcb-rc button.gcb-primary{background:#1e3a8a;border-color:#1e3a8a;color:#fff}
 .gcb-empty{padding:8px 14px 10px;color:#64748b;font-size:.9rem}
+.gcb-rc button.gcb-rc-x{min-width:36px;padding:4px 8px;color:#64748b;border-color:#e2e8f0}
+.gcb-rc button.gcb-rc-x:hover{color:#b91c1c;border-color:#fca5a5;background:#fef2f2}
+.gtct-caller-bar.gcb-float{position:fixed;z-index:1200;width:min(720px,96vw);max-height:80vh;overflow:hidden;
+  border:1px solid #cbd5e1;border-radius:14px;box-shadow:0 18px 48px rgba(15,23,42,.28);background:#fff}
+.gtct-caller-bar.gcb-float .gcb-row[data-tone="manual"]{cursor:move;border-radius:14px 14px 0 0;border-top:0;user-select:none}
+.gtct-caller-bar.gcb-float .gcb-row[data-tone="manual"] input,.gtct-caller-bar.gcb-float .gcb-row[data-tone="manual"] button{cursor:auto}
+.gtct-caller-bar.gcb-float .gcb-recent{max-height:calc(80vh - 140px)}
 @media (max-width:600px){.gcb-row{padding:8px 56px 8px 10px;gap:8px}.gcb-row .gcb-who{flex-basis:100%}
   .gcb-row[data-tone="manual"] .gcb-icon{display:none}
   .gcb-rc{padding:8px 10px}.gcb-rc .gcb-rc-who{flex-basis:100%}.gcb-rc button{flex:1 1 0}}`;
@@ -105,6 +114,7 @@
     if (topbar?.parentNode) topbar.parentNode.insertBefore(bar, topbar.nextSibling);
     else document.body.prepend(bar);
     bar.addEventListener("click", onClick);
+    bindFloat();
     bar.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && e.target?.matches?.("input")) {
         e.preventDefault();
@@ -207,9 +217,8 @@
     const id = esc(p.call.callId);
     const tone = p.customer ? "known" : "new";
     if (prompt && prompt.id === p.call.callId) {
-      const label = prompt.behavior === "DELIVERY" ? "Delivery" : "Takeaway";
       return `<div class="gcb-row" data-tone="${tone}" data-id="${id}">${whoHtml(p)}
-        <span class="gcb-meta">The cart has items. ${esc(label)} for this caller:</span>
+        <span class="gcb-meta">The cart has items. For this caller:</span>
         <button type="button" data-act="current">Add to this cart</button>
         <button type="button" class="gcb-primary" data-act="new">Hold cart, new order</button>
         <button type="button" class="gcb-x" data-act="back" aria-label="Back">↩</button></div>`;
@@ -221,8 +230,7 @@
       <button type="button" class="gcb-x" data-act="dismiss" aria-label="Close this call">✕</button></div>`;
     }
     return `<div class="gcb-row" data-tone="${tone}" data-id="${id}">${whoHtml(p)}
-      <button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
-      <button type="button" data-act="TAKEAWAY">Takeaway</button>
+      <button type="button" class="gcb-primary" data-act="SELECT">Select</button>
       <button type="button" class="gcb-x" data-act="dismiss" aria-label="Close this call">✕</button></div>`;
   }
 
@@ -251,8 +259,8 @@
             <span>${esc(call.phone ? shownPhone(call) : "no number")}</span>
             ${statusChip(call)}
           </div>
-          ${call.phone ? `<button type="button" class="gcb-primary" data-act="DELIVERY">Delivery</button>
-          <button type="button" data-act="TAKEAWAY">Takeaway</button>` : ""}
+          ${call.phone ? '<button type="button" class="gcb-primary" data-act="SELECT">Select</button>' : ""}
+          <button type="button" class="gcb-rc-x" data-act="hide" aria-label="Remove this call from the list" title="Remove from list">✕</button>
         </div>`;
       })
       .join("")}</div>`;
@@ -298,6 +306,63 @@
       if (focusInput) input?.focus();
     }
     bar.hidden = !html;
+    placeFloat();
+  }
+
+  /* ---------- Floating window (Caller number + Recent calls) ---------- */
+  const FLOAT_KEY = "gtct.callerFloatPos";
+  function readFloatPos() {
+    try { return JSON.parse(localStorage.getItem(FLOAT_KEY) || "null"); } catch { return null; }
+  }
+  function placeFloat() {
+    if (!bar) return;
+    const float = mode === "manual" && !bar.hidden;
+    bar.classList.toggle("gcb-float", float);
+    if (!float) { bar.style.left = bar.style.top = ""; return; }
+    const pos = readFloatPos();
+    const w = Math.min(720, window.innerWidth * 0.96);
+    const left = pos ? pos.left : window.innerWidth - w - 16;
+    const top = pos ? pos.top : 70;
+    bar.style.left = `${Math.max(4, Math.min(left, window.innerWidth - 120))}px`;
+    bar.style.top = `${Math.max(4, Math.min(top, window.innerHeight - 80))}px`;
+  }
+  function closeFloat() {
+    if (mode !== "manual") return;
+    mode = "calls";
+    recent = null;
+    render(true);
+  }
+  function bindFloat() {
+    let drag = null;
+    bar.addEventListener("pointerdown", (e) => {
+      if (!bar.classList.contains("gcb-float")) return;
+      const head = e.target.closest('.gcb-row[data-tone="manual"]');
+      if (!head || e.target.closest("input,button")) return;
+      const box = bar.getBoundingClientRect();
+      drag = { dx: e.clientX - box.left, dy: e.clientY - box.top };
+      head.setPointerCapture?.(e.pointerId);
+      e.preventDefault();
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      bar.style.left = `${Math.max(4, Math.min(e.clientX - drag.dx, window.innerWidth - 120))}px`;
+      bar.style.top = `${Math.max(4, Math.min(e.clientY - drag.dy, window.innerHeight - 60))}px`;
+    });
+    window.addEventListener("pointerup", () => {
+      if (!drag) return;
+      drag = null;
+      try { localStorage.setItem(FLOAT_KEY, JSON.stringify({ left: parseFloat(bar.style.left), top: parseFloat(bar.style.top) })); } catch { /* ignore */ }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && bar.classList.contains("gcb-float")) closeFloat();
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!bar.classList.contains("gcb-float") || bar.contains(e.target)) return;
+      if (e.target.closest?.("#caller-id-btn, [data-caller-open]")) return; // the ☎ button toggles it itself
+      if (e.target.closest?.("dialog[open]")) return;
+      closeFloat();
+    });
+    window.addEventListener("resize", () => placeFloat());
   }
 
   function tickAges() {
@@ -416,7 +481,14 @@
     if (!btn) return;
     const act = btn.dataset.act;
     const id = btn.closest("[data-id]")?.dataset.id || "";
-    if (act === "DELIVERY" || act === "TAKEAWAY") void choose(id, act);
+    if (act === "SELECT" || act === "DELIVERY" || act === "TAKEAWAY") void choose(id, act);
+    else if (act === "hide") {
+      if (!id) return;
+      recent = (recent || []).filter((p) => p.call.callId !== id);
+      recentCount = Math.max(0, recentCount - 1);
+      render(true);
+      void closeOnServer(id, "hidden");
+    }
     else if (act === "current" || act === "new") { if (prompt) void apply(prompt.id, prompt.behavior, act); }
     else if (act === "back") { prompt = null; render(true); }
     else if (act === "lookup") void manualLookup();
@@ -444,7 +516,7 @@
   async function consumeApplyParam() {
     const url = new URL(window.location.href);
     const behavior = String(url.searchParams.get("callerApply") || "").toUpperCase();
-    if (!["DELIVERY", "TAKEAWAY"].includes(behavior)) return;
+    if (!["SELECT", "DELIVERY", "TAKEAWAY"].includes(behavior)) return;
     const id = String(url.searchParams.get("callerId") || "");
     url.searchParams.delete("callerApply");
     url.searchParams.delete("callerId");

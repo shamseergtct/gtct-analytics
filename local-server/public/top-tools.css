@@ -67,3 +67,11 @@
   .has-top-tools header.topbar .topbar-actions { flex-shrink: 0; width: auto; }
   .has-top-tools header.topbar .tt-print { display: none !important; }
 }
+
+/* Menu: Open in new window (PC only) */
+.tt-windows { padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line, #e3e8ef); }
+.tt-windows[hidden] { display: none; }
+.tt-window-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 2px 10px 4px; }
+.tt-window-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 0 10px; border: 1px solid var(--line, #d9e0ea); border-radius: 10px; background: #f7f9fc; color: #1d3f91; font: inherit; font-size: .9rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.tt-window-btn:hover { background: #eef4ff; border-color: #1d4ed8; }
+.tt-window-btn span { font-size: 1rem; }

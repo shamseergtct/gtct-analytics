@@ -18,6 +18,7 @@ function mapMod(row) {
     shopId: row.shop_id,
     name: row.name,
     isActive: Boolean(row.is_active),
+    icon: row.icon || "",
     sortOrder: Number(row.sort_order || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -30,6 +31,7 @@ function mapTgt(row) {
     shopId: row.shop_id,
     name: row.name,
     isActive: Boolean(row.is_active),
+    icon: row.icon || "",
     sortOrder: Number(row.sort_order || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -42,6 +44,7 @@ function mapStand(row) {
     shopId: row.shop_id,
     name: row.name,
     isActive: Boolean(row.is_active),
+    icon: row.icon || "",
     sortOrder: Number(row.sort_order || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -158,6 +161,16 @@ function enableNewKitchenOptionOnItems(kind, optionId) {
   }
 }
 
+/** One short emoji/icon, or "" to clear. Letters and long text are refused. */
+export function cleanKitchenIcon(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return "";
+  if (text.length > 16 || /[A-Za-z0-9<>"'&\u00C0-\u024F\u0370-\u06FF\u0900-\u0DFF\u3040-\u9FFF\uAC00-\uD7AF]/.test(text)) {
+    throw Object.assign(new Error("Icon must be one emoji"), { status: 400 });
+  }
+  return text;
+}
+
 function upsertNamed(table, idCol, prefix, shopId, input, { role } = {}) {
   if (role !== "admin") {
     throw Object.assign(new Error("Admin role required"), { status: 403 });
@@ -189,25 +202,35 @@ function upsertNamed(table, idCol, prefix, shopId, input, { role } = {}) {
       : existing
         ? Boolean(existing.is_active)
         : true;
+  // A new option goes to the end of the arranged list.
   const sortOrder =
     input.sortOrder != null
       ? Number(input.sortOrder)
       : existing
         ? Number(existing.sort_order || 0)
-        : 0;
+        : Number(
+            db.prepare(`SELECT COALESCE(MAX(sort_order), 0) AS m FROM ${table} WHERE shop_id = ?`).get(shopId)?.m || 0
+          ) + 1;
+
+  const icon =
+    input.icon !== undefined
+      ? cleanKitchenIcon(input.icon) || null
+      : existing
+        ? existing.icon || null
+        : null;
 
   const created = !existing;
   if (existing) {
     db.prepare(
-      `UPDATE ${table} SET name = ?, name_norm = ?, is_active = ?, sort_order = ?, updated_at = ?
+      `UPDATE ${table} SET name = ?, name_norm = ?, is_active = ?, sort_order = ?, icon = ?, updated_at = ?
        WHERE ${idCol} = ?`
-    ).run(name, nameNorm, isActive ? 1 : 0, sortOrder, ts, id);
+    ).run(name, nameNorm, isActive ? 1 : 0, sortOrder, icon, ts, id);
   } else {
     db.prepare(
       `INSERT INTO ${table} (
-         ${idCol}, shop_id, name, name_norm, is_active, sort_order, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, shopId, name, nameNorm, isActive ? 1 : 0, sortOrder, ts, ts);
+         ${idCol}, shop_id, name, name_norm, is_active, sort_order, icon, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, shopId, name, nameNorm, isActive ? 1 : 0, sortOrder, icon, ts, ts);
   }
   syncShopJson(shopId);
   return {
@@ -278,6 +301,51 @@ export function upsertStandalone(shopId, input, opts) {
   );
   if (created) enableNewKitchenOptionOnItems("standalone", row.standalone_id);
   return mapStand(row);
+}
+
+const ORDER_TABLES = {
+  modifiers: ["kitchen_modifiers", "modifier_id"],
+  targets: ["kitchen_targets", "target_id"],
+  standalone: ["kitchen_standalone", "standalone_id"],
+};
+
+/**
+ * Arrange a kitchen list (What change? / More of what? / Quick notes).
+ * ids = the wanted order; any option not listed keeps its order after them.
+ */
+export function reorderKitchenOptions(shopId, kind, ids, { role } = {}) {
+  if (role !== "admin") {
+    throw Object.assign(new Error("Admin role required"), { status: 403 });
+  }
+  const spec = ORDER_TABLES[kind];
+  if (!spec) throw Object.assign(new Error("Unknown list"), { status: 400 });
+  if (!Array.isArray(ids) || !ids.length || ids.length > 2000) {
+    throw Object.assign(new Error("ids must be a list"), { status: 400 });
+  }
+  const [table, idCol] = spec;
+  const db = getDb();
+  const current = db
+    .prepare(`SELECT ${idCol} AS id FROM ${table} WHERE shop_id = ? ORDER BY sort_order ASC, name ASC`)
+    .all(shopId)
+    .map((r) => r.id);
+  const known = new Set(current);
+  const wanted = [];
+  const seen = new Set();
+  for (const raw of ids) {
+    const id = String(raw || "");
+    if (!known.has(id)) throw Object.assign(new Error("Option not found in this list"), { status: 400 });
+    if (seen.has(id)) continue;
+    seen.add(id);
+    wanted.push(id);
+  }
+  const finalOrder = [...wanted, ...current.filter((id) => !seen.has(id))];
+  const ts = nowIso();
+  const upd = db.prepare(`UPDATE ${table} SET sort_order = ?, updated_at = ? WHERE ${idCol} = ? AND shop_id = ?`);
+  db.transaction(() => {
+    finalOrder.forEach((id, i) => upd.run(i + 1, ts, id, shopId));
+  })();
+  syncShopJson(shopId);
+  return finalOrder;
 }
 
 export function setOptionActive(table, idCol, id, isActive, { role } = {}) {

@@ -132,7 +132,11 @@ const state = {
   kitchenStep: 1,
   /** Order-level note (delivery note / general instruction), max 120 characters. */
   orderNote: "",
+  /** Customer picked from a call with no order type yet: Review & Send asks how they get it. */
+  typePending: false,
   shopStandalone: [],
+  /** Kitchen option icons by lower-case name: { mod, tgt, std } */
+  kitchenIcons: { mod: {}, tgt: {}, std: {} },
   priceBreakdownOpen: false,
   cartPriceBreakdownOpen: false,
   _customizeTrigger: null,
@@ -744,6 +748,7 @@ async function applyCallerToOrder(behavior, payload, cartMode = "current") {
   const call = payload?.call;
   const customer = payload?.customer;
   if (!call?.phone) return false;
+  if (behavior === "SELECT") return selectCallerOnOrder(payload, cartMode);
   const type = findOrderTypeByBehavior(behavior);
   if (!type) {
     setStatus(`No active ${behavior === "DELIVERY" ? "Delivery" : "Takeaway"} order type.`, false);
@@ -788,6 +793,44 @@ async function applyCallerToOrder(behavior, payload, cartMode = "current") {
   } else {
     setStatus(`Caller number on this order: ${number}`);
   }
+  return true;
+}
+
+/** Caller "Select": put the customer on the cart; the order type is asked at Review & Send. */
+function selectCallerOnOrder(payload, cartMode = "current") {
+  const call = payload.call;
+  const customer = payload.customer;
+  if (cartMode === "new" && cartHasItems()) {
+    holdCartAs(autoHoldLabel());
+    state.lastOrderId = null;
+    resetFulfillmentForNewOrder();
+  }
+  const number = call.international && call.e164 ? call.e164 : call.phone;
+  if (customer?.customerId) {
+    selectCustomer(customer, { preferAddressId: customer.matchedAddressId || "" });
+  } else {
+    const prev = state.fulfillment || {};
+    state.fulfillment = {
+      ...blankFulfillment(),
+      tableNumber: prev.tableNumber || "",
+      vehicleNumber: prev.vehicleNumber || "",
+      parkingLocation: prev.parkingLocation || "",
+      counterLabel: prev.counterLabel || "",
+      customerPhone: number,
+    };
+    state.addressBook = [];
+    normalizeFulfillmentCustomerFields();
+  }
+  if (!state.editingOrderId) state.typePending = true;
+  renderFulfillmentFields();
+  syncOrderTypeQuickButtons();
+  renderCart();
+  persistActiveCart();
+  setStatus(
+    customer?.customerId
+      ? `Caller: ${customer.name || "customer"} · ${number} — type is asked at send`
+      : `Caller number ${number} on this order — type is asked at send`
+  );
   return true;
 }
 
@@ -1443,6 +1486,7 @@ function captureCartSnapshot() {
     editingOrderId: state.editingOrderId || null,
     submissionId: state.submissionId || "",
     orderType: $("order-type")?.value || "",
+    typePending: Boolean(state.typePending),
     fulfillment: { ...state.fulfillment },
     orderNote: state.orderNote || "",
     cartDiscount: state.cartDiscount ? { ...state.cartDiscount } : null,
@@ -1465,6 +1509,7 @@ function captureCartSnapshot() {
 function applyCartSnapshot(snapshot) {
   if (!snapshot) return false;
   state.orderNote = String(snapshot.orderNote || "");
+  state.typePending = Boolean(snapshot.typePending);
   state.cartDiscount = snapshot.cartDiscount?.type ? { ...snapshot.cartDiscount } : null;
   state.editHadDiscount = Boolean(snapshot.editHadDiscount);
   state.cart = (Array.isArray(snapshot.cart) ? snapshot.cart : []).map(
@@ -1587,6 +1632,7 @@ function confirmLeaveCart(actionLabel = "continue") {
 function emptyCart({ status = "", clearPersisted = true } = {}) {
   state.cart = [];
   state.orderNote = "";
+  state.typePending = false;
   state.cartDiscount = null;
   state.editHadDiscount = false;
   state.editingOrderId = null;
@@ -1947,7 +1993,7 @@ function cartLineKitchenHtml(line) {
   }
   if (extras.length) {
     parts.push(
-      `<span class="cart-line-note-label">Extras:</span> ${escapeHtml(extras.join(" · "))}`
+      `<span class="cart-line-note-label">Add-ons:</span> ${escapeHtml(extras.join(" · "))}`
     );
   }
   if (note) {
@@ -4001,9 +4047,10 @@ function renderTaxSummaryHtml(tax, { compact = false, itemCount = null, showEsti
              <div><span class="muted">Non-taxable</span> <strong>${formatPrice(tax.nontaxableGoodsCents)}</strong></div>`
           : ""
       }
-      <div><span class="muted">Included ${escapeHtml(tax.taxName)} (${rate}%)</span> <strong>${formatPrice(shownTaxCents)}</strong></div>
       ${deliveryRow}
       <div class="tax-row-final"><span class="muted">Customer total</span> <strong>${formatPrice(payable)}</strong></div>
+      <div class="tax-row-vat"><span class="muted">Net (excl. ${escapeHtml(tax.taxName)})</span> <strong>${formatPrice(payable - shownTaxCents)}</strong></div>
+      <div class="tax-row-vat"><span class="muted">Included ${escapeHtml(tax.taxName)} (${rate}%)</span> <strong>${formatPrice(shownTaxCents)}</strong></div>
     </div>`;
   }
   return `${est}<div class="tax-breakdown${compact ? " compact" : ""}">
@@ -4019,8 +4066,8 @@ function renderTaxSummaryHtml(tax, { compact = false, itemCount = null, showEsti
         ? `<div><span class="muted">Non-taxable</span> <strong>${formatPrice(tax.nontaxableGoodsCents)}</strong></div>`
         : ""
     }
-    <div><span class="muted">${escapeHtml(tax.taxName)} (${rate}%)</span> <strong>${formatPrice(shownTaxCents)}</strong></div>
     ${deliveryRow}
+    <div><span class="muted">${escapeHtml(tax.taxName)} (${rate}%)</span> <strong>${formatPrice(shownTaxCents)}</strong></div>
     <div class="tax-row-final"><span class="muted">Customer total</span> <strong>${formatPrice(payable)}</strong></div>
   </div>`;
 }
@@ -4166,12 +4213,15 @@ function renderCart() {
       ? `Order ${activeSplitNo} is empty - tap a menu item to add`
       : `Items (${totals.count})`;
   }
+  const viewAll = $("cart-view-all");
+  if (viewAll) viewAll.hidden = !state.cart.length;
   renderSplitBar();
   if (!state.cart.length) {
     host.innerHTML = `<p class="empty">Cart is empty. Tap a menu item to add it.</p>`;
     state.cartFocusLineId = null;
     state.cartFollowLatest = false;
     syncReviewWithCart();
+    paintAllItems();
     return;
   }
   const groups = splitInUse() ? splitIds() : [null];
@@ -4319,6 +4369,7 @@ function renderCart() {
   persistActiveCart();
   updateHeldCartUi();
   syncReviewWithCart();
+  paintAllItems();
 }
 
 function openInstructions(lineId) {
@@ -4849,7 +4900,7 @@ function syncCustomizeTabCounts() {
   const tabNotes = $("tab-notes");
   const tabExtras = $("tab-extras");
   if (tabNotes) tabNotes.textContent = notes ? `Kitchen notes · ${notes}` : "Kitchen notes";
-  if (tabExtras) tabExtras.textContent = extras ? `Extras · ${extras}` : "Extras";
+  if (tabExtras) tabExtras.textContent = extras ? `Add-ons · ${extras}` : "Add-ons";
 }
 
 function renderAddonPicker() {
@@ -5165,6 +5216,12 @@ function currentLineStandalone() {
   return shop.length ? shop : fromItem;
 }
 
+/** Icon span for a kitchen option ("" when the shop gave it no icon). */
+function kitchenIconHtml(kind, name) {
+  const icon = state.kitchenIcons?.[kind]?.[String(name || "").trim().toLowerCase()];
+  return icon ? `<span class="k-icon" aria-hidden="true">${escapeHtml(icon)}</span>` : "";
+}
+
 function renderInstrChips() {
   const { modifiers, targets } = currentLineOptions();
   const modHost = $("mod-chips");
@@ -5186,7 +5243,7 @@ function renderInstrChips() {
     btn.type = "button";
     const on = String(m).toLowerCase() === current;
     btn.className = `cz2-mod tone-${modTone(m)}${on ? " is-on" : ""}`;
-    btn.textContent = m;
+    btn.innerHTML = `${kitchenIconHtml("mod", m)}<span>${escapeHtml(m)}</span>`;
     btn.setAttribute("aria-pressed", on ? "true" : "false");
     btn.addEventListener("click", () => {
       if (on) return;
@@ -5232,8 +5289,8 @@ function renderInstrChips() {
     );
     btn.className = `chip kitchen-choice${already ? " is-selected" : ""}`;
     btn.innerHTML = already
-      ? `<span class="kitchen-choice-check" aria-hidden="true">✓</span><span>${escapeHtml(s)}</span>`
-      : escapeHtml(s);
+      ? `<span class="kitchen-choice-check" aria-hidden="true">✓</span>${kitchenIconHtml("std", s)}<span>${escapeHtml(s)}</span>`
+      : `${kitchenIconHtml("std", s)}<span>${escapeHtml(s)}</span>`;
     btn.setAttribute("aria-pressed", already ? "true" : "false");
     btn.addEventListener("click", () => {
       if (already) removeStandaloneInstruction(s);
@@ -5247,7 +5304,7 @@ function renderInstrChips() {
     return;
   }
 
-  // 2 · …of what? — compact A–Z tiles with a tick box; the find box filters or adds new.
+  // 2 · …of what? — tiles in the shop's order with a tick box; the find box filters or adds new.
   const selected = new Set(
     (state.selectedTargets || []).map((x) => String(x).trim().toLowerCase())
   );
@@ -5259,7 +5316,7 @@ function renderInstrChips() {
     seen.add(key);
     list.push(String(t).trim());
   }
-  list.sort((x, y) => x.localeCompare(y, undefined, { sensitivity: "base" }));
+  // Shop's own order (Menu Setup → Kitchen Instructions); new ones typed here come after.
   const tone = modTone(state.selectedMod);
   const query = String($("target-find")?.value || "").trim();
   const q = query.toLowerCase();
@@ -5279,7 +5336,7 @@ function renderInstrChips() {
     btn.type = "button";
     btn.className = `cz2-target tone-${tone}${on ? " is-on" : ""}`;
     btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.innerHTML = `<span class="cz2-check" aria-hidden="true">${on ? "✓" : ""}</span><span class="cz2-target-name">${escapeHtml(t)}</span>`;
+    btn.innerHTML = `<span class="cz2-check" aria-hidden="true">${on ? "✓" : ""}</span>${kitchenIconHtml("tgt", t)}<span class="cz2-target-name">${escapeHtml(t)}</span>`;
     btn.addEventListener("click", () => {
       const next = [...(state.selectedTargets || [])];
       const idx = next.findIndex((x) => String(x).trim().toLowerCase() === key);
@@ -5576,10 +5633,57 @@ function syncOrderTypeQuickButtons() {
   const selectedId = $("order-type")?.value || "";
   const host = $("order-type-quick");
   if (!host) return;
+  const pending = Boolean(state.typePending) && !state.editingOrderId;
   host.querySelectorAll("button[data-order-type-id]").forEach((button) => {
-    const selected = button.dataset.orderTypeId === selectedId;
+    const selected = !pending && button.dataset.orderTypeId === selectedId;
     button.classList.toggle("is-selected", selected);
     button.setAttribute("aria-pressed", String(selected));
+  });
+  host.classList?.toggle("is-type-pending", pending);
+  let note = host.parentElement?.querySelector(".order-type-pending-note");
+  if (pending && !note && host.parentElement) {
+    note = document.createElement("p");
+    note.className = "order-type-pending-note";
+    note.textContent = "Type: choose at send — or tap one now";
+    host.insertAdjacentElement("afterend", note);
+  }
+  if (note) note.hidden = !pending;
+}
+
+const TYPE_ICONS = { DELIVERY: "🛵", TAKEAWAY: "🥡", TABLE: "🍽", COUNTER: "🏪", CAR_HOP: "🚗" };
+
+/** "How will the customer get this order?" — one tap per active order type. Resolves the type or null. */
+function askOrderType() {
+  return new Promise((resolve) => {
+    let dlg = $("type-choose-dialog");
+    if (!dlg) {
+      dlg = document.createElement("dialog");
+      dlg.id = "type-choose-dialog";
+      dlg.className = "type-choose-dialog";
+      document.body.appendChild(dlg);
+    }
+    const types = (state.orderTypes || []).filter((t) => t.isActive !== false);
+    const who = state.fulfillment?.customerName || state.fulfillment?.customerPhone || "";
+    dlg.innerHTML = `<form method="dialog" class="type-choose-box">
+        <h3>How will the customer get this order?</h3>
+        ${who ? `<p class="muted">${escapeHtml(who)}</p>` : ""}
+        <div class="type-choose-grid">${types
+          .map((t) => `<button type="button" class="type-choose-btn" data-type-id="${escapeHtml(t.orderTypeId)}">
+            <span class="type-choose-icon" aria-hidden="true">${TYPE_ICONS[String(t.behavior || "").toUpperCase()] || "🧾"}</span>
+            <span>${escapeHtml(t.name || t.code || "Order type")}</span></button>`)
+          .join("")}</div>
+        <div class="type-choose-foot"><button type="submit" class="btn ghost" value="cancel">Cancel</button></div>
+      </form>`;
+    let picked = null;
+    dlg.querySelectorAll("[data-type-id]").forEach((b) =>
+      b.addEventListener("click", () => {
+        picked = types.find((t) => t.orderTypeId === b.dataset.typeId) || null;
+        dlg.close();
+      })
+    );
+    dlg.addEventListener("close", () => resolve(picked), { once: true });
+    dlg.showModal();
+    dlg.querySelector(".type-choose-btn")?.focus();
   });
 }
 
@@ -5596,7 +5700,15 @@ function renderOrderTypeQuickButtons() {
     button.textContent = type.name || type.code || "Order type";
     button.setAttribute("aria-pressed", "false");
     button.addEventListener("click", () => {
-      if (select.value === type.orderTypeId) return;
+      if (select.value === type.orderTypeId) {
+        if (state.typePending) {
+          state.typePending = false;
+          syncOrderTypeQuickButtons();
+          persistActiveCart();
+        }
+        return;
+      }
+      state.typePending = false;
       select.value = type.orderTypeId;
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
@@ -7538,6 +7650,12 @@ async function openDeliveryCustomerGate() {
   const search = $("picker-cust-search");
   if (search) {
     search.setAttribute("inputmode", "tel");
+    // Caller number already on the order (Select from a call): search it straight away.
+    const phone = String(f.customerPhone || "").trim();
+    if (phone && !selectedCustomerId(f) && !search.value) {
+      search.value = phone;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    }
     search.focus();
   }
 }
@@ -7573,6 +7691,7 @@ function validateFulfillmentForSend() {
 
 function resetFulfillmentForNewOrder() {
   state.fulfillment = blankFulfillment();
+  state.typePending = false;
   renderFulfillmentFields();
 }
 
@@ -7719,6 +7838,8 @@ function paintReview() {
         .join("")
     : `<div class="review-lines">${reviewLinesHtml(state.cart)}</div>`;
   $("review-body").innerHTML = `
+    <div class="rv-items-head"><strong>Items · ${totals.count}</strong>
+      <button type="button" class="rv-view-all" data-act="all-items">⤢ View all</button></div>
     ${linesHtml}
     ${renderTaxSummaryHtml(cartTaxEstimate(), {
       compact: true,
@@ -7741,20 +7862,28 @@ function paintReview() {
 /** Quick order notes (tap to add / remove) — joined into the one order note. */
 const ORDER_NOTE_CHIPS = ["Call on arrival", "Don't ring bell", "Pack separately", "Extra napkins", "No cutlery"];
 
+const ORDER_NOTE_MAX = 300;
+
+/** Note lines (Enter = new line); older notes joined chips with " · ". */
 function orderNoteParts(note) {
   return String(note || "")
-    .split(" · ")
+    .split(/\n| · /)
     .map((x) => x.trim())
     .filter(Boolean);
 }
 
 function paintReviewNote() {
+  // Compact Review: the note stays one line ("📝 Add order note") until tapped or written.
+  const wrap = $("review-note-wrap");
+  const open = Boolean(state.reviewNoteOpen || String(state.orderNote || "").trim());
+  if (wrap) wrap.classList.toggle("is-collapsed", !open);
   const input = $("review-note-input");
   const host = $("review-note-chips");
   const note = String(state.orderNote || "");
   if (input && document.activeElement !== input) input.value = note;
   const count = $("review-note-count");
-  if (count) count.textContent = `${note.length} / 120`;
+  if (count) count.textContent = `${note.length} / ${ORDER_NOTE_MAX}`;
+  if (input) fitNoteBox(input);
   if (!host) return;
   const parts = orderNoteParts(note).map((p) => p.toLowerCase());
   host.innerHTML = ORDER_NOTE_CHIPS.map((c) => {
@@ -7763,19 +7892,138 @@ function paintReviewNote() {
   }).join("");
 }
 
+/** Grow the note box with its text (3 lines min, then it scrolls). */
+function fitNoteBox(el) {
+  el.style.height = "auto";
+  el.style.height = `${Math.min(Math.max(el.scrollHeight + 2, 76), 180)}px`;
+}
+
 function toggleOrderNoteChip(text) {
   const parts = orderNoteParts(state.orderNote);
   const idx = parts.findIndex((p) => p.toLowerCase() === text.toLowerCase());
   if (idx >= 0) parts.splice(idx, 1);
   else parts.push(text);
-  const next = parts.join(" · ");
-  if (next.length > 120) {
-    setStatus("Order note is limited to 120 characters.", false);
+  // Each quick note on its own line.
+  const next = parts.join("\n");
+  if (next.length > ORDER_NOTE_MAX) {
+    setStatus(`Order note is limited to ${ORDER_NOTE_MAX} characters.`, false);
     return;
   }
   state.orderNote = next;
   persistActiveCart();
   paintReviewNote();
+}
+
+/* ---------- All items: full-screen list to check and edit a long cart ---------- */
+function allItemsLineDetails(line) {
+  const parts = [];
+  const kitchen = (line.instructions || []).filter(Boolean);
+  if (kitchen.length) parts.push(`<span class="ai-kitchen">📝 ${escapeHtml(kitchen.join(" · "))}</span>`);
+  const addons = (line.addons || []).filter((a) => a && a.name);
+  if (addons.length) {
+    parts.push(`<span class="ai-addons">➕ ${addons
+      .map((a) => escapeHtml(`${a.name}${Number(a.quantity || 1) > 1 ? ` ×${a.quantity}` : ""}`))
+      .join(" · ")}</span>`);
+  }
+  if (String(line.orderNote || "").trim()) parts.push(`<span class="ai-note">💬 ${escapeHtml(line.orderNote)}</span>`);
+  return parts.length ? `<div class="ai-details">${parts.join("")}</div>` : "";
+}
+
+function allItemsRowHtml(line) {
+  const qty = Number(line.quantity || 0);
+  const name = line.variantName ? `${line.name} — ${line.variantName}` : line.name;
+  return `<div class="ai-row" data-line-id="${escapeHtml(line.lineId)}">
+      <div class="ai-main">
+        <div class="ai-name">${escapeHtml(name)}</div>
+        ${allItemsLineDetails(line)}
+      </div>
+      <div class="ai-qty" role="group" aria-label="Quantity">
+        <button type="button" data-ai="dec" aria-label="One less" ${qty <= 1 ? "disabled" : ""}>−</button>
+        <span class="ai-qty-n">${qty}</span>
+        <button type="button" data-ai="inc" aria-label="One more">+</button>
+      </div>
+      <div class="ai-amount">${escapeHtml(formatPrice(lineUnitCents(line) * qty))}</div>
+      <div class="ai-actions">
+        <button type="button" class="ai-edit" data-ai="edit">✏️ Edit</button>
+        <button type="button" class="ai-remove" data-ai="remove" aria-label="Remove ${escapeHtml(name)}">🗑</button>
+      </div>
+    </div>`;
+}
+
+function paintAllItems() {
+  const dlg = $("all-items-dialog");
+  if (!dlg?.open) return;
+  if (!state.cart.length) {
+    dlg.close();
+    return;
+  }
+  const totals = cartTotals();
+  const groups = [];
+  if (splitInUse()) {
+    for (const n of splitIds()) {
+      const lines = linesForSplit(n);
+      if (lines.length) groups.push([`Order ${n}`, linesForBill(lines)]);
+    }
+  } else {
+    let current = null;
+    for (const line of linesForBill(state.cart)) {
+      const cat = menuMetaForLine(line).category || "Other";
+      if (!current || current[0] !== cat) { current = [cat, []]; groups.push(current); }
+      current[1].push(line);
+    }
+  }
+  dlg.querySelector(".ai-title").textContent = `All items · ${totals.count}`;
+  dlg.querySelector(".ai-total").textContent = `Total ${formatPrice(totals.cents)}`;
+  dlg.querySelector(".ai-list").innerHTML = groups
+    .map(([label, lines]) => `<section class="ai-group"><h4>${escapeHtml(label)}</h4>${lines.map(allItemsRowHtml).join("")}</section>`)
+    .join("");
+}
+
+function openAllItems() {
+  if (!state.cart.length) return;
+  let dlg = $("all-items-dialog");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "all-items-dialog";
+    dlg.className = "all-items-dialog";
+    dlg.innerHTML = `<div class="ai-box">
+        <header class="ai-head">
+          <strong class="ai-title">All items</strong>
+          <span class="ai-total"></span>
+          <button type="button" class="btn primary ai-done" data-ai="done">Done</button>
+        </header>
+        <div class="ai-list"></div>
+      </div>`;
+    document.body.appendChild(dlg);
+    dlg.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ai]");
+      if (!btn) return;
+      const act = btn.dataset.ai;
+      if (act === "done") { dlg.close(); return; }
+      const lineId = btn.closest("[data-line-id]")?.dataset.lineId;
+      const line = state.cart.find((l) => l.lineId === lineId);
+      if (!line) return;
+      if (act === "dec") {
+        if (Number(line.quantity || 0) <= 1) return;
+        line.quantity -= 1;
+      } else if (act === "inc") {
+        line.quantity += 1;
+      } else if (act === "remove") {
+        if (!window.confirm(`Remove ${line.name} from the order?`)) return;
+        removeCartLineWithUndo(line);
+        return; // renderCart repaints this list
+      } else if (act === "edit") {
+        editReviewLine(lineId, btn);
+        return;
+      }
+      renderCart();
+      renderMenu();
+      persistActiveCart();
+    });
+  }
+  if (!dlg.open) dlg.showModal();
+  paintAllItems();
+  dlg.querySelector(".ai-done")?.focus();
 }
 
 function syncReviewWithCart() {
@@ -7900,6 +8148,18 @@ async function openReview(opts = {}) {
     setStatus("Add at least one item before sending.", false);
     return;
   }
+  // Customer from a call, type not chosen yet: ask now (Delivery → address comes next).
+  if (state.typePending && !state.editingOrderId) {
+    const type = await askOrderType();
+    if (!type) return;
+    state.typePending = false;
+    const select = $("order-type");
+    if (select) {
+      select.value = type.orderTypeId;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    syncOrderTypeQuickButtons();
+  }
   readFulfillmentInputs();
   normalizeFulfillmentCustomerFields();
   // If the customer already has a default/saved address, apply it instead of prompting again.
@@ -7946,6 +8206,7 @@ async function openReview(opts = {}) {
     await sendTestOrder();
     return;
   }
+  if (!$("review-dialog")?.open) state.reviewNoteOpen = false;
   paintReview();
   syncOrderPrintChoice();
   const dialog = $("review-dialog");
@@ -8013,7 +8274,7 @@ async function sendTestOrder() {
     // Edited order: save first, then ask "Print now?" (kitchen changes / bill).
     ...(state.editingOrderId && !state.quickSale && printSettings().askBeforePrint !== false ? { deferPrint: true } : {}),
     fulfillment: fulfillmentPayload(),
-    orderNote: String(state.orderNote || "").trim().slice(0, 120),
+    orderNote: String(state.orderNote || "").trim().slice(0, ORDER_NOTE_MAX),
     // Discount: sent when set; null removes one the order had; left out otherwise.
     ...(state.cartDiscount
       ? { discount: { ...state.cartDiscount } }
@@ -8700,6 +8961,15 @@ async function bootstrapData() {
   state.menu = menuRes.json.menuItems || [];
   state.categories = catRes.ok ? catRes.json.categories || [] : [];
   state.subcategories = catRes.ok ? catRes.json.subcategories || [] : [];
+  if (kitchenRes.ok) {
+    const lib = kitchenRes.json?.library || {};
+    const iconMap = (rows) => {
+      const out = {};
+      for (const r of rows || []) if (r?.icon && r?.name) out[String(r.name).trim().toLowerCase()] = r.icon;
+      return out;
+    };
+    state.kitchenIcons = { mod: iconMap(lib.modifiers), tgt: iconMap(lib.targets), std: iconMap(lib.standalone) };
+  }
   state.shopStandalone = kitchenRes.ok
     ? (kitchenRes.json?.library?.standalone || [])
         .filter((s) => s.isActive !== false)
@@ -10488,6 +10758,12 @@ function bindUi() {
     if (wasEditing) void ensureDraftIdentity({ fresh: true });
   });
   $("cart-undo-btn")?.addEventListener("click", () => undoCartRemove());
+  $("cart-view-all")?.addEventListener("click", () => openAllItems());
+  $("review-note-toggle")?.addEventListener("click", () => {
+    state.reviewNoteOpen = true;
+    paintReviewNote();
+    $("review-note-input")?.focus();
+  });
   $("cart-lines")?.addEventListener("scroll", onCartLinesScroll, {
     passive: true,
   });
@@ -10495,6 +10771,10 @@ function bindUi() {
   reviewBtn?.addEventListener("click", openReview);
   $("review-cancel").addEventListener("click", () => $("review-dialog").close());
   $("review-body")?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-act='all-items']")) {
+      openAllItems();
+      return;
+    }
     const btn = e.target.closest("[data-act='edit']");
     if (!btn || !$("review-body").contains(btn)) return;
     const lineId = btn.closest("[data-line-id]")?.dataset.lineId;
@@ -10575,7 +10855,7 @@ function bindUi() {
     if (chip) toggleOrderNoteChip(chip.dataset.noteChip);
   });
   $("review-note-input")?.addEventListener("input", (e) => {
-    state.orderNote = String(e.target.value || "").slice(0, 120);
+    state.orderNote = String(e.target.value || "").slice(0, ORDER_NOTE_MAX);
     persistActiveCart();
     paintReviewNote();
   });

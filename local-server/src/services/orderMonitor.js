@@ -55,9 +55,10 @@ function boardLane(order) {
   if (HANDOFF_BEHAVIORS.has(type)) return dispatch.ready ? 'done' : 'pending';
   const prep = order.preparation?.stage || 'NEW';
   // Done when nothing is left to pay: paid, on credit, or paid in parts with credit / advance.
-  if (prep === 'FINISHED' && (String(order.paymentStatus || '').toUpperCase() === 'PAID' ||
-    (order.hasAllocations && Number(order.unallocatedCents ?? 1) <= 0))) return 'done';
-  if (prep === 'FINISHED') return 'ready';
+  const nothingDue = String(order.paymentStatus || '').toUpperCase() === 'PAID' ||
+    (order.hasAllocations && Number(order.unallocatedCents ?? 1) <= 0);
+  // Dine in marked Served: Done once paid, otherwise Ready (served · unpaid).
+  if (dispatch.ready || prep === 'FINISHED') return nothingDue ? 'done' : 'ready';
   return 'pending';
 }
 
@@ -186,8 +187,9 @@ export function markOrderReadyForDelivery(shopId, orderId, expectedRevision, act
     if (order.status !== 'OPEN') fail(409, 'Order is no longer open.', 'ORDER_NOT_OPEN');
     const behavior = order.fulfillment_behavior;
     const isHandoff = ['TAKEAWAY', 'COUNTER', 'CAR_HOP'].includes(behavior);
-    if (behavior !== 'DELIVERY' && !isHandoff) {
-      fail(400, 'Ready / collected applies only to delivery or pickup orders.', 'NOT_DISPATCHABLE');
+    const isService = behavior === 'TABLE';
+    if (behavior !== 'DELIVERY' && !isHandoff && !isService) {
+      fail(400, 'Ready / collected / served applies only to delivery, pickup or dine-in orders.', 'NOT_DISPATCHABLE');
     }
     const monitor = readOrderOperationalState(db, shopId, order);
     if (monitor.dispatch.revision !== expectedRevision) {
@@ -196,7 +198,7 @@ export function markOrderReadyForDelivery(shopId, orderId, expectedRevision, act
     if (REQUIRE_PREP_FINISHED_FOR_DISPATCH && !monitor.preparation.allFinished) {
       fail(409, 'All preparation stations must finish before packing confirmation.', 'KITCHEN_NOT_FINISHED');
     }
-    const nextStatus = isHandoff ? 'COLLECTED' : 'READY_FOR_DELIVERY';
+    const nextStatus = isHandoff ? 'COLLECTED' : isService ? 'SERVED' : 'READY_FOR_DELIVERY';
     if (monitor.dispatch.ready) {
       return { orderId, status: nextStatus, alreadyReady: true };
     }
@@ -214,7 +216,7 @@ export function markOrderReadyForDelivery(shopId, orderId, expectedRevision, act
     recordAudit({
       actorRole: actor.role,
       actorUserId: actor.userId,
-      action: isHandoff ? 'order.dispatch.collected' : 'order.dispatch.ready',
+      action: isHandoff ? 'order.dispatch.collected' : isService ? 'order.dispatch.served' : 'order.dispatch.ready',
       entityType: 'order_dispatch_readiness',
       entityId: order.order_id,
       detail: { shopId, orderId: order.order_id, from: monitor.dispatch.status, to: nextStatus,
@@ -243,8 +245,9 @@ export function unmarkOrderReadyForDelivery(shopId, orderId, expectedRevision, a
     if (order.status !== 'OPEN') fail(409, 'Order is no longer open.', 'ORDER_NOT_OPEN');
     const behavior = order.fulfillment_behavior;
     const isHandoff = ['TAKEAWAY', 'COUNTER', 'CAR_HOP'].includes(behavior);
-    if (behavior !== 'DELIVERY' && !isHandoff) {
-      fail(400, 'Ready / collected applies only to delivery or pickup orders.', 'NOT_DISPATCHABLE');
+    const isService = behavior === 'TABLE';
+    if (behavior !== 'DELIVERY' && !isHandoff && !isService) {
+      fail(400, 'Ready / collected / served applies only to delivery, pickup or dine-in orders.', 'NOT_DISPATCHABLE');
     }
     const monitor = readOrderOperationalState(db, shopId, order);
     if (monitor.dispatch.revision !== expectedRevision) {
@@ -306,17 +309,17 @@ export function unmarkOrderReadyForDelivery(shopId, orderId, expectedRevision, a
         );
       }
     }
-    const revertTo = isHandoff ? 'AWAITING_COLLECTION' : 'AWAITING_PACKING_CONFIRMATION';
+    const revertTo = isHandoff ? 'AWAITING_COLLECTION' : isService ? 'AWAITING_SERVICE' : 'AWAITING_PACKING_CONFIRMATION';
     recordAudit({
       actorRole: actor.role,
       actorUserId: actor.userId,
-      action: isHandoff ? 'order.dispatch.uncollected' : 'order.dispatch.unready',
+      action: isHandoff ? 'order.dispatch.uncollected' : isService ? 'order.dispatch.unserved' : 'order.dispatch.unready',
       entityType: 'order_dispatch_readiness',
       entityId: order.order_id,
       detail: {
         shopId,
         orderId: order.order_id,
-        from: isHandoff ? 'COLLECTED' : 'READY_FOR_DELIVERY',
+        from: isHandoff ? 'COLLECTED' : isService ? 'SERVED' : 'READY_FOR_DELIVERY',
         to: revertTo,
         fulfillmentBehavior: behavior,
         releasedRider,

@@ -623,7 +623,8 @@ function buildCashierPayload(ctx) {
       order.taxable_goods_cents ?? order.goods_cents ?? order.total_cents ?? 0
     ),
     nontaxableGoodsCents: Number(order.nontaxable_goods_cents || 0),
-    netCents: Number(order.net_cents ?? order.total_cents ?? 0),
+    // Net + VAT = Total (a taxable delivery charge's net part included), older bills too.
+    netCents: Number(order.total_cents || 0) - Number(order.tax_cents || 0),
     taxCents: Number(order.tax_cents || 0),
     ...discountFields(order),
     // Running bill number for the barcode (works whatever prefix / suffix is set).

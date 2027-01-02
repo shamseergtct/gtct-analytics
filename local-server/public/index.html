@@ -14,7 +14,7 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
-    <link rel="stylesheet" href="/styles.css?v=bl4" />
+    <link rel="stylesheet" href="/styles.css?v=bl7" />
     <link rel="stylesheet" href="/riderAssign.css?v=2" />
     <meta http-equiv="Cache-Control" content="no-cache" />
     <link rel="stylesheet" href="/delivery-navigation.css" />
@@ -216,6 +216,7 @@
               <div class="cart-items-region">
                 <div class="cart-items-head">
                   <strong id="cart-items-label" class="cart-items-label">Items (0)</strong>
+                  <button type="button" id="cart-view-all" class="cart-view-all" hidden title="See all items full screen">⤢ View all</button>
                   <div id="split-bar" class="split-bar" hidden></div>
                 </div>
                 <div id="cart-lines" class="cart-lines"></div>
@@ -667,7 +668,7 @@
               Kitchen notes
             </button>
             <button type="button" class="customize-tab" role="tab" aria-selected="false" data-tab="extras" id="tab-extras">
-              Extras
+              Add-ons
             </button>
           </nav>
 
@@ -702,7 +703,7 @@
           </section>
 
           <section id="panel-extras" class="customize-panel" role="tabpanel" aria-labelledby="tab-extras" hidden>
-            <input id="addon-find" class="cz2-find" type="search" autocomplete="off" placeholder="Find an extra…" aria-label="Find an extra" hidden />
+            <input id="addon-find" class="cz2-find" type="search" autocomplete="off" placeholder="Find an add-on…" aria-label="Find an add-on" hidden />
             <div id="addon-pick-list" class="addon-pick-list cz2-extras"></div>
             <p id="addon-price-hint" class="muted" style="margin-top:0.5rem;font-size:0.8rem" hidden></p>
             <p id="addon-price-error" class="error" hidden></p>
@@ -779,10 +780,11 @@
         </header>
         <div id="review-body" class="review-body"></div>
         <section id="review-note-wrap" class="rv2-note" aria-labelledby="review-note-label">
+          <button type="button" id="review-note-toggle" class="rv2-note-toggle">📝 Add order note <span>· for kitchen, cashier and rider</span></button>
           <p id="review-note-label" class="rv2-note-label">Order note <span>· for kitchen, cashier and rider</span></p>
           <div id="review-note-chips" class="rv2-note-chips" role="group" aria-label="Quick order notes"></div>
-          <input id="review-note-input" type="text" maxlength="120" autocomplete="off" placeholder="Delivery note or instruction for this order" aria-label="Order note" />
-          <p id="review-note-count" class="rv2-note-count">0 / 120</p>
+          <textarea id="review-note-input" rows="3" maxlength="300" autocomplete="off" spellcheck="false" placeholder="Delivery note or instruction for this order (Enter = new line)" aria-label="Order note"></textarea>
+          <p id="review-note-count" class="rv2-note-count">0 / 300</p>
         </section>
         <div id="review-print-wrap" class="review-print-choices rv2-print">
           <label class="check-row review-print-choice rv2-switch">
@@ -970,7 +972,7 @@
     <script defer src="/delivery-navigation.js"></script>
     <script defer src="/caller-bar.js?v=7"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/app.js?v=sb4"></script>
+    <script type="module" src="/app.js?v=sb8"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
       <script defer src="/top-tools.js?v=fm7"></script>
       <script src="/rememberLogin.js?v=1" defer></script>

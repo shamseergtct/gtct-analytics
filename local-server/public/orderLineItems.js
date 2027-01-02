@@ -145,7 +145,7 @@ export function renderOrderLineItemHtml(line, opts) {
   const note = String(line.orderNote || line.note || "").trim();
 
   const extrasRow = extras
-    ? `<div class="oli-row oli-row-extras"><span class="oli-label">Extras:</span><div class="oli-chips">${extras}</div></div>`
+    ? `<div class="oli-row oli-row-extras"><span class="oli-label">Add-ons:</span><div class="oli-chips">${extras}</div></div>`
     : "";
   const kitchenRow = kitchen
     ? `<div class="oli-row oli-row-kitchen"><span class="oli-label">Kitchen:</span><div class="oli-chips">${kitchen}</div></div>`

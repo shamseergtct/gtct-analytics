@@ -54,6 +54,7 @@ export function renderMj330Raster(rawText) {
   let previousWasToken = false;
   // Lines under "DELIVERY ADDRESS" (until the next ---- line) print bold and tall.
   let inAddress = false;
+  // "!!! DELIVERY NOTE !!!" heading prints large + bold; the note lines under it stay normal size.
   for (const [index, rawSource] of text.replace(/\r\n/g, '\n').split('\n').entries()) {
     // "Bill# 000407": barcode first, then "Bill 000407" centred under it.
     const billBar = /^Bill#(c?) (\d{1,12})$/.exec(rawSource.trim());
@@ -89,8 +90,9 @@ export function renderMj330Raster(rawText) {
     const total = /^(TOTAL|Customer total)\s{2,}(.+)$/.exec(source);
     const largeTotal = total && total[1].length + total[2].length < 32;
     const orderTotal = orderTypeStart < 0 && /^(Order \d+)\s{2,}(.+)$/.exec(source);
+    const noteBanner = /^!!! (DELIVERY|ORDER) NOTE !!!$/.test(trimmed);
     const prominent =
-      heading || reference || tokenBanner || orderTypeNearToken || largeTotal || Boolean(orderTotal);
+      heading || reference || tokenBanner || orderTypeNearToken || largeTotal || Boolean(orderTotal) || noteBanner;
     previousWasToken = tokenBanner;
     const line = orderTotal
       ? orderTotal[1] + orderTotal[2].padStart(Math.max(32 - orderTotal[1].length, orderTotal[2].length + 1))

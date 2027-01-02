@@ -111,8 +111,30 @@ function appendServiceLines(lines, payload) {
 }
 
 /** Order note, wrapped to the paper width: "NOTE: LEAVE AT RECEPTION…". */
+/** One-line form of a multi-line note (kitchen ticket / station slip): "A / B". */
+function flatNote(value) {
+  return String(value || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(" / ");
+}
+
+/**
+ * Bill only: the order note in its own block for the rider.
+ *   ================================
+ *   !!! DELIVERY NOTE !!!      ← large + bold on the MJ330
+ *   Call on arrival            ← normal receipt font and size, as typed
+ *   ================================
+ */
+function appendNoteAlert(lines, payload, width) {
+  const rows = String(payload.orderNote || "").split(/\r?\n/).map((l) => l.trim().replace(/\s+/g, " ")).filter(Boolean);
+  if (!rows.length) return;
+  const delivery = String(payload.fulfillmentBehavior || payload.orderType || "").toUpperCase() === "DELIVERY";
+  lines.push(line("=", width));
+  lines.push(center(delivery ? "!!! DELIVERY NOTE !!!" : "!!! ORDER NOTE !!!", width));
+  for (const row of rows) for (const part of wrapWords(row, width)) lines.push(part);
+  lines.push(line("=", width));
+}
+
 function appendOrderNote(lines, payload, width, { upper = false, label = "NOTE: " } = {}) {
-  let text = String(payload.orderNote || "").trim().replace(/\s+/g, " ");
+  let text = flatNote(payload.orderNote).replace(/\s+/g, " ");
   if (!text) return;
   if (upper) text = text.toUpperCase();
   text = label + text;
@@ -201,7 +223,7 @@ function renderStationSlip(payload, width) {
     payload.customerName,
     payload.customerPhone,
     payload.addressNote,
-    payload.orderNote ? `NOTE: ${String(payload.orderNote).trim()}` : "",
+    payload.orderNote ? `NOTE: ${flatNote(payload.orderNote)}` : "",
     "",
     line("-", width),
   ].filter((row, i, arr) => row || arr[i - 1] !== "");
@@ -473,7 +495,7 @@ export function renderCashierReceipt(payload, options = {}) {
     if (payload.destination) lines.push(`Destination: ${payload.destination}`);
     appendServiceLines(lines, payload);
   }
-  appendOrderNote(lines, payload, width, { label: "Note: " });
+  appendNoteAlert(lines, payload, width);
   if (payload.ticketRevision > 1 || payload.orderEdited) lines.push(`REV: ${payload.ticketRevision || 1}`);
   if (payload.orderEdited) {
     lines.push(center("*** ORDER UPDATED ***", width));
@@ -484,7 +506,7 @@ export function renderCashierReceipt(payload, options = {}) {
   if (payload.isReprint) {
     lines.push(center("Duplicate of original", width));
   }
-  lines.push(line("-", width));
+  if (!/^=+$/.test(lines[lines.length - 1] || "")) lines.push(line("-", width));
 
   let lastCategory = null;
   let lastSplit = null;
@@ -974,12 +996,7 @@ export function renderCompactCashierReceipt(payload, options = {}) {
     ].filter(Boolean);
     if (svc.length) for (const p of wrapParts(svc, width)) lines.push(p);
   }
-  const note = String(payload.orderNote || "").trim();
-  if (note) {
-    const parts = wrapWords(note, width - 6);
-    lines.push(`Note: ${parts[0]}`);
-    for (const p of parts.slice(1)) lines.push(`      ${p}`);
-  }
+  appendNoteAlert(lines, payload, width);
   const marks = [
     payload.orderEdited ? "ORDER UPDATED" : "",
     payload.ticketRevision > 1 || payload.orderEdited ? `REV ${payload.ticketRevision || 1}` : "",
@@ -987,7 +1004,7 @@ export function renderCompactCashierReceipt(payload, options = {}) {
     payload.isReprint ? "DUPLICATE" : "",
   ].filter(Boolean);
   if (marks.length) lines.push(center(`*** ${marks.join(" · ")} ***`, width));
-  lines.push(line("-", width));
+  if (!/^=+$/.test(lines[lines.length - 1] || "")) lines.push(line("-", width));
 
   // Items: split heading (with its subtotal) → category heading → item lines.
   const sortedItems = sortBillItems(payload.items || []);

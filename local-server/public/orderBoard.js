@@ -107,6 +107,11 @@ export function orderTypeKey(order) {
   return String(order.fulfillmentBehavior || order.orderTypeName || "OTHER").toUpperCase();
 }
 
+/** Dine in: shop marks Served (Ready while unpaid, Completed once nothing is left to pay). */
+export function isServiceType(order) {
+  return orderTypeKey(order) === "TABLE";
+}
+
 export function isHandoffType(order) {
   return HANDOFF_TYPES.has(orderTypeKey(order));
 }
@@ -140,11 +145,10 @@ export function boardLane(order) {
   }
 
   // Done when nothing is left to pay: paid, on credit, or paid in parts with credit / advance.
-  if (prepRaw === "FINISHED" && (String(order.paymentStatus || "").toUpperCase() === "PAID" ||
-    (order.hasAllocations && Number(order.unallocatedCents ?? 1) <= 0))) {
-    return "delivered";
-  }
-  if (prepRaw === "FINISHED") return "ready";
+  const nothingDue = String(order.paymentStatus || "").toUpperCase() === "PAID" ||
+    (order.hasAllocations && Number(order.unallocatedCents ?? 1) <= 0);
+  // Dine in marked Served (or kitchen finished): Completed once paid, otherwise Ready.
+  if (dispatch.ready || prepRaw === "FINISHED") return nothingDue ? "delivered" : "ready";
   return "pending";
 }
 
@@ -366,6 +370,13 @@ function detailProgressSteps(order) {
     ];
   }
   const rank = { pending: 0, ready: 1, out: 1, delivered: 2 }[lane] ?? 0;
+  if (type === "TABLE") {
+    return [
+      { label: "Ordered", at: order.createdAt, done: true },
+      { label: "Served", at: readyAt, done: rank >= 1 },
+      { label: "Completed", at: null, done: rank >= 2 },
+    ];
+  }
   return [
     { label: "Ordered", at: order.createdAt, done: true },
     { label: "Ready", at: null, done: rank >= 1 },
@@ -714,6 +725,7 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
     const dispatch = order.dispatch || {};
     const perms = ctx.session.permissions || [];
     const handoff = isHandoffType(order);
+    const service = isServiceType(order);
     const riderHolding = Boolean(order.deliveryBoyName) && !handoff;
     if (order.fulfillmentStatus !== "VOID" && dispatch.canMarkReady && perms.includes("sales.orders.dispatch") && !riderHolding) {
       const unpaid = Number(order.unallocatedCents ?? order.totalCents) > 0;
@@ -732,13 +744,15 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
         });
         foot.append(pc);
       }
-      const label = handoff ? "Mark collected" : "Ready";
+      const label = handoff ? "Mark collected" : service ? "Served" : "Ready";
       const st = node("button", `btn ${handoff && unpaid ? "ghost" : "primary"} board-detail-status`, label);
       st.type = "button";
       st.addEventListener("click", async () => {
         const ok = await confirmNear(
           st,
-          handoff ? `Confirm ${order.orderNumber} was handed to the customer?` : `Confirm all items packed for ${order.orderNumber}?`,
+          handoff ? `Confirm ${order.orderNumber} was handed to the customer?`
+            : service ? `Confirm ${order.orderNumber} was served to the table?`
+            : `Confirm all items packed for ${order.orderNumber}?`,
           { confirmLabel: label, cancelLabel: "Cancel" }
         );
         if (!ok) return;
@@ -751,7 +765,7 @@ function renderBoardDetailLoaded(dlg, listOrder, detail, ctx) {
           st.disabled = false;
           return;
         }
-        const assignNow = !handoff && (await askAssignAfterReady(order, ctx, st));
+        const assignNow = !handoff && !service && (await askAssignAfterReady(order, ctx, st));
         document.getElementById("board-detail-dialog")?.close();
         await ctx.onRefresh();
         if (assignNow) openAssignAfterReady(order, ctx);
@@ -1130,6 +1144,7 @@ function appendActionsRow(article, order, ctx) {
     ["admin", "cashier"].includes(ctx.session.role) &&
     (ctx.session.permissions || []).includes("sales.orders.view");
   const handoff = isHandoffType(order);
+  const service = isServiceType(order);
   const rider = riderActionState(order, ctx);
   let actionBtn = null;
   if (rider.canDeliver) {
@@ -1164,10 +1179,12 @@ function appendActionsRow(article, order, ctx) {
     });
   } else if (order.fulfillmentStatus !== "VOID" && dispatch.canMarkReady && canDispatch) {
     const riderHolding = Boolean(order.deliveryBoyName) && !handoff;
-    const readyLabel = handoff ? "Collected" : riderHolding ? "Confirm packing" : "Ready";
+    const readyLabel = handoff ? "Collected" : service ? "Served" : riderHolding ? "Confirm packing" : "Ready";
     actionBtn = node("button", "btn primary monitor-ready", readyLabel);
     actionBtn.title = handoff
       ? "Mark collected"
+      : service
+        ? "Mark served to the table"
       : riderHolding
         ? "Rider already assigned — confirm packing again"
         : "Ready for delivery";
@@ -1177,6 +1194,8 @@ function appendActionsRow(article, order, ctx) {
         actionBtn,
         handoff
           ? `Confirm ${order.orderNumber} was handed to the customer?`
+          : service
+            ? `Confirm ${order.orderNumber} was served to the table?`
           : riderHolding
             ? `${order.deliveryBoyName} already accepted ${order.orderNumber}. Confirm packing is still complete?`
             : `Confirm all items packed for ${order.orderNumber}?`,
@@ -1197,7 +1216,7 @@ function appendActionsRow(article, order, ctx) {
         await onRefresh();
         return;
       }
-      const assignNow = !handoff && !riderHolding && (await askAssignAfterReady(order, ctx, actionBtn));
+      const assignNow = !handoff && !service && !riderHolding && (await askAssignAfterReady(order, ctx, actionBtn));
       await onRefresh();
       if (assignNow) openAssignAfterReady(order, ctx);
     });
@@ -1213,6 +1232,8 @@ function appendActionsRow(article, order, ctx) {
         actionBtn,
         handoff
           ? `Move ${order.orderNumber} back to Pending (not collected yet)?`
+          : service
+            ? `Move ${order.orderNumber} back to Pending (not served yet)?`
           : riderHolding
             ? `Move ${order.orderNumber} back to Pending? This releases ${order.deliveryBoyName} from the order.`
             : `Move ${order.orderNumber} back to Pending?`,
@@ -1334,6 +1355,7 @@ function cardStatus(order, lane) {
     if (type === "DELIVERY" && order.deliveryBoyName && !order.dispatch?.ready) {
       return { text: "Packing recheck", state: "ready" };
     }
+    if (type === "TABLE" && order.dispatch?.ready) return { text: "Served · unpaid", state: "ready" };
     return { text: "Ready", state: "ready" };
   }
   return { text: preparing ? "Preparing" : "Pending", state: "pending" };

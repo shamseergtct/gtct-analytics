@@ -489,6 +489,35 @@ async function main() {
         "customer total adds the fee tax"
       );
       assert(taxedOrder.goods_cents === goods, "fee stays out of the items total");
+      // VAT invoice: Net + VAT = Total, the fee's net part included (saved and shown).
+      const rawNet = (id) => getDb().prepare(`SELECT net_cents AS n FROM orders WHERE order_id = ?`).get(id).n;
+      assert(taxedOrder.net_cents + taxedOrder.tax_cents === taxedOrder.total_cents, "exclusive: net + VAT = total");
+      assert(rawNet(taxedOrder.order_id) === taxedOrder.net_cents, "exclusive: saved net matches");
+      const incSet = await httpJson(port, "PUT", "/v1/shop-settings", admin, { taxEnabled: true, taxMode: "inclusive", taxRateBps: 1000 });
+      assert(incSet.status === 200, "inclusive tax on");
+      const incOrder = await order(device, {
+        orderNumber: "P23B-FEE-TAX-INC",
+        orderType: "DELIVERY",
+        fulfillment: {
+          blockNumber: "322",
+          customerName: "Nora",
+          buildingNumber: "12",
+          roadNumber: "58",
+          deliveryChargeCents: 300,
+          deliveryFeeOverride: false,
+          expectedBlockRateCents: 300,
+        },
+        lines: [line],
+      });
+      assert(incOrder.status === 201, incOrder.json?.error || "inclusive taxable delivery");
+      const inc = getOrder(incOrder.json.order.order_id);
+      assert(inc.delivery_fee_tax_treatment === "included", "inclusive fee tax is inside the charge");
+      assert(inc.net_cents + inc.tax_cents === inc.total_cents, `inclusive: net + VAT = total (${inc.net_cents}+${inc.tax_cents} vs ${inc.total_cents})`);
+      assert(rawNet(inc.order_id) === inc.net_cents, "inclusive: saved net matches");
+      // An older bill saved with the goods-only net still prints Net = Total − VAT.
+      getDb().prepare(`UPDATE orders SET net_cents = ? WHERE order_id = ?`).run(inc.net_cents - 27, inc.order_id);
+      assert(getOrder(inc.order_id).net_cents === inc.total_cents - inc.tax_cents, "older bill: net shown = total − VAT");
+      await httpJson(port, "PUT", "/v1/shop-settings", admin, { taxEnabled: true, taxMode: "exclusive", taxRateBps: 1000 });
 
       const renamed = await httpJson(port, "PUT", "/v1/order-types", admin, {
         orderTypeId: "otype_delivery",

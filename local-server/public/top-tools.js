@@ -285,6 +285,77 @@
     });
   }
 
+  /* ---------- Open in new window (PC only) ----------
+   * A row at the top of Menu: Sales / Orders / Reports / Prep each open in their own window
+   * (right half of the screen), so a report can stay open while selling or checking orders.
+   * Clicking again brings the same window to the front instead of opening another one.
+   */
+  const SINGLE_SCREEN = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const WINDOW_PAGES = [
+    ["Sales", "/", "sales"],
+    ["Orders", "/orders.html", "orders"],
+    ["Reports", "/reports.html", "reports"],
+    ["Prep", "/prep.html", "prep"],
+  ];
+
+  function pageAllowed(key) {
+    if (me) {
+      if (key === "sales") return true;
+      if (key === "orders") return isAdmin() || has("sales.orders.view");
+      if (key === "reports") return isAdmin() || has("sales.orders.view") || has("sales.payment.receive");
+      if (key === "prep") return isAdmin() || has("prep.station.work");
+      return false;
+    }
+    // Sales page: the page shows the links this login may open.
+    const ids = { sales: null, orders: "orders-link", reports: "reports-link", prep: "prep-link" };
+    if (!ids[key]) return true;
+    const link = document.getElementById(ids[key]);
+    return Boolean(link && !link.hidden);
+  }
+
+  function openPageWindow(href, key) {
+    const w = Math.max(900, Math.round((screen.availWidth || 1600) / 2));
+    const h = screen.availHeight || 900;
+    const left = Math.max(0, (screen.availWidth || w * 2) - w) + (screen.availLeft || 0);
+    const top = screen.availTop || 0;
+    const win = window.open(href, `gtct-${key}`, `popup=yes,width=${w},height=${h},left=${left},top=${top}`);
+    if (win) {
+      try { win.focus(); } catch { /* ignore */ }
+    } else {
+      window.open(href, "_blank"); // pop-ups blocked: a new tab instead
+    }
+  }
+
+  function addWindowLinks(dropdown) {
+    if (SINGLE_SCREEN || !dropdown || dropdown.querySelector(".tt-windows")) return;
+    const box = el("div", "tt-windows");
+    box.appendChild(el("p", "nav-dropdown-heading", "Open in new window"));
+    const row = el("div", "tt-window-row");
+    box.appendChild(row);
+    const paint = () => {
+      row.replaceChildren();
+      for (const [label, href, key] of WINDOW_PAGES) {
+        if (!pageAllowed(key)) continue;
+        const b = el("button", "tt-window-btn", `<span aria-hidden="true">⧉</span> ${label}`);
+        b.type = "button";
+        b.title = `Open ${label} in a new window`;
+        b.addEventListener("click", (event) => {
+          event.preventDefault();
+          dropdown.closest("details")?.removeAttribute("open");
+          openPageWindow(href, key);
+        });
+        row.appendChild(b);
+      }
+      box.hidden = !row.children.length;
+    };
+    paint();
+    dropdown.prepend(box);
+    // Links for this login appear after the page signs in: check again whenever Menu opens.
+    dropdown.closest("details")?.addEventListener("toggle", (e) => {
+      if (e.target.open) paint();
+    });
+  }
+
   function syncQuick() {
     if (!quick) return;
     for (const item of quick.querySelectorAll(".tt-quick-link")) {
@@ -393,7 +464,7 @@
     if (document.querySelector('link[href^="/top-tools.css"]')) return;
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = "/top-tools.css?v=7";
+    link.href = "/top-tools.css?v=8";
     link.addEventListener("load", scheduleFit);
     document.head.appendChild(link);
   }
@@ -421,6 +492,7 @@
     }
     const dropdown = header.querySelector("#settings-menu .nav-dropdown");
     if (dropdown) addQuickLinks(dropdown);
+    if (dropdown) addWindowLinks(dropdown);
     // Labels change (shift date, unpaid count): re-check the fit. Ignore our own Menu copies.
     new MutationObserver((records) => {
       if (records.every((r) => quick && quick.contains(r.target))) return;
@@ -452,6 +524,7 @@
     actions.insertBefore(tools, anchor);
     ensureMenu(appNav);
     ensureFloorLinks(appNav);
+    addWindowLinks(appNav.querySelector("#settings-menu .nav-dropdown"));
     window.addEventListener("resize", scheduleFit);
     new MutationObserver((records) => {
       if (records.every((r) => quick && quick.contains(r.target))) return;

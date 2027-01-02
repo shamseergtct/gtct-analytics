@@ -1451,3 +1451,35 @@ body.item-editor-open {
     padding: 0.8rem 0.8rem;
   }
 }
+
+/* Kitchen library: arrange order */
+.lib-order-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0 10px;border-bottom:1px solid var(--line);font-size:.9rem}
+.lib-row-name{display:flex;align-items:center;gap:8px;min-width:0}
+.lib-drag{cursor:grab;color:#98a2b3;font-weight:700;letter-spacing:-2px;padding:4px 2px;user-select:none}
+.lib-drag.is-off{visibility:hidden}
+.lib-row.is-dragging{opacity:.45}
+.lib-row.drop-before{box-shadow:inset 0 3px 0 #1d4ed8}
+.lib-row.drop-after{box-shadow:inset 0 -3px 0 #1d4ed8}
+.lib-row.is-moved{background:#e8f0fe;transition:background .6s}
+.lib-row{transition:background .6s}
+.lib-move{min-width:40px}
+.lib-move:disabled{opacity:.35}
+@media (max-width:640px){.lib-row{flex-wrap:wrap}.lib-row .item-actions{width:100%;justify-content:flex-end}}
+
+/* Kitchen library: icons */
+.lib-order-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.lib-icon-btn{width:40px;height:40px;flex:0 0 40px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:1.35rem;line-height:1;cursor:pointer;font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
+.lib-icon-btn.is-empty{color:#98a2b3;font-size:1.1rem;border-style:dashed}
+.kicon-dialog{border:none;border-radius:16px;padding:0;width:min(560px,96vw);max-height:90vh;box-shadow:0 20px 60px rgba(15,23,42,.3)}
+.kicon-dialog::backdrop{background:rgba(15,23,42,.45)}
+.kicon-box{display:flex;flex-direction:column;max-height:90vh}
+.kicon-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.kicon-groups{overflow:auto;padding:8px 16px}
+.kicon-group{padding:6px 0}
+.kicon-label{display:block;font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#667085;margin-bottom:6px}
+.kicon-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:6px}
+.kicon{height:48px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:1.6rem;cursor:pointer;font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
+.kicon:hover,.kicon.is-on{border-color:#1d4ed8;background:#eef4ff}
+.kicon-own{display:flex;gap:8px;padding:10px 16px;border-top:1px solid var(--line)}
+.kicon-own input{flex:1;min-width:0}
+.kicon-foot{display:flex;justify-content:flex-start;padding:0 16px 14px}

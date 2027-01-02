@@ -617,3 +617,29 @@
   padding: 0.35rem 0.25rem;
   margin: -0.35rem -0.25rem;
 }
+
+/* Payment filter (tick one or more) */
+.pay-filter { position: relative; flex: 0 0 auto; }
+.pay-filter-btn { height: 48px; border: 1px solid var(--line); border-radius: 999px; background: #fff; padding: 0 0.95rem; font: inherit; font-size: 0.95rem; font-weight: 650; color: #17212f; cursor: pointer; white-space: nowrap; max-width: 17rem; overflow: hidden; text-overflow: ellipsis; }
+.pay-filter-btn .pay-filter-k { color: var(--muted, #5a6574); }
+.pay-filter.is-on .pay-filter-btn { border-color: #1d4ed8; background: #eef4ff; color: #1d3f91; }
+.pay-filter-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 300px; max-height: min(70vh, 560px); overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18); padding: 6px 0; }
+.pay-filter-panel[hidden] { display: none; }
+.pf-group { padding: 6px 14px 2px; font-size: 0.72rem; font-weight: 750; letter-spacing: 0.05em; text-transform: uppercase; color: #7a8696; }
+.pf-opt { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px; cursor: pointer; font-size: 0.98rem; }
+.pf-opt:hover { background: #f5f8fc; }
+.pf-opt.sub { padding-left: 38px; }
+.pf-opt input { width: 20px; height: 20px; margin: 0; accent-color: #1d4ed8; flex: 0 0 auto; }
+.pf-opt .pf-name { flex: 1; min-width: 0; }
+.pf-opt .pf-hint { display: block; font-size: 0.76rem; color: #7a8696; }
+.pf-opt .pf-n { font-weight: 700; color: #4b5563; font-variant-numeric: tabular-nums; }
+.pf-opt .pf-n.zero { color: #b6bec9; }
+.pf-foot { position: sticky; bottom: -6px; display: flex; justify-content: space-between; gap: 8px; padding: 8px 14px 10px; border-top: 1px solid var(--line); margin-top: 4px; background: #fff; }
+.pay-summary { margin: 6px 0 0; padding: 10px 14px; border-radius: 12px; background: #eef4ff; color: #1d3f91; font-weight: 650; font-size: 0.98rem; }
+.pay-summary[hidden] { display: none; }
+.pay-summary strong { font-size: 1.08rem; }
+@media (max-width: 700px) { .pay-filter-panel { position: fixed; left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-height: 75vh; } }
+.pf-warn { margin: 6px 12px 8px; padding: 10px 12px; border-radius: 10px; background: #fef3f2; color: #b42318; font-weight: 650; font-size: 0.9rem; }
+.board-search-note { margin-left: auto; font-size: 0.85rem; font-weight: 650; color: #1d3f91; background: #eef4ff; padding: 6px 10px; border-radius: 999px; }
+.board-search-note[hidden] { display: none; }
+.board-search-note:not([hidden]) + .board-hide-done { margin-left: 0; }

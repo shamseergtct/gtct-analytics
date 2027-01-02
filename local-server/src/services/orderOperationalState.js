@@ -68,6 +68,8 @@ function computeOrderOperationalState(db, shopId, order) {
   const isDelivery = order.fulfillment_behavior === 'DELIVERY';
   // Takeaway / counter / car hop: shop marks when the customer collects the order.
   const isHandoff = ['TAKEAWAY', 'COUNTER', 'CAR_HOP'].includes(order.fulfillment_behavior);
+  // Dine in: shop marks Served (board: Ready while unpaid, Done once nothing is left to pay).
+  const isService = order.fulfillment_behavior === 'TABLE';
   // Shop credit may pre-date Delivery Boy self-accept. Expose it for monitor without a claim.
   const shopCreditAuthorization = isDelivery
     ? db.prepare(`SELECT c.state,c.version,c.updated_at,u.full_name AS approved_by
@@ -99,6 +101,7 @@ function computeOrderOperationalState(db, shopId, order) {
   const delivered = deliveryLifecycle?.status === 'DELIVERED';
   const dispatchStatus = isHandoff
     ? (ready ? 'COLLECTED' : kitchenOkForDispatch ? 'AWAITING_COLLECTION' : 'WAITING_FOR_KITCHEN')
+    : isService ? (ready ? 'SERVED' : 'AWAITING_SERVICE')
     : !isDelivery ? 'NOT_APPLICABLE'
     : ready ? 'READY_FOR_DELIVERY'
     : confirmed ? 'PACKING_RECHECK_REQUIRED'
@@ -113,6 +116,7 @@ function computeOrderOperationalState(db, shopId, order) {
     : isDelivery && confirmed ? 'PACKING_RECHECK_REQUIRED'
     : isDelivery && kitchenOkForDispatch ? 'AWAITING_PACKING_CONFIRMATION'
     : isHandoff && ready ? 'COLLECTED'
+    : isService && ready ? 'SERVED'
     : prep.stage;
   return {
     operationalStatus: status,
@@ -135,10 +139,10 @@ function computeOrderOperationalState(db, shopId, order) {
     dispatch: {
       status: dispatchStatus,
       ready,
-      canMarkReady: (isDelivery || isHandoff) && kitchenOkForDispatch && !ready && isOpenTest && !delivered,
+      canMarkReady: (isDelivery || isHandoff || isService) && kitchenOkForDispatch && !ready && isOpenTest && !delivered,
       // Pending again is allowed while Ready / rider-held; blocked after Delivered.
       canUnmarkReady:
-        (isDelivery || isHandoff) &&
+        (isDelivery || isHandoff || isService) &&
         isOpenTest &&
         !delivered &&
         (ready || (isDelivery && Boolean(deliveryClaim))),

@@ -10,7 +10,7 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="stylesheet" href="/styles.css?v=bl3" />
-    <link rel="stylesheet" href="/orders.css?v=ph2" />
+    <link rel="stylesheet" href="/orders.css?v=pf3" />
     <link rel="stylesheet" href="/voidBill.css?v=1" />
     <link rel="stylesheet" href="/monitor.css?v=cb1" />
     <link rel="stylesheet" href="/paymentEdit.css?v=9" />
@@ -103,6 +103,12 @@
                 <span class="orders-range-sep">to</span>
                 <input id="order-date-to" type="date" aria-label="To date" />
               </span>
+              <div class="pay-filter" id="pay-filter">
+                <button type="button" id="pay-filter-btn" class="pay-filter-btn" aria-haspopup="true" aria-expanded="false">
+                  <span class="pay-filter-k">Payment</span> <span id="pay-filter-label">All</span> <span aria-hidden="true">▾</span>
+                </button>
+                <div id="pay-filter-panel" class="pay-filter-panel" role="group" aria-label="Filter by payment" hidden></div>
+              </div>
               <button type="button" id="clear-filters" class="btn ghost">Clear</button>
             </div>
           </div>
@@ -119,6 +125,7 @@
             <input id="filter-building" type="text" placeholder="Building" aria-label="Building" />
             <div id="address-type-tabs" class="chips" role="tablist" aria-label="Address type"></div>
           </div>
+          <p id="pay-summary" class="pay-summary" aria-live="polite" hidden></p>
           <p id="orders-status" class="hint orders-status" aria-live="polite">Loading orders…</p>
           <div id="orders-list-panel">
             <div id="orders-list"></div>
@@ -133,6 +140,7 @@
             <div id="board-summary" class="board-summary" aria-label="Board summary">
               <div id="board-lanes" class="board-lanes" role="group" aria-label="Filter by status"></div>
               <span id="board-unpaid" class="board-unpaid" hidden></span>
+              <span id="board-search-note" class="board-search-note" hidden>Search shows finished bills too</span>
               <label class="board-hide-done" for="board-hide-done">
                 <span>Hide finished</span>
                 <input id="board-hide-done" type="checkbox" role="switch" />
@@ -161,7 +169,7 @@
     </dialog>
     <script defer src="/caller-bar.js?v=7"></script>
     <script defer src="/print-alert.js?v=1"></script>
-    <script type="module" src="/orders.js?v=sb4"></script>
+    <script type="module" src="/orders.js?v=pf3"></script>
       <script defer src="/scroll-nav.js?v=3"></script>
     <script defer src="/page-nav.js?v=2"></script>
     <script defer src="/top-tools.js?v=fm7"></script>

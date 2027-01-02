@@ -95,12 +95,16 @@ function normalizeSubmissionId(value) {
 }
 
 /** Order note: one line, max 120 characters, no control characters. */
+/** Order note: up to 8 lines (Enter = new line), 300 characters in all. */
+export const ORDER_NOTE_MAX = 300;
 export function normalizeOrderNote(value) {
-  return String(value ?? "")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 120);
+  const lines = String(value ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  return lines.join("\n").slice(0, ORDER_NOTE_MAX).trim();
 }
 
 function submissionFingerprint(input) {
@@ -794,7 +798,8 @@ export function createTestOrder(
         taxResult.goodsCents,
         taxResult.taxableGoodsCents,
         taxResult.nontaxableGoodsCents,
-        taxResult.netCents,
+        // VAT invoice: Net + VAT = Total (a taxable delivery charge's net part included).
+        customerTotal - storedTaxCents,
         storedTaxCents,
         taxResult.taxEnabled ? 1 : 0,
         taxResult.taxMode,
@@ -1116,7 +1121,8 @@ export function getOrder(orderId) {
       order.taxable_goods_cents ?? order.goods_cents ?? order.total_cents ?? 0
     ),
     nontaxable_goods_cents: Number(order.nontaxable_goods_cents || 0),
-    net_cents: Number(order.net_cents ?? order.total_cents ?? 0),
+    // Net + VAT = Total on every bill, older bills included.
+    net_cents: Number(order.total_cents || 0) - Number(order.tax_cents || 0),
     tax_cents: Number(order.tax_cents || 0),
     tax_enabled: Boolean(order.tax_enabled),
     tax_mode: order.tax_mode || "",

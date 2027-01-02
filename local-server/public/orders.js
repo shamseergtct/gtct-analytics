@@ -194,6 +194,10 @@ function syncPeriodUi() {
   if (range) range.hidden = period !== "range";
 }
 
+function isSearching() {
+  return Boolean($("order-search")?.value.trim() || tokenFilterValue());
+}
+
 function boardQueryString() {
   const params = new URLSearchParams();
   params.set("page", String(state.boardPage));
@@ -209,8 +213,10 @@ function boardQueryString() {
   if (token) params.set("token", token);
   params.set("summary", "1");
   if (state.lane) params.set("lane", state.lane);
-  else if (state.hideDone) params.set("hideDone", "1");
+  // Searching for a bill (text or token) finds it even when finished bills are hidden.
+  else if (state.hideDone && !isSearching()) params.set("hideDone", "1");
   appendPeriodParams(params);
+  appendPayParams(params);
   return params.toString();
 }
 
@@ -280,6 +286,7 @@ async function loadBoard({ quiet = false, force = false } = {}) {
       renderTabs();
     }
     renderBoardSummary(data.summary);
+    renderPaySummary(data.payTotals);
     renderRiderAppBanner(data.riderApp);
     renderBoard($("orders-board"), data.orders || [], boardCtx());
     $("board-page-label").textContent = data.total
@@ -456,6 +463,158 @@ function placeLine(order) {
   return "";
 }
 
+/* ---------- Payment filter (tick one or more; a split bill shows under each way) ---------- */
+const PAY_OPTIONS = [
+  { group: "Not paid" },
+  { key: "UNPAID", name: "Unpaid" },
+  { key: "PARTIAL", name: "Partial", hint: "Part paid, balance due" },
+  { key: "CREDIT", name: "Credit", hint: "On the customer's credit" },
+  { group: "Paid" },
+  { key: "CASH", name: "Cash" },
+  { key: "BANK", name: "Bank (any account)" },
+  { banks: true },
+  { key: "MULTI", name: "Multiple", hint: "Paid 2 or more ways" },
+  { key: "ADVANCE", name: "Advance used" },
+  { group: "Other" },
+  { key: "VOID", name: "Void" },
+];
+state.pay = new Set();
+state.payCounts = null;
+state.payBanks = [];
+
+function payKeyName(key) {
+  if (key.startsWith("BANK:")) {
+    const acc = state.payBanks.find((b) => `BANK:${b.accountId}` === key);
+    return acc ? acc.name : "Bank account";
+  }
+  return PAY_OPTIONS.find((o) => o.key === key)?.name.replace(" (any account)", "") || key;
+}
+
+function appendPayParams(params) {
+  if (state.pay.size) params.set("pay", [...state.pay].join(","));
+}
+
+function renderPayButton() {
+  const keys = [...state.pay];
+  const label = !keys.length ? "All" : keys.length <= 2 ? keys.map(payKeyName).join(" + ") : `${keys.length} selected`;
+  $("pay-filter-label").textContent = label;
+  $("pay-filter")?.classList.toggle("is-on", keys.length > 0);
+}
+
+function payOptionRow(key, name, hint, sub) {
+  const counts = state.payCounts;
+  const n = counts ? Number(counts[key] || 0) : null;
+  const on = state.pay.has(key);
+  return `<label class="pf-opt${sub ? " sub" : ""}"><input type="checkbox" data-pay-key="${escapeHtml(key)}" ${on ? "checked" : ""} />
+    <span class="pf-name">${escapeHtml(name)}${hint ? `<span class="pf-hint">${escapeHtml(hint)}</span>` : ""}</span>
+    ${n == null ? "" : `<span class="pf-n${n ? "" : " zero"}">${n}</span>`}</label>`;
+}
+
+function renderPayPanel() {
+  const panel = $("pay-filter-panel");
+  if (!panel) return;
+  const html = [];
+  for (const o of PAY_OPTIONS) {
+    if (o.group) html.push(`<div class="pf-group">${escapeHtml(o.group)}</div>`);
+    else if (o.banks) {
+      for (const b of state.payBanks) {
+        const key = `BANK:${b.accountId}`;
+        if (!b.isActive && !Number(state.payCounts?.[key] || 0) && !state.pay.has(key)) continue;
+        html.push(payOptionRow(key, b.name, b.isActive ? "" : "Old account", true));
+      }
+    } else html.push(payOptionRow(o.key, o.name, o.hint, false));
+  }
+  html.push(`<div class="pf-foot"><button type="button" class="btn ghost small" data-pay-clear>Show all</button><button type="button" class="btn primary small" data-pay-done>Done</button></div>`);
+  panel.innerHTML = html.join("");
+}
+
+async function loadPayCounts() {
+  const params = new URLSearchParams(queryString());
+  params.delete("pay");
+  params.delete("counts");
+  params.set("page", "1");
+  params.set("pageSize", "1");
+  params.set("payCounts", "1");
+  const res = await api(`/v1/order-register?${params.toString()}`);
+  if (!res.ok) return;
+  if (!res.json.payCounts) {
+    // Page is new but the POS server is still the old one (not restarted after the update).
+    state.payCounts = null;
+    state.payBanks = [];
+    renderPayPanel();
+    $("pay-filter-panel")?.insertAdjacentHTML("afterbegin", '<p class="pf-warn">Restart the POS to finish the update — the payment filter and bank accounts need it.</p>');
+    return;
+  }
+  state.payCounts = res.json.payCounts;
+  state.payBanks = res.json.bankAccounts || [];
+  renderPayPanel();
+  renderPayButton();
+}
+
+function setPayPanel(open) {
+  const panel = $("pay-filter-panel");
+  if (!panel) return;
+  panel.hidden = !open;
+  $("pay-filter-btn")?.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    renderPayPanel();
+    void loadPayCounts();
+  }
+}
+
+let payReloadTimer = null;
+function payChanged() {
+  state.page = 1;
+  state.boardPage = 1;
+  renderPayButton();
+  clearTimeout(payReloadTimer);
+  payReloadTimer = setTimeout(() => void refreshCurrentView(), 250);
+}
+
+function renderPaySummary(totals) {
+  const host = $("pay-summary");
+  if (!host) return;
+  if (!state.pay.size || !totals) {
+    host.hidden = true;
+    return;
+  }
+  const money = (c) => (state.money ? state.money.format(Number(c || 0)) : String(c));
+  const paidKeys = [...state.pay].filter((k) => !["UNPAID", "PARTIAL", "VOID"].includes(k));
+  const ways = paidKeys.length
+    ? ` · received by ${paidKeys.map(payKeyName).join(" + ")} <strong>${escapeHtml(money(totals.wayCents))}</strong>`
+    : "";
+  host.innerHTML = `<strong>${Number(totals.orders || 0)}</strong> order${totals.orders === 1 ? "" : "s"} · bills <strong>${escapeHtml(money(totals.billCents))}</strong>${ways}${totals.capped ? " · first 5000 only" : ""}`;
+  host.hidden = false;
+}
+
+$("pay-filter-btn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setPayPanel($("pay-filter-panel").hidden);
+});
+$("pay-filter-panel")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (e.target.closest("[data-pay-done]")) { setPayPanel(false); return; }
+  if (e.target.closest("[data-pay-clear]")) {
+    state.pay.clear();
+    renderPayPanel();
+    payChanged();
+  }
+});
+$("pay-filter-panel")?.addEventListener("change", (e) => {
+  const box = e.target.closest("[data-pay-key]");
+  if (!box) return;
+  const key = box.dataset.payKey;
+  if (box.checked) state.pay.add(key);
+  else state.pay.delete(key);
+  payChanged();
+});
+document.addEventListener("click", (e) => {
+  if (!$("pay-filter-panel")?.hidden && !e.target.closest("#pay-filter")) setPayPanel(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("pay-filter-panel")?.hidden) setPayPanel(false);
+});
+
 function queryString() {
   const params = new URLSearchParams();
   params.set("page", String(state.page));
@@ -468,6 +627,7 @@ function queryString() {
   if (token) params.set("token", token);
   params.set("counts", "1");
   appendPeriodParams(params);
+  appendPayParams(params);
   if (state.behavior === "DELIVERY") {
     params.set("sort", state.deliverySort === "block-road" ? "block-road" : "token");
     const block = $("filter-block").value.trim();
@@ -648,6 +808,7 @@ async function loadOrders() {
   if (result.json.typeCounts) state.tabCounts = result.json.typeCounts;
   const first = result.json.orders?.[0];
   if (first) state.money = moneyFor(first);
+  renderPaySummary(result.json.payTotals);
   renderList();
 }
 
@@ -1163,6 +1324,9 @@ $("clear-filters").addEventListener("click", () => {
   $("filter-block").value = "";
   $("filter-road").value = "";
   $("filter-building").value = "";
+  state.pay.clear();
+  renderPayButton();
+  if ($("pay-filter-panel") && !$("pay-filter-panel").hidden) renderPayPanel();
   syncPeriodUi();
   syncDeliveryTools();
   void refreshCurrentView();
@@ -1266,7 +1430,13 @@ function renderBoardSummary(summary) {
   if (hide) {
     hide.checked = state.hideDone;
     hide.disabled = Boolean(state.lane);
+    hide.closest(".board-hide-done")?.setAttribute(
+      "title",
+      state.hideDone && isSearching() ? "Searching: finished bills are shown too" : ""
+    );
   }
+  const searchNote = $("board-search-note");
+  if (searchNote) searchNote.hidden = !(state.hideDone && isSearching() && !state.lane);
   const t = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   $("board-updated").textContent = `Updated ${t}`;
 }

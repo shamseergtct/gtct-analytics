@@ -935,7 +935,7 @@
 .board-sort { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; font-weight: 650; color: #3b4656; }
 .board-sort select { height: 38px; min-height: 38px; border-radius: 10px; border: 1px solid #d8e3f0; padding: 0 8px; background: #fff; }
 .oc-note { color: #633806; background: #faeeda; border-radius: 6px; padding: 2px 6px; font-weight: 650; }
-.bd-order-note .bd-note-text { margin: 0; padding: 8px 10px; border-radius: 10px; background: #faeeda; color: #633806; font-weight: 650; }
+.bd-order-note .bd-note-text { white-space: pre-line; margin: 0; padding: 8px 10px; border-radius: 10px; background: #faeeda; color: #633806; font-weight: 650; }
 
 /* ---------- Shop assigns riders (rider app offline / busy time) ---------- */
 .oc-by-shop {
