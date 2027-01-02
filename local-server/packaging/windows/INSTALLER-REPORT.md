@@ -7,17 +7,19 @@
 Bundled Node 24 + NSIS (not Electron). Existing Node backend, SQLite, browser UI unchanged in architecture. TEST guards preserved.
 
 ## Artifacts
-See `dist/GTCT-Restaurant-POS-Setup-0.1.56.exe` after build (from `b3885fd`).
+See `dist/GTCT-Restaurant-POS-Setup-0.1.57.exe` after build (from `1293a47`).
 
 Includes:
-- Office money-count question can be fixed at the shop (Admin, only for a day the office asked about): ✏ Correct the count (old amounts kept with the reason), ➕ Missing pay out / transfer added into that day (marked "added later"), ✔ Accept difference with type (missing, lost, counting error, extra, other) and reason. The POS answers the office automatically and sends that day again; offline it waits and sends later.
-- Adds tables for count corrections, accepted differences and waiting answers, and an "added later" column on pay outs / transfers (migration 092). Applied automatically on first start; nothing existing changes.
-- Money is now called Transactions; phone-friendly windows with Save / Cancel always in reach; Quick payout first, with icons.
-- Bill photo editor in Send document, Pay out, Quick payout and Transfer: crop by corners and sides, rotate, retake, delete, Original / Clear / B&W filters, smaller files.
-- Caller ID: one card per caller when landline, mobile and WhatsApp ring together (+N more), Recent calls list (last 20) with order / no order.
-- Caller ID from the shop's Android phone (GTCT Calls app): Shop Settings → Currency & Regional → Caller ID from phones → Add phone (6-digit code). The POS opens Wi-Fi port 8790 (and 8791 for finding the POS) only after a phone is paired or a code is waiting; Windows may ask once to allow it in the firewall.
-- First-run setup: currency list with decimals (and "Other" code).
-- Daily database backup on the shop PC (at start-up and every 24 h, keeps the newest 14)
+- Orders: Payment filter (tick one or more): Unpaid, Partial, Credit, Cash, Bank and each bank account, Multiple, Advance used, Void; split bills show under each way; totals line. Works on List and Board.
+- Orders board: searching finds finished bills even with Hide finished on. Dine in has a Served button (served + paid = Done, served + unpaid = Ready until paid).
+- Caller: Caller number + Recent calls open as a floating window (drag, Esc/outside closes); ✕ removes a line from Recent calls; one Select button puts the customer on the cart and the order type is asked at Review & Send.
+- Bill: the order note can have several lines (300 max); the bill prints a bold "!!! DELIVERY NOTE !!!" heading with the note in normal font. VAT lines fixed: Net = Total − VAT (a taxable delivery charge's net part included), also on reprints of older bills.
+- Review: All items full-screen view (quantity, edit, remove), order note collapsed to one line, print switches side by side; totals box shows Net and included VAT under the total.
+- Payment: customer pays more by bank and gets change in cash (or the reverse) with a required note; change lines on the receipt (migration 093).
+- Menu Setup → Kitchen Instructions: arrange the order (drag or up/down, Sort A–Z) and add an icon per option (picker, Suggest icons) for What change?, More of what? and Quick notes (migration 094). "Extras" renamed "Add-ons".
+- Menu: Open in new window (Sales / Orders / Reports / Prep) on the PC.
+- First-run setup can restore a GTCT backup file on a new PC. Cloud backup stays off in this build (no backup key).
+- Migrations 093 and 094 apply automatically on first start; nothing existing changes.
 
 ## First-run
 Launcher opens `/setup.html` when no Admin exists. Collects shop, BHD, Admin (no default password), backup folder. Printers via existing `/settings.html` after sign-in.
